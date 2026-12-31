@@ -9,9 +9,9 @@ import type { Change, Field, Instance, Pending, Preview, Problem, Receipt, Versi
 import './blueprint.css'
 
 type Copy = Record<string, string>
-type Props = { locale: string; subject: string | null }
+type Props = { locale: string; subject: string | null; hosted: boolean }
 
-export function BlueprintPage({ locale, subject }: Props) {
+export function BlueprintPage({ locale, subject, hosted }: Props) {
   const t = messages(locale, 'blueprint')
   const organization = new URLSearchParams(location.search).get('organization')
   if (!subject) return <main className="shell blueprint"><h1>{t.title}</h1>
@@ -20,7 +20,7 @@ export function BlueprintPage({ locale, subject }: Props) {
     <div className="bp-title"><h1>{t.title}</h1>{organization &&
       <a href={pageHref(locale, 'blueprint')}>{t.companies}</a>}</div>
     {organization
-      ? <Editor key={JSON.stringify([subject, organization])} subject={subject} org={organization} locale={locale} t={t} />
+      ? <Editor key={JSON.stringify([subject, organization, hosted])} subject={subject} hosted={hosted} org={organization} locale={locale} t={t} />
       : <ChooseCompany key={subject} subject={subject} locale={locale} t={t} />}
   </main>
 }
@@ -50,7 +50,7 @@ function Problems({ items, t }: { items: Problem[]; t: Copy }) {
     <li key={i}><code>{path || '/'}</code> {t[code] ?? code}</li>)}</ul>
 }
 
-function Editor({ subject, org, locale, t }: { subject: string; org: string; locale: string; t: Copy }) {
+function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: boolean; org: string; locale: string; t: Copy }) {
   const client = useRef<ReturnType<typeof blueprintClient> | null>(null)
   const [data, setData] = useState<Workspace>()
   const [selected, setSelected] = useState<number>()
@@ -98,7 +98,7 @@ function Editor({ subject, org, locale, t }: { subject: string; org: string; loc
 
   useEffect(() => {
     const controller = new AbortController()
-    const session = blueprintClient(subject, org, controller.signal)
+    const session = blueprintClient(subject, org, controller.signal, fetch, hosted)
     client.current = session
     setBusy(true)
     setProblems([])
@@ -109,7 +109,7 @@ function Editor({ subject, org, locale, t }: { subject: string; org: string; loc
     }).catch(error => { if (!controller.signal.aborted) report(error) })
       .finally(() => { if (!controller.signal.aborted) setBusy(false) })
     return () => controller.abort()
-  }, [subject, org, retry])
+  }, [subject, hosted, org, retry])
 
   async function submit(op: Pending | undefined, key: string) {
     const session = client.current

@@ -203,7 +203,7 @@ function Application() {
     {shell.content ?? (page === 'discussions' ? <Discussions key={account.lastConfirmedSubject} locale={locale} pathname={location.pathname}
       sessionNotice={account.leaving ? 'signingOut' : account.session ? '' : account.error || 'checking'} />
       : page === 'companies' ? <CompaniesPage locale={locale} account={account} />
-      : page === 'blueprint' ? <BlueprintPage locale={locale} subject={account.leaving ? null : subject} />
+      : page === 'blueprint' ? <BlueprintPage locale={locale} subject={account.leaving ? null : subject} hosted={account.session?.hostedNyxID === true} />
       : section === 'developers' ? <DeveloperCenter locale={locale} topic={topic} onLanguage={selectLanguage} />
       : error !== null ? <main className="shell state-panel" role="alert"><CircleAlert size={25} /><h1>{t.unavailable}</h1>
         <p>{typeof error === 'number' ? t.http.replace('{status}', String(error)) : t[error]}</p>

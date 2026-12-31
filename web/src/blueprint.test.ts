@@ -26,6 +26,23 @@ test('company and account are explicit and ambiguous writes use the original sco
   assert.equal(resolveRoute(new URL('https://example.test/zh/blueprint?organization=org-a'), null).page, 'blueprint')
 })
 
+test('local NyxID keeps the company account guard without the hosted issuer header', async () => {
+  const paths: string[] = []
+  const client = blueprintClient('local', 'a', new AbortController().signal, async (path, init) => {
+    const headers = new Headers(init?.headers)
+    assert.equal(headers.get('X-Orbit-Subject'), 'local')
+    assert.equal(headers.has('X-Chrono-Expected-Subject'), false)
+    paths.push(String(path))
+    return Response.json({})
+  }, false)
+  await client.load()
+  await client.commit({ key: 'request', body: { expectedRevision: 1, change: { kind: 'publish', draft: 1 } } })
+  await client.reconcile('request')
+  await client.preview({})
+  const root = '/api/v1/companies/a/blueprint'
+  assert.deepEqual(paths, [root, root, root + '/operations/request', root + '/preview'])
+})
+
 test('server rejection retains each graph pointer and the preview never uses the commit route', async () => {
   const client = blueprintClient('admin', 'org', new AbortController().signal, async (path, init) => {
     assert.equal(path, '/api/v1/companies/org/blueprint/preview')
