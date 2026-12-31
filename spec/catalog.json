@@ -121,6 +121,41 @@
       "evidence": ["https://github.com/ChronoAIProject/chrono-orbit/issues/45"]
     },
     {
+      "id": "orbit/company-launch",
+      "title": "Confirm and resume a company launch",
+      "behavior": "A company administrator reviews the published blueprint and budget, then confirms the launch in person. The company has one primary Guild workspace owned by its NyxID organization.",
+      "acceptance": [
+        "The launch panel and draftCompanyLaunch freeze a published version, current monthly budget and request UUID on a bound company. getCompanyLaunch reads status, ownership, steps and the first resource review task. A changed request conflicts.",
+        "A generated plan requires evidence of cost, qualifications and service permissions. A preview cannot supply that evidence. Without it, draft and confirmation return launch_resources_unverified before calling Guild.",
+        "confirmCompanyLaunch checks live company management authority and the same signed-in person at Guild. A proxy may prepare a draft but cannot substitute for personal confirmation. Keep Orbit and Board as independent authorization-code clients. Never use the person's grant for background work.",
+        "Record intent before workspace creation. Read back the exact external ID, key prefix, active workspace and organization owner before installing the initial local resources. An uncertain reply requires reconciliation. Within Guild's seven-day guarantee only the original bytes and key can be resubmitted. Cancellation leaves existing organizations, workspaces and budgets intact.",
+        "cancelCompanyLaunch ends the pending plan. A plan displays ready only after the local resource list, initial states and founder's review task have been read back. This process does not purchase services, start agents or dispatch business actions."
+      ]
+    },
+    {
+      "id": "orbit/employee-profile",
+      "title": "Publish a profile and pin an employee’s run input",
+      "behavior": "Company administrators select an organization, Guild workspace and employee. Personal constraints, position requirements and task text remain distinct. No text changes the employee’s permissions.",
+      "acceptance": [
+        "getEmployeeProfile binds the journal to the issuer, caller, organization, workspace and agent. The company page compares each proposed layer with the active publication. previewEmployeeProfile makes no changes.",
+        "Only the task template may substitute {{topic}}. A missing topic, a reserved credential field or an invalid UTF-8 byte limit stops the edit and identifies the affected field. The configured input ceiling cannot exceed 16384 bytes.",
+        "updateEmployeeProfile rechecks the current administrator and the active workspace employee with a personal Guild grant. A request UUID and the expected revision pin the operation. An exact replay recovers its receipt across replicas.",
+        "Publishing, restoring and recording an input snapshot append separate receipts. A snapshot fixes the publication, rendered layers, model and backend labels and SHA-256 digest. A later restore never changes earlier receipts. Capturing input does not dispatch a task."
+      ]
+    },
+    {
+      "id": "orbit/employee-key",
+      "title": "Manage a company employee’s NyxID key reference",
+      "behavior": "Administrators select the verified issuer, organization UUID, Guild workspace and employee. Orbit stores public identifiers and limits only. NyxID owns the credential and Guild verifies the employee.",
+      "acceptance": [
+        "The company detail page and getEmployeeKey show the current revision and verification status. updateEmployeeKey registers an existing organization key ID, rotates to a NyxID-confirmed successor, or revokes local access. A journaled revision and request ID protect concurrent changes. Repeating an identical request recovers its receipt.",
+        "Require explicit nonempty service and endpoint UUIDs, exact NyxID assignments, active company-owned connections, validity and a positive per-action limit. Reject all-services, automatic grants, unrestricted operations, unverified input rules and ambiguous identity. A delegated administrator can record the reference but cannot prove a Guild sign-in.",
+        "syncEmployeeKey needs a personal sign-in with Guild administration rights. Configure ORBIT_GUILD_ORIGIN for the trusted resource server and register the OAuth client with Guild. Confirm the workspace organization and workspace-owned employee. Send only the key ID in the Guild route. Check outstanding sends by reading Guild before making another change.",
+        "A linked key without its own successful Guild identity stays disabled. The browser explains the restriction and checkEmployeeKey returns 403 employee_key_identity_unverified for an unused key. A key restricted to another service cannot sign in to Guild. Do not widen its scope or accept a different key's identity.",
+        "checkEmployeeKey performs a live, read-only check for the specified revision, service, operation and cost. Only an active employee with a unique successful Guild identity may pass. This neither sends a business action nor reserves budget. Local revocation blocks further checks. Confirm removal in Guild and revoke the underlying NyxID key separately."
+      ]
+    },
+    {
       "id": "app/discussions",
       "title": "Discuss in public, personal and organization spaces",
       "behavior": "Visitors browse published discussions and signed-in people manage threads and comments in the spaces available to their NyxID identity.",

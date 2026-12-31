@@ -295,6 +295,72 @@
             "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
           }
         },
+        "verify_employee_key": {
+          "operation": "verify.employee-key",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/api/verify.employee-key.rlib,dep-info=.chrono-harness/state/api/verify.employee-key.rlib.d",
+            "api/src/key_policy.rs",
+            "-o",
+            ".chrono-harness/state/api/verify.employee-key.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "verify_launch": {
+          "operation": "verify.launch",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/api/verify.launch.rlib,dep-info=.chrono-harness/state/api/verify.launch.rlib.d",
+            "api/src/launch_policy.rs",
+            "-o",
+            ".chrono-harness/state/api/verify.launch.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "verify_employee_profile": {
+          "operation": "verify.employee-profile",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/api/verify.employee-profile.rlib,dep-info=.chrono-harness/state/api/verify.employee-profile.rlib.d",
+            "api/src/profile_policy.rs",
+            "-o",
+            ".chrono-harness/state/api/verify.employee-profile.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
         "rust_contracts": {
           "operation": "validate.api-rust-contracts",
           "tool": "chrono-judge-registration",

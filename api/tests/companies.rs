@@ -1,4 +1,11 @@
 use super::*;
+
+#[path = "employee_keys.rs"]
+mod employee_keys;
+#[path = "employee_profiles.rs"]
+mod employee_profiles;
+#[path = "launch.rs"]
+mod launch;
 use axum::extract::Path;
 use company_policy::{self as policy, CompanyAction};
 
@@ -98,6 +105,7 @@ fn input() -> Value {
 
 #[derive(Default)]
 struct Authority {
+    employee: employee_keys::Fixture,
     ambiguous_service: bool,
     creation: Option<StatusCode>,
     posts: usize,
@@ -122,6 +130,7 @@ async fn authority(state: Arc<Mutex<Authority>>) -> MockServer {
     let membership = state.clone();
     let profile = state.clone();
     MockServer::start(Router::new()
+        .merge(employee_keys::routes(state))
         .route("/keys", get(jwks))
         .route("/oauth/userinfo", get(move |h: HeaderMap| async move { Json(json!({"sub":subject(&h)})) }))
         .route("/api/v1/users/me", get(move || {
@@ -158,6 +167,7 @@ async fn authority(state: Arc<Mutex<Authority>>) -> MockServer {
                     service(OTHER,org(B,true)),
                     service(REQUEST,org(A,true)),
                     service(C,org(A,false)),
+                    service(employee_keys::SECOND,org(A,true)),
                 ];
                 if ambiguous { rows.push(service(REQUEST,org(B,true))); }
                 Json(json!({"services":rows}))

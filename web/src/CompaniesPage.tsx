@@ -8,6 +8,9 @@ import type { Binding, BindingReceipt, CompanyDetail, CompanyDirectory, CompanyS
 import { pageHref } from './locale'
 import { messages } from './messages'
 import { validClaimValue } from './permissions'
+import { LaunchPanel } from './LaunchPanel'
+import { EmployeeKeys } from './EmployeeKeyPanel'
+import { EmployeeProfile } from './EmployeeProfilePanel'
 import './companies.css'
 
 type Copy = Record<string, string>
@@ -349,6 +352,9 @@ function CompanyView({ locale, subject, t, id, bind, refresh }: Context & { id: 
     {error ? <Notice code={error} locale={locale} t={t} />
       : company ? <><CompanyWorkspace company={company} t={t} locale={locale}
           recheck={() => { setCompany(undefined); setError('denied'); refresh() }} />
+        {company.role === 'admin' && <EmployeeKeys company={company} t={t} reload={reload}
+          renderEmployee={employee => <EmployeeProfile employee={employee} t={t} reload={reload} />} />}
+        {company.role === 'admin' && <LaunchPanel company={company} t={t} reload={reload} />}
         <ServiceCheck company={company} t={t} reload={reload} /></>
       : !directory ? <p role="status">{t.loading}</p>
       : !id ? <Directory directory={directory} locale={locale} t={t} reload={reload} />

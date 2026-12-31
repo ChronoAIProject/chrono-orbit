@@ -1,3 +1,39 @@
+
+.launch-panel dl > div { display: grid; grid-template-columns: minmax(110px, 26%) 1fr; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.launch-panel dd { margin: 0; }
+.launch-panel h3, .launch-panel details { margin-block: 18px; }
+.launch-panel ul, .launch-panel ol { padding-inline-start: 22px; margin-block: 14px; }
+.launch-panel li { margin-block: 6px; }
+.launch-panel details summary { width: fit-content; color: var(--text-accent); font-size: 15px; }
+.launch-panel form { max-width: 400px; }
+@media (max-width: 600px) { .launch-panel dl > div { grid-template-columns: 1fr; gap: 4px; } }
+
+.employee-keys { margin-top: 24px; padding: 20px; border: 1px solid var(--line); border-radius: 12px; }
+.employee-keys summary { display: flex; gap: 10px; font-size: 17px; font-weight: 580; align-items: center; cursor: pointer; }
+.employee-keys summary::-webkit-details-marker { display: none; }
+.employee-keys summary svg:last-child { margin-inline-start: auto; }
+.employee-keys[open] summary svg:last-child { transform: rotate(180deg); }
+.employee-keys p { max-width: 72ch; margin-block: 10px; line-height: 1.55; }
+.employee-key-editor { border-top: 1px solid var(--line); margin-top: 20px; padding-top: 16px; }
+.employee-fields, .employee-fields label { display: grid; gap: 8px; min-width: 0; }
+.employee-fields { margin-top: 22px; grid-template-columns: minmax(0, 1fr); }
+.employee-fields label { font-size: 14px; font-weight: 550; }
+.employee-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px,100%), 1fr)); gap: 16px; }
+.employee-fields :is(input:not([type="radio"]), textarea) {
+  padding: 11px; min-width: 0; width: 100%; border: 1px solid var(--line); background: var(--panel);
+  color: var(--fg); border-radius: 8px; font: 14px/1.5 var(--font-mono, monospace);
+}
+.employee-fields textarea { resize: vertical; }
+.employee-profile { margin-block: 24px; padding-block: 20px; border-block: 1px solid var(--line); overflow-wrap: anywhere; }
+.employee-profile h2 { font-size: 21px; }
+.employee-profile h3 { font-size: 16px; margin: 10px 0; }
+.employee-profile details, .employee-profile .company-opening { margin-top: 16px; }
+.employee-profile dl { display: grid; margin-block: 10px; gap: 8px; }
+.employee-profile dt { color: var(--muted); font-size: 14px; }
+.employee-profile dd { margin: 3px 0; }
+.employee-profile del { color: var(--muted); }
+.employee-profile ins { color: var(--text-accent); font-weight: 600; }
+.employee-keys .employee-revoke, .employee-keys [role="alert"] { color: var(--danger, #bb432c); }
 .companies {
   flex: 1;
   max-width: 960px;
@@ -84,3 +120,11 @@ main.companies[tabindex="-1"]:focus { outline: none; }
   .portal-header .main-nav { overflow-x: auto; }
   .portal-header .main-nav a { flex: none; }
 }
+.employee-endpoints { border: 0; padding: 0; min-width: 0; }
+.employee-endpoints legend { font-size: 14px; font-weight: 550; }
+.employee-endpoints label {
+  grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 12px; cursor: pointer;
+  margin-block: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px;
+}
+.employee-endpoints label:has(:checked) { border-color: var(--text-accent); }
+.employee-endpoints input { accent-color: var(--text-accent); }

@@ -9,10 +9,14 @@ mod companies;
 mod company_policy;
 mod config_policy;
 mod discussions;
+mod guild;
 mod identity;
+mod key_policy;
+mod launch_policy;
 mod pagination;
 mod permissions;
 mod presence;
+mod profile_policy;
 mod replay;
 mod replay_bridge;
 mod runtime_policy;
@@ -78,6 +82,7 @@ struct Application {
     identity: identity::Verifier,
     browser: Option<auth::Browser>,
     org_base: url::Url,
+    guild_origin: Option<url::Url>,
     management: tokio::sync::OnceCell<nyxid_api::Client>,
     organization_id: Option<String>,
     actions: &'static [&'static permissions::Action],
@@ -87,7 +92,7 @@ struct Application {
     http: reqwest::Client,
 }
 impl Application {
-    // verus-boundary 1cf2a78cd1174d0712b1f9fb1b69c2511c2d4b99a0d180925d5fd6630ce67a65 Reads environment and typed URLs, applies public_service to the configured issuer and organization_config to the origin and organization ID, and constructs the authenticated HTTP client, stores and actors.
+    // verus-boundary 41a94058c1b202deb4ff98b41a6c2067ad0916fead5a3403611390e56b5fa9ce Reads environment and typed URLs, applies public_service to the configured issuer and organization_config to the origin and organization ID, and constructs the authenticated HTTP client, stores and actors.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, Box<dyn Error>> {
         let mut config = catalog::AppConfig::parse(config, env)?;
         let agent_service = catalog::AgentService::from_settings(env)?;
@@ -153,6 +158,7 @@ impl Application {
             http,
             browser,
             org_base,
+            guild_origin: guild::origin(env)?,
             management: Default::default(),
             organization_id,
             actions: permissions::ACTIONS,

@@ -1,4 +1,4 @@
-import { CompanyError } from './companies.ts'
+import { CompanyError, equalFields } from './companies.ts'
 import type { CompanyDetail } from './companies.ts'
 
 export type Scope = Record<'department' | 'project' | 'employee' | 'root', string>
@@ -15,14 +15,6 @@ export type Receipt = {
   holdDelta: number; costDelta: number; balance: { held: number; spent: number; available: number }
 }
 export type Book = { revision: number; receipts: Receipt[] }
-
-// Rust and the browser can serialize the fields in a different order.
-function equalFields(a: unknown, b: unknown): boolean {
-  if (a === b) return true
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) || Array.isArray(b)) return false
-  return Object.keys(a).length === Object.keys(b).length &&
-    Object.entries(a).every(([key, value]) => Object.hasOwn(b, key) && equalFields(value, Reflect.get(b, key)))
-}
 
 function matches(receipt: Receipt | undefined, subject: string, entry: Entry) {
   return receipt?.subject === subject && equalFields(receipt.entry, entry)
