@@ -209,7 +209,7 @@ impl Workspace {
 }
 
 impl Outline {
-    // verus-boundary 03f01036a601c8b41ed3b877407e5253502c7a30bd59c054affd32396a280f9b Encodes a validated policy::generation and policy::suggestion into a typed graph and synthetic record for the same graph and record validation as manual drafts.
+    // verus-boundary cdcd744f910bda3605d34eac190803d819c32bbf827f40fd6dc2f85681b50a7e Encodes a validated policy::generation and policy::suggestion into a typed graph and synthetic record for the same graph and record validation as manual drafts.
     pub fn compile(
         &self,
         job: &PlanJob,
@@ -245,6 +245,7 @@ impl Outline {
             return Err(Failure::Invalid(vec![issue("/outline", "invalid_outline")]));
         }
         let mut definition = base.map(|v| v.definition.clone()).unwrap_or(Definition {
+            roles: vec![],
             objects: vec![],
             edges: vec![],
             views: vec![],

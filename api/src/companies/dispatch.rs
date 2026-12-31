@@ -1,0 +1,564 @@
+//! Orbit owns the step. Only the bound Guild workspace can supply work state.
+use super::*;
+use crate::{
+    blueprint::{self, Dispatch, DispatchReport, DispatchState, Receipt},
+    dispatch_policy as policy,
+    guild::Guild,
+    identity::now,
+};
+use axum::extract::rejection::JsonRejection;
+use mongodb::bson;
+use ring::digest::{digest, SHA256};
+
+const CHANGED: ApiError = ApiError(StatusCode::CONFLICT, "dispatch_changed");
+const UNKNOWN: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "dispatch_unconfirmed");
+
+#[derive(Deserialize, Serialize, ToSchema, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum DispatchAction {
+    Create,
+    Start,
+    Reconcile,
+}
+
+#[derive(Deserialize, Serialize, ToSchema, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct DispatchCommand {
+    issuer: String,
+    subject: String,
+    key: String,
+    workspace_id: String,
+    chart_version: i64,
+    action: DispatchAction,
+}
+
+#[derive(Deserialize, Serialize, Clone, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DispatchTicket {
+    key: String,
+    workspace_id: String,
+    chart_version: i64,
+    department_id: String,
+    department_revision: i64,
+    leader_id: String,
+    routing: String,
+    ticket: Option<String>,
+    revision: i64,
+    status: String,
+    movements: Vec<String>,
+    runs: Vec<String>,
+    approval: Option<String>,
+    result_digest: Option<String>,
+    receipt: Option<Receipt>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Intent {
+    subject: String,
+    first: i64,
+    body: String,
+    tag: String,
+    job: Dispatch,
+    view: DispatchTicket,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DispatchQueue {
+    issuer: String,
+    subject: String,
+    organization_id: String,
+    pending: Vec<Dispatch>,
+    tickets: Vec<DispatchTicket>,
+}
+
+// verus-boundary 157018aab42b177aba23ce8b4db5428acb76a54e9a7742b6a0a94ff425cdc036 Checks the official typed Guild identifier before constructing any URL.
+fn work_id(value: &str) -> bool {
+    value
+        .strip_prefix("wrk_")
+        .is_some_and(|s| crate::key_policy::guild_id(s.as_bytes()))
+}
+
+// verus-boundary 2da306aee3a2e6d7054c3f3e3d1fe108ac303c3969bff05d61a3b14f6acb60a0 Fingerprints the exact serialized input or accepted submission for later comparison.
+fn fingerprint(value: &[u8]) -> String {
+    digest(&SHA256, value)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+impl Intent {
+    // verus-boundary 6c9b40f6b1f4c6995bf39b4bde49d8ef944c99a6c653c44db6ce464ce28abbde Builds a backlog item from the immutable step and a live department mapping. Only Guild can accept, assign and review the work.
+    fn new(
+        org: &str,
+        job: Dispatch,
+        input: &DispatchCommand,
+        target: departments::DispatchTarget,
+    ) -> Result<Self> {
+        if job.parent.as_deref().is_some_and(|p| !work_id(p))
+            || job.blockers.iter().any(|p| !work_id(p))
+        {
+            return Err(invalid("dispatch_relationship"));
+        }
+        let tag =
+            fingerprint(&serde_json::to_vec(&(&input.issuer, org, &job.key)).map_err(|_| UNKNOWN)?);
+        let mut body = json!({
+            "title":format!("{} · {}",job.step,job.run),
+            "goal": job.goal, "acceptance_criteria":[job.acceptance],
+            "department_id":target.department_id,
+            "assignee":{"type":"department","id":target.department_id},
+            "blocked_by":job.blockers, "review":{"type":"leader"}, "start":false,
+            "input":{"fields":job.values,"step":job.step,"version":job.version,"attempt":job.attempt},
+            "extensions":{"orbit.chronoai.dev/dispatch":tag}
+        });
+        if let Some(p) = &job.parent {
+            body["parent_id"] = json!(p);
+        }
+        let view = DispatchTicket {
+            key: job.key.clone(),
+            workspace_id: input.workspace_id.clone(),
+            chart_version: input.chart_version,
+            department_id: target.department_id,
+            department_revision: target.revision,
+            leader_id: target.leader_id,
+            routing: target.routing,
+            ticket: None,
+            revision: 0,
+            status: "unconfirmed".into(),
+            movements: vec![],
+            runs: vec![],
+            result_digest: None,
+            approval: None,
+            receipt: None,
+        };
+        Ok(Self {
+            subject: input.subject.clone(),
+            first: now() as i64,
+            body: body.to_string(),
+            tag,
+            job,
+            view,
+        })
+    }
+
+    // verus-boundary cad0f8e1f1fb91b100132c6053a4d8d9fa819c513a378da5ca101d185045f257 Match the immutable input, workspace and original mapping before passing evidence to linked.
+    fn check(&self, item: &Value) -> Result<()> {
+        let original: Value = serde_json::from_str(&self.body).map_err(|_| UNKNOWN)?;
+        let v = &self.view;
+        let id = item["id"].as_str().ok_or(UNKNOWN)?;
+        if !policy::linked(
+            work_id(id) && v.ticket.as_deref().is_none_or(|known| known == id),
+            item["workspace_id"] == v.workspace_id,
+            item["department_id"] == v.department_id,
+            item["extensions"]["orbit.chronoai.dev/dispatch"] == self.tag
+                && ["input", "goal", "acceptance_criteria"]
+                    .iter()
+                    .all(|k| item[*k] == original[*k]),
+            item["review"] == original["review"],
+            item["parent_id"] == original["parent_id"],
+            (
+                item["revision"].as_i64().unwrap_or_default(),
+                v.revision.max(1),
+            ),
+        ) {
+            return Err(CHANGED);
+        }
+        Ok(())
+    }
+}
+
+// verus-boundary c5c55e6b5699032a4289a1df6902f328019db7dda473d7a121b417273b99fe87 Traverses the Guild cursor chain once. A malformed, repeating or oversized chain cannot prove a result.
+async fn pages(guild: &Guild<'_>, base: &str) -> Result<Vec<Value>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut path = base.to_string();
+    let mut rows = Vec::new();
+    for _ in 0..32 {
+        let page: Value = guild.get(&path).await?;
+        rows.extend(page["items"].as_array().ok_or(UNKNOWN)?.iter().cloned());
+        if page["next_cursor"].is_null() {
+            return Ok(rows);
+        }
+        let cursor = page["next_cursor"]
+            .as_str()
+            .filter(|c| !c.is_empty())
+            .ok_or(UNKNOWN)?;
+        if !seen.insert(cursor.to_owned()) {
+            return Err(UNKNOWN);
+        }
+        let encoded = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("cursor", cursor)
+            .finish();
+        path = format!(
+            "{base}{}{}",
+            if base.contains('?') { "&" } else { "?" },
+            encoded
+        );
+    }
+    Err(UNKNOWN)
+}
+
+// verus-boundary 783491429d98c61c62d80293baa39d986f414fa19e5b1aa97b7e38676f0cabdd Selects the latest submitted run and its own answered review. No worker who held this ticket may approve its result.
+fn approved(item: &Value, runs: &[Value], asks: &[Value]) -> Result<(String, String)> {
+    let run = runs
+        .iter()
+        .filter(|r| r["state"] == "submitted")
+        .max_by_key(|r| r["fence"].as_u64().unwrap_or_default())
+        .ok_or(UNKNOWN)?;
+    let id = run["id"].as_str().ok_or(UNKNOWN)?;
+    let review = asks
+        .iter()
+        .find(|a| {
+            a["work_item_id"] == item["id"]
+                && a["state"] == "answered"
+                && a["body"]["kind"] == "review"
+                && a["body"]["run_id"] == id
+                && a["answer"]["kind"] == "review"
+                && a["answer"]["verdict"] == "approve"
+        })
+        .ok_or(UNKNOWN)?;
+    let who = review["answered_by"]["id"].as_str().ok_or(UNKNOWN)?;
+    if !policy::completed(
+        run["work_item_id"] == item["id"] && run["fence"].as_u64().is_some_and(|n| n > 0),
+        run["result"] == item["result"],
+        review["answered_at"].is_string() && review["body"]["round"].is_u64(),
+        !who.is_empty()
+            && runs
+                .iter()
+                .all(|r| r["holder"]["id"].as_str().is_some_and(|h| h != who)),
+        item["result"]["summary"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty()),
+        item["status"] == "completed" && item["review"]["type"] == "leader",
+    ) {
+        return Err(UNKNOWN);
+    }
+    Ok((
+        review["id"].as_str().ok_or(UNKNOWN)?.to_owned(),
+        fingerprint(&serde_json::to_vec(&item["result"]).map_err(|_| UNKNOWN)?),
+    ))
+}
+
+// verus-boundary e19472da735ecdf73eb4658ece875a591d1c2ca6e897ffb31abf90ee52336cbd Verify ordered history, run identifiers and final approval from Guild. The last read fences evidence against concurrent revision changes.
+async fn observe(
+    guild: &Guild<'_>,
+    row: &mut Intent,
+    root: &str,
+) -> Result<Option<DispatchReport>> {
+    let ticket = row.view.ticket.clone().ok_or(UNKNOWN)?;
+    let path = format!("{root}/work-items/{ticket}");
+    let item: Value = guild.get(&path).await?;
+    row.check(&item)?;
+    let mut history = pages(guild, &format!("{path}/history")).await?;
+    history.sort_by(|a, b| a["sequence"].as_str().cmp(&b["sequence"].as_str()));
+    let runs = pages(guild, &format!("{path}/runs")).await?;
+    let view = &mut row.view;
+    view.revision = item["revision"].as_i64().ok_or(UNKNOWN)?;
+    view.status = item["status"].as_str().ok_or(UNKNOWN)?.into();
+    // A sequence is shared by the workspace. Gaps between numbers can belong
+    // to other tickets, but each move must begin at our last confirmed state.
+    let mut previous = "";
+    view.movements.clear();
+    for (index, event) in history.iter().enumerate() {
+        let sequence = event["sequence"].as_str().ok_or(UNKNOWN)?;
+        if sequence.len() != 19
+            || !sequence.bytes().all(|n| n.is_ascii_digit())
+            || sequence <= previous
+        {
+            return Err(UNKNOWN);
+        }
+        previous = sequence;
+        let change = &event["change"];
+        match (index, change["type"].as_str()) {
+            (0, Some("created")) => view.movements.push("backlog".into()),
+            (0, _) => return Err(UNKNOWN),
+            (_, Some("edited")) => (),
+            (_, Some("moved"))
+                if change["from"].as_str() == view.movements.last().map(String::as_str) =>
+            {
+                view.movements
+                    .push(change["to"].as_str().ok_or(UNKNOWN)?.to_owned());
+            }
+            _ => return Err(UNKNOWN),
+        }
+    }
+    if view.movements.last() != Some(&view.status) {
+        return Err(UNKNOWN);
+    }
+    view.runs = runs
+        .iter()
+        .map(|r| {
+            if r["work_item_id"] != ticket {
+                return Err(UNKNOWN);
+            }
+            r["id"].as_str().map(str::to_owned).ok_or(UNKNOWN)
+        })
+        .collect::<Result<_>>()?;
+    let state = match view.status.as_str() {
+        "rejected" => DispatchState::Rejected,
+        "failed" => DispatchState::Failed,
+        "canceled" => DispatchState::Canceled,
+        "completed" => {
+            let asks = pages(
+                guild,
+                &format!("{root}/asks?state=answered&work_item_id={ticket}"),
+            )
+            .await?;
+            let (approval, hash) = approved(&item, &runs, &asks)?;
+            view.approval = Some(approval);
+            view.result_digest = Some(hash);
+            DispatchState::Completed
+        }
+        "backlog" | "queued" | "working" | "waiting" | "in_review" => return Ok(None),
+        _ => return Err(UNKNOWN),
+    };
+    let final_item: Value = guild.get(&path).await?;
+    if final_item["revision"] != item["revision"]
+        || final_item["status"] != item["status"]
+        || final_item["result"] != item["result"]
+    {
+        return Err(CHANGED);
+    }
+    Ok(Some(DispatchReport {
+        key: view.key.clone(),
+        ticket,
+        state,
+        evidence: format!(
+            "guild:{}:{}:{}",
+            view.workspace_id,
+            view.revision,
+            view.result_digest.as_deref().unwrap_or(&view.status)
+        ),
+    }))
+}
+
+// verus-boundary 984300a2b2834504349c3ea09a66e4a566edad89147abc716b8b88bc6aed0fad Use the authorized issuer and organization in every journal key. Keep the original bytes in the same MongoDB document.
+fn pk(member: &CompanyMember, key: &str) -> Document {
+    let mut id = tenant(&member.issuer, &member.organization_id);
+    id.insert("key", key);
+    id
+}
+
+// verus-boundary 60c3c29f75995d440f2cefaac8f284a40023c7e010a80e51b4738f8db554596c A unique scoped primary key fixes the request before the first network send. Racing issuers must use the persisted winner.
+async fn reserve(store: &Collection<Document>, id: &Document, intent: Intent) -> Result<Intent> {
+    let mut doc = bson::serialize_to_document(&intent).map_err(|_| UNKNOWN)?;
+    doc.insert("_id", id);
+    match store.insert_one(doc).await {
+        Ok(_) => Ok(intent),
+        Err(e) if store::duplicate_key(&e) => store
+            .clone_with_type::<Intent>()
+            .find_one(doc! {"_id":id})
+            .await?
+            .ok_or(UNKNOWN),
+        Err(_) => Err(UNKNOWN),
+    }
+}
+
+// verus-boundary 6f74577a29408640bab40927a441f72ed956ae0984e16947e2bff7af4b4c6005 Record monotone Guild snapshots. A stale browser cannot overwrite another replica's confirmed flow transition.
+async fn save(store: &Collection<Document>, id: &Document, row: &Intent) -> Result<DispatchTicket> {
+    let view = bson::serialize_to_document(&row.view).map_err(|_| UNKNOWN)?;
+    let filter = doc! {"_id":id,"view.revision":{"$lte":row.view.revision},"view.receipt":null,"tag":&row.tag};
+    if store
+        .update_one(filter, doc! {"$set":{"view":view}})
+        .await?
+        .matched_count
+        == 1
+    {
+        return Ok(row.view.clone());
+    }
+    let winner = store
+        .clone_with_type::<Intent>()
+        .find_one(doc! {"_id":id})
+        .await?
+        .ok_or(UNKNOWN)?;
+    if winner.view.ticket != row.view.ticket {
+        return Err(CHANGED);
+    }
+    Ok(winner.view)
+}
+
+/// List pending steps and the most recent server-verified receipts. This does not call Guild.
+#[utoipa::path(get,path="/api/v1/companies/{organization}/dispatches",operation_id="getCompanyDispatches",
+    security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String, Path)),
+    responses((status=200,body=DispatchQueue),(status=401,description="Sign in"),(status=403,description="Administrator required"),(status=404,description="Unavailable"),(status=503,description="Unconfirmed")))]
+// verus-boundary 599ade34e7d05a699ecc7abc5158881896b3b4e3200ee9389d06f345cd225d6f Read only a currently administered tenant. Do not expose internal request bytes or accept public status declarations.
+pub(super) async fn list(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+) -> Result<Json<DispatchQueue>> {
+    let member = authorize(&app, &headers, &Method::GET, &org, CompanyAction::Manage).await?;
+    let pending = blueprint::pending_dispatches(&app, &member).await?;
+    let mut cursor = app
+        .store
+        .durable_collection("companyDispatches")
+        .clone_with_type::<Intent>()
+        .find(doc! {"_id.issuer":&member.issuer,"_id.organizationId":&org})
+        .sort(doc! {"_id.key":1})
+        .await?;
+    let mut tickets = Vec::new();
+    while let Some(row) = cursor.try_next().await? {
+        tickets.push(row.view);
+    }
+    Ok(Json(DispatchQueue {
+        issuer: member.issuer,
+        subject: member.subject,
+        organization_id: org,
+        pending,
+        tickets,
+    }))
+}
+
+// verus-boundary 23b802f74902eb9908fc25bdbd31b4025b6ef8eb48eabc7cd902727e67b41ffd Recheck the clock, active workflow and live department for work creation and queueing. Recovery reads need no new work permission.
+async fn target(
+    app: &App,
+    member: &CompanyMember,
+    account: &CompanyAccount,
+    cmd: &DispatchCommand,
+    job: &Dispatch,
+) -> Result<departments::DispatchTarget> {
+    let t = departments::dispatch_target(
+        app,
+        account,
+        &member.organization_id,
+        &cmd.workspace_id,
+        &job.role,
+        cmd.chart_version,
+    )
+    .await?;
+    let pending = blueprint::pending_dispatches(app, member).await?;
+    if !policy::may_send(
+        member.subject == job.subject,
+        account.role(&member.organization_id).await? == "admin",
+        pending.contains(job),
+        now(),
+        job.deadline,
+        cmd.chart_version,
+        t.revision,
+    ) {
+        return Err(CHANGED);
+    }
+    Ok(t)
+}
+
+/// Create a backlog item, start that exact item, or reconcile it from Guild. Only the current person may act.
+#[utoipa::path(put,path="/api/v1/companies/{organization}/dispatches",operation_id="syncCompanyDispatch",
+    security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String, Path)),request_body=DispatchCommand,
+    responses((status=200,body=DispatchTicket),(status=400,description="Invalid request"),(status=401,description="Sign in"),(status=403,description="Personal administrator required"),(status=404,description="Unavailable"),(status=409,description="The step or assignment changed"),(status=503,description="Unconfirmed. Read the original ticket.")))]
+// verus-boundary 75e4bf86a8f87205ef95fa1e252fe5035682dc2519edc64d46559cb5f1355ff5 Authenticate once per request. Use the immutable creation bytes and seven-day replay bound. Terminal transitions derive only from Guild readback.
+pub(super) async fn sync(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+    input: std::result::Result<Json<DispatchCommand>, JsonRejection>,
+) -> Result<Json<DispatchTicket>> {
+    let (account, role, company) =
+        bound(&app, &headers, &Method::PUT, &org, CompanyAction::Manage).await?;
+    let Json(cmd) = input.map_err(|_| invalid("invalid_dispatch"))?;
+    if !company_policy::same_account(account.issuer == cmd.issuer, account.subject == cmd.subject) {
+        return Err(ApiError(StatusCode::CONFLICT, "account_changed"));
+    }
+    account.guild_grant()?;
+    let member = CompanyMember {
+        issuer: account.issuer.clone(),
+        organization_id: org.clone(),
+        subject: account.subject.clone(),
+        role,
+        company,
+    };
+    let id = pk(&member, &cmd.key);
+    let store = app.store.durable_collection("companyDispatches");
+    let saved = store
+        .clone_with_type::<Intent>()
+        .find_one(doc! {"_id":&id})
+        .await?;
+    let mut row = match saved {
+        Some(old) => old,
+        None if matches!(cmd.action, DispatchAction::Create) => {
+            let job = blueprint::pending_dispatches(&app, &member)
+                .await?
+                .into_iter()
+                .find(|d| d.key == cmd.key)
+                .ok_or(MISSING)?;
+            let resolved = target(&app, &member, &account, &cmd, &job).await?;
+            reserve(&store, &id, Intent::new(&org, job, &cmd, resolved)?).await?
+        }
+        None => return Err(MISSING),
+    };
+    if row.subject != cmd.subject
+        || row.view.chart_version != cmd.chart_version
+        || row.view.workspace_id != cmd.workspace_id
+    {
+        return Err(CHANGED);
+    }
+    if row.view.receipt.is_some() {
+        return Ok(Json(row.view));
+    }
+    let guild = Guild::personal(&app, &account)?;
+    guild.verify_workspace(&org, &cmd.workspace_id).await?;
+    let root = format!("/v1/workspaces/{}", cmd.workspace_id);
+    let items = format!("{root}/work-items");
+    if row.view.ticket.is_none() || cmd.action == DispatchAction::Start {
+        let resolved = target(&app, &member, &account, &cmd, &row.job).await?;
+        if resolved.department_id != row.view.department_id
+            || resolved.revision != row.view.department_revision
+            || resolved.leader_id != row.view.leader_id
+            || resolved.routing != row.view.routing
+        {
+            return Err(CHANGED);
+        }
+    }
+    if row.view.ticket.is_none() {
+        if cmd.action != DispatchAction::Create || !policy::may_replay(row.first, now() as i64) {
+            return Err(UNKNOWN);
+        }
+        let response = guild
+            .send_json(Method::POST, &items, &row.tag, row.body.as_bytes(), None)
+            .await?;
+        let original: Value = serde_json::from_slice(&response).map_err(|_| UNKNOWN)?;
+        row.check(&original)?;
+        if original["status"] != "backlog" {
+            return Err(CHANGED);
+        }
+        row.view.ticket = Some(original["id"].as_str().ok_or(UNKNOWN)?.to_string());
+        row.view.revision = original["revision"].as_i64().ok_or(UNKNOWN)?;
+        row.view = save(&store, &id, &row).await?;
+    }
+    if cmd.action == DispatchAction::Start {
+        let path = format!("{items}/{}", row.view.ticket.as_deref().ok_or(UNKNOWN)?);
+        let item: Value = guild.get(&path).await?;
+        row.check(&item)?;
+        if item["status"] == "backlog" {
+            let rev = item["revision"].as_i64().ok_or(UNKNOWN)?;
+            let assigned =
+                item["assignee"] == json!({"type":"department","id":row.view.department_id});
+            if !policy::may_start(
+                item["status"] == "backlog",
+                assigned,
+                row.view.revision == rev && item["blocked_by"] == json!(row.job.blockers),
+                rev,
+            ) || !policy::may_replay(row.first, now() as i64)
+            {
+                return Err(CHANGED);
+            }
+            guild
+                .send_json(
+                    Method::POST,
+                    &format!("{path}/start"),
+                    &format!("start-{}", row.tag),
+                    &[],
+                    Some(rev),
+                )
+                .await?;
+        }
+    }
+    let report = observe(&guild, &mut row, &root).await?;
+    if account.role(&org).await? != "admin" {
+        return Err(DENIED);
+    }
+    if let Some(report) = report {
+        row.view.receipt = Some(blueprint::record_dispatch(&app, &member, report).await?);
+    }
+    save(&store, &id, &row).await.map(Json)
+}

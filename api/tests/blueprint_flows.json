@@ -1,0 +1,601 @@
+[
+  {
+    "key": "serial",
+    "entry": "begin",
+    "fields": [
+      "brief"
+    ],
+    "triggers": [
+      "manual",
+      "event",
+      "callback"
+    ],
+    "limits": {
+      "depth": 3,
+      "starts": 8,
+      "budgetMinor": 100
+    },
+    "nodes": [
+      {
+        "key": "begin",
+        "costMinor": 5,
+        "action": {
+          "kind": "step",
+          "next": "check"
+        }
+      },
+      {
+        "key": "check",
+        "costMinor": 4,
+        "action": {
+          "kind": "condition",
+          "thresholdMinor": 50,
+          "below": "done",
+          "otherwise": "refused"
+        }
+      },
+      {
+        "key": "done",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": true
+        }
+      },
+      {
+        "key": "refused",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": false
+        }
+      }
+    ]
+  },
+  {
+    "key": "choice",
+    "entry": "begin",
+    "fields": [
+      "brief"
+    ],
+    "triggers": [
+      "manual",
+      "event",
+      "callback"
+    ],
+    "limits": {
+      "depth": 3,
+      "starts": 8,
+      "budgetMinor": 100
+    },
+    "nodes": [
+      {
+        "key": "begin",
+        "costMinor": 5,
+        "action": {
+          "kind": "condition",
+          "thresholdMinor": 50,
+          "below": "done",
+          "otherwise": "refused"
+        }
+      },
+      {
+        "key": "done",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": true
+        }
+      },
+      {
+        "key": "refused",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": false
+        }
+      }
+    ]
+  },
+  {
+    "key": "all",
+    "entry": "begin",
+    "fields": [
+      "brief"
+    ],
+    "triggers": [
+      "manual",
+      "event",
+      "callback"
+    ],
+    "limits": {
+      "depth": 3,
+      "starts": 8,
+      "budgetMinor": 100
+    },
+    "nodes": [
+      {
+        "key": "begin",
+        "costMinor": 5,
+        "action": {
+          "kind": "join",
+          "branches": [
+            {
+              "key": "author",
+              "role": "author"
+            },
+            {
+              "key": "finance",
+              "role": "finance"
+            },
+            {
+              "key": "quality",
+              "role": "quality"
+            }
+          ],
+          "mode": "all",
+          "required": 3,
+          "distinct": false,
+          "seconds": 600,
+          "success": "done",
+          "failure": "refused",
+          "timeout": "late"
+        }
+      },
+      {
+        "key": "done",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": true
+        }
+      },
+      {
+        "key": "refused",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": false
+        }
+      },
+      {
+        "key": "late",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": false
+        }
+      }
+    ]
+  },
+  {
+    "key": "any",
+    "entry": "begin",
+    "fields": [
+      "brief"
+    ],
+    "triggers": [
+      "manual",
+      "event",
+      "callback"
+    ],
+    "limits": {
+      "depth": 3,
+      "starts": 8,
+      "budgetMinor": 100
+    },
+    "nodes": [
+      {
+        "key": "begin",
+        "costMinor": 5,
+        "action": {
+          "kind": "join",
+          "branches": [
+            {
+              "key": "author",
+              "role": "author"
+            },
+            {
+              "key": "finance",
+              "role": "finance"
+            },
+            {
+              "key": "quality",
+              "role": "quality"
+            }
+          ],
+          "mode": "any",
+          "required": 1,
+          "distinct": false,
+          "seconds": 600,
+          "success": "done",
+          "failure": "refused",
+          "timeout": "late"
+        }
+      },
+      {
+        "key": "done",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": true
+        }
+      },
+      {
+        "key": "refused",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": false
+        }
+      },
+      {
+        "key": "late",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": false
+        }
+      }
+    ]
+  },
+  {
+    "key": "sign",
+    "entry": "begin",
+    "fields": [
+      "brief"
+    ],
+    "triggers": [
+      "manual",
+      "event",
+      "callback"
+    ],
+    "limits": {
+      "depth": 3,
+      "starts": 8,
+      "budgetMinor": 100
+    },
+    "nodes": [
+      {
+        "key": "begin",
+        "costMinor": 5,
+        "action": {
+          "kind": "join",
+          "branches": [
+            {
+              "key": "author",
+              "role": "author"
+            },
+            {
+              "key": "finance",
+              "role": "finance"
+            },
+            {
+              "key": "quality",
+              "role": "quality"
+            }
+          ],
+          "mode": "all",
+          "required": 3,
+          "distinct": true,
+          "seconds": 600,
+          "success": "done",
+          "failure": "refused",
+          "timeout": "late"
+        }
+      },
+      {
+        "key": "done",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": true
+        }
+      },
+      {
+        "key": "refused",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": false
+        }
+      },
+      {
+        "key": "late",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": false
+        }
+      }
+    ]
+  },
+  {
+    "key": "loop",
+    "entry": "begin",
+    "fields": [
+      "brief"
+    ],
+    "triggers": [
+      "manual",
+      "event",
+      "callback"
+    ],
+    "limits": {
+      "depth": 3,
+      "starts": 8,
+      "budgetMinor": 100
+    },
+    "nodes": [
+      {
+        "key": "begin",
+        "costMinor": 5,
+        "action": {
+          "kind": "call",
+          "version": 2,
+          "times": 3,
+          "success": "done",
+          "failure": "refused"
+        }
+      },
+      {
+        "key": "done",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": true
+        }
+      },
+      {
+        "key": "refused",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": false
+        }
+      }
+    ]
+  },
+  {
+    "key": "child",
+    "entry": "begin",
+    "fields": [
+      "brief"
+    ],
+    "triggers": [
+      "manual",
+      "event",
+      "callback"
+    ],
+    "limits": {
+      "depth": 3,
+      "starts": 8,
+      "budgetMinor": 100
+    },
+    "nodes": [
+      {
+        "key": "begin",
+        "costMinor": 5,
+        "action": {
+          "kind": "call",
+          "version": 2,
+          "times": 1,
+          "success": "done",
+          "failure": "refused"
+        }
+      },
+      {
+        "key": "done",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": true
+        }
+      },
+      {
+        "key": "refused",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": false
+        }
+      }
+    ]
+  },
+  {
+    "key": "reply",
+    "entry": "begin",
+    "fields": [
+      "brief"
+    ],
+    "triggers": [
+      "manual",
+      "event",
+      "callback"
+    ],
+    "limits": {
+      "depth": 3,
+      "starts": 8,
+      "budgetMinor": 100
+    },
+    "nodes": [
+      {
+        "key": "begin",
+        "costMinor": 5,
+        "action": {
+          "kind": "wait",
+          "event": "customer",
+          "seconds": 60,
+          "next": "done",
+          "timeout": "late"
+        }
+      },
+      {
+        "key": "done",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": true
+        }
+      },
+      {
+        "key": "late",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": false
+        }
+      }
+    ]
+  },
+  {
+    "key": "quorum",
+    "entry": "begin",
+    "fields": [
+      "brief"
+    ],
+    "triggers": [
+      "manual",
+      "event",
+      "callback"
+    ],
+    "limits": {
+      "depth": 3,
+      "starts": 8,
+      "budgetMinor": 100
+    },
+    "nodes": [
+      {
+        "key": "begin",
+        "costMinor": 5,
+        "action": {
+          "kind": "join",
+          "branches": [
+            {
+              "key": "author",
+              "role": "author"
+            },
+            {
+              "key": "finance",
+              "role": "finance"
+            },
+            {
+              "key": "quality",
+              "role": "quality"
+            }
+          ],
+          "mode": "quorum",
+          "required": 2,
+          "distinct": false,
+          "seconds": 600,
+          "success": "done",
+          "failure": "refused",
+          "timeout": "late"
+        }
+      },
+      {
+        "key": "done",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": true
+        }
+      },
+      {
+        "key": "refused",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": false
+        }
+      },
+      {
+        "key": "late",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": false
+        }
+      }
+    ]
+  },
+  {
+    "key": "article",
+    "entry": "begin",
+    "fields": [
+      "brief"
+    ],
+    "triggers": [
+      "manual",
+      "event",
+      "callback"
+    ],
+    "limits": {
+      "depth": 3,
+      "starts": 8,
+      "budgetMinor": 100
+    },
+    "nodes": [
+      {
+        "key": "begin",
+        "costMinor": 5,
+        "action": {
+          "kind": "guild",
+          "role": "writer",
+          "goal": "Write a draft",
+          "acceptance": "Reviewed source",
+          "parent": "p1",
+          "blockers": [
+            "b1"
+          ],
+          "seconds": 600,
+          "completed": "done",
+          "failed": "failure",
+          "rejected": "revise",
+          "canceled": "closed",
+          "timeout": "late"
+        }
+      },
+      {
+        "key": "done",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": true
+        }
+      },
+      {
+        "key": "failure",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": false
+        }
+      },
+      {
+        "key": "revise",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": false
+        }
+      },
+      {
+        "key": "closed",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": false
+        }
+      },
+      {
+        "key": "late",
+        "costMinor": 0,
+        "action": {
+          "kind": "exit",
+          "ok": false
+        }
+      }
+    ]
+  }
+]

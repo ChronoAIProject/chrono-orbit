@@ -10,6 +10,33 @@ pub struct Ledger<'a> {
     pub author: &'a str,
 }
 
+// Legacy readers reject new fields inside Definition, but permit version metadata.
+// Keep a single stored copy on Version and project it into the editable API definition.
+// verus-boundary 432f4d3713c1d29519a2b485eaa9f91b945428112a97c4faccc58d5776094a34 mechanical: projects the editable role list to and from BSON version metadata for strict legacy definition readers.
+fn version_roles(document: &mut Document, encode: bool) -> Outcome<()> {
+    for value in document
+        .get_array_mut("versions")
+        .map_err(|_| Failure::Unavailable)?
+    {
+        let version = value.as_document_mut().ok_or(Failure::Unavailable)?;
+        if encode {
+            if let Some(roles) = version
+                .get_document_mut("definition")
+                .map_err(|_| Failure::Unavailable)?
+                .remove("roles")
+            {
+                version.insert("roles", roles);
+            }
+        } else if let Some(roles) = version.remove("roles") {
+            version
+                .get_document_mut("definition")
+                .map_err(|_| Failure::Unavailable)?
+                .insert("roles", roles);
+        }
+    }
+    Ok(())
+}
+
 impl Ledger<'_> {
     // verus-boundary 7fc7a4eb890fdaf6a9282a5df74f81206b75de3f99a9c298569a26c8920279c6 mechanical: subscribes to a tenant and author scoped MongoDB change stream before reading the job and waits for one completion within the deadline.
     pub async fn wait_once(&self, id: i64) -> Outcome<()> {
@@ -42,7 +69,7 @@ impl Ledger<'_> {
         doc! { "issuer": self.issuer, "organization": self.organization }
     }
 
-    // verus-boundary c07fa82c6790cadb6ae0c42a7322f316c98d463466231fe9329f5d71a3c82bef mechanical: reads the majority-committed tenant document and decodes its stored BSON.
+    // verus-boundary 8c7d038daf8b4994da8640993a1156e7f240286d206d664824558bc9cd806a7f mechanical: reads the majority-committed tenant document and decodes its stored BSON.
     pub async fn load(&self) -> Outcome<Workspace> {
         let row = self
             .store
@@ -50,16 +77,30 @@ impl Ledger<'_> {
             .find_one(doc! { "_id": self.tenant() })
             .await?;
         match row {
-            Some(row) => bson::deserialize_from_document(row).map_err(|_| Failure::Unavailable),
+            Some(mut row) => {
+                version_roles(&mut row, false)?;
+                bson::deserialize_from_document(row).map_err(|_| Failure::Unavailable)
+            }
             None => Ok(Workspace::default()),
         }
     }
 
     /// A single majority-acknowledged CAS includes the new version and original receipt.
-    // verus-boundary 605c0a3da95f3c8e2f67ac381e95b737466c3ade164445a1baa95cdeebb83cd0 Serializes the candidate for super::policy::fits_workspace and performs the journaled MongoDB CAS and receipt reconciliation.
+    // verus-boundary d83be771235f5954cc67a82072b13f9378fa767d9b001b100a43c39821b4aa6a mechanical: serializes the administrator command for the shared MongoDB transaction and receipt lookup.
     pub async fn commit(&self, key: &str, command: Command) -> Outcome<Receipt> {
         let bytes = serde_json::to_vec(&command).map_err(|_| Failure::Unavailable)?;
-        let fingerprint = digest(&SHA256, &bytes)
+        self.transact(key, &bytes, |book| book.apply(self.author, command))
+            .await
+    }
+
+    // verus-boundary af6dd8649e4c7f84ff99530fc203bc9f3915920b02cebd628b211847aa8e1dc4 Serializes the candidate for super::policy::fits_workspace and performs the journaled MongoDB CAS and receipt reconciliation.
+    pub(super) async fn transact(
+        &self,
+        key: &str,
+        bytes: &[u8],
+        mutate: impl FnOnce(&mut Workspace) -> Outcome<Receipt>,
+    ) -> Outcome<Receipt> {
+        let fingerprint = digest(&SHA256, bytes)
             .as_ref()
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -69,7 +110,7 @@ impl Ledger<'_> {
             return Ok(receipt);
         }
         let previous = ledger.revision;
-        let receipt = ledger.apply(self.author, command)?;
+        let receipt = mutate(&mut ledger)?;
         ledger.operations.push(Operation {
             author: self.author.into(),
             key: key.into(),
@@ -77,7 +118,11 @@ impl Ledger<'_> {
             receipt: receipt.clone(),
         });
         let mut row = bson::serialize_to_document(&ledger).map_err(|_| Failure::Unavailable)?;
+        version_roles(&mut row, true)?;
         row.insert("_id", self.tenant());
+        if let Some(at) = ledger.workflows.next_due() {
+            row.insert("wakeAt", at as i64);
+        }
         if !super::policy::fits_workspace(
             bson::serialize_to_vec(&row)
                 .map_err(|_| Failure::Unavailable)?

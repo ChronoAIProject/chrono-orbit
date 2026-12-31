@@ -245,6 +245,22 @@ async fn nyxid_discovery_describes_proxy_calls() {
     let paths = &doc["paths"];
     for (path, method) in [
         ("/api/v1/companies", "get"),
+        ("/api/v1/companies/{organization}/chart", "get"),
+        ("/api/v1/companies/{organization}/chart", "put"),
+        ("/api/v1/companies/{organization}/dispatches", "get"),
+        ("/api/v1/companies/{organization}/dispatches", "put"),
+        (
+            "/api/v1/companies/{organization}/workspaces/{workspace}/departments/{node}",
+            "get",
+        ),
+        (
+            "/api/v1/companies/{organization}/workspaces/{workspace}/departments/{node}",
+            "put",
+        ),
+        (
+            "/api/v1/companies/{organization}/workspaces/{workspace}/departments/{node}/target",
+            "get",
+        ),
         ("/api/v1/companies/{organization}/launch", "get"),
         ("/api/v1/companies/{organization}/launch", "put"),
         ("/api/v1/companies/{organization}/launch/confirm", "put"),

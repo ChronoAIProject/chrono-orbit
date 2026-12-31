@@ -14,6 +14,8 @@ pub struct Problem {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Definition {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
     pub objects: Vec<BlueprintObject>,
     pub edges: Vec<Edge>,
     pub views: Vec<View>,
@@ -143,8 +145,8 @@ pub(crate) fn issue(path: impl Into<String>, code: &'static str) -> Problem {
     }
 }
 
-// verus-boundary d6128fe1d5dedd5a74d35b77af4cc429a97b6ca6ce5ce2600f913facdfde8321 Decodes the identifier prefix and bytes for policy::valid_identifier and policy::identifier_byte.
-fn identifier(input: &str) -> bool {
+// verus-boundary 9e0b81d6aa65585e02c58b41ed5023d4f3b9497b455ab6b90b6fbd1d6a92344a Decodes the identifier prefix and bytes for policy::valid_identifier and policy::identifier_byte.
+pub(super) fn identifier(input: &str) -> bool {
     policy::valid_identifier(
         input.len(),
         input.as_bytes().first().is_some_and(u8::is_ascii_lowercase),
@@ -152,8 +154,8 @@ fn identifier(input: &str) -> bool {
     )
 }
 
-// verus-boundary 4892cf4ed5d3b81fc82936d504e2fea158d614c8af34744d29088312aa35f7a3 Indexes wire identifiers and maps policy::key_problem to the corresponding JSON array location.
-fn keys<'a>(
+// verus-boundary a1a0925d70dcc5390c734cba6de7d44d9d1adc1241707237e002750385fc35e2 Indexes wire identifiers and maps policy::key_problem to the corresponding JSON array location.
+pub(super) fn keys<'a>(
     names: impl IntoIterator<Item = &'a str>,
     path: &str,
     problems: &mut Vec<Problem>,
@@ -306,7 +308,7 @@ fn validate_object(
     }
 }
 
-// verus-boundary a30f6a293d0e66f48a635525220242637016fee134898315d5bed4e77b0f15c2 Maps the JSON graph and field indexes to policy::graph_limits, policy::cardinality and policy::valid_column diagnostics.
+// verus-boundary 23a6e9eb66f83634b8a16cbc702f41b265221e2375d062e1adf7216073b81286 Maps the JSON graph and field indexes to policy::graph_limits, policy::cardinality and policy::valid_column diagnostics.
 pub fn validate(definition: &Definition) -> Vec<Problem> {
     let mut problems = Vec::new();
     if !policy::graph_limits(
@@ -320,6 +322,14 @@ pub fn validate(definition: &Definition) -> Vec<Problem> {
             issue("", "definition_limit_exceeded")
         });
         return problems;
+    }
+    if !policy::plan_items(
+        definition.roles.len(),
+        true,
+        definition.roles.iter().all(|r| label(r))
+            && definition.roles.iter().collect::<BTreeSet<_>>().len() == definition.roles.len(),
+    ) {
+        problems.push(issue("/roles", "invalid_roles"));
     }
     let objects = keys(
         definition.objects.iter().map(|v| v.key.as_str()),

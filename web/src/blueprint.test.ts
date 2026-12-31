@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
-import type { Pending, Version } from './blueprint/client.ts'
+import { blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, workflowExample, workflowStart, sourceRevision, migrationPlan, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
+import type { Pending, Version, Workspace } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
 
 test('company and account are explicit and ambiguous writes use the original scoped receipt', async () => {
@@ -138,4 +138,76 @@ test('assumptions follow the selected lineage, even if a different branch adds t
   ]
   assert.equal(assumptionSource(versions, versions[3], 'B').revision, 4)
   assert.equal(assumptionSource(versions, versions[3], 'A').revision, 3)
+})
+
+test('preview uses the selected company and a vote carries the original run and activation', async () => {
+  const graph = workflowExample('purchase', true)
+  const sample = { graph, input: { amountMinor: 1000, values: { brief: 'synthetic' } }, events: [] }
+  const action = { kind: 'signal', run: 'old', activation: 3, key: 'branch-a', signal: { kind: 'vote', branch: 'check', approved: false } } as const
+  const client = blueprintClient('admin', 'org/a', new AbortController().signal, async (path, init) => {
+    const headers = new Headers(init?.headers)
+    assert.equal(headers.get('X-Orbit-Subject'), 'admin')
+    const write = headers.has('Idempotency-Key')
+    assert.equal(path, '/api/v1/companies/org%2Fa/blueprint' + (write ? '' : '/flows/preview'))
+    assert.deepEqual(JSON.parse(String(init?.body)), write
+      ? { expectedRevision: 12, change: { kind: 'flow', action } } : sample)
+    return Response.json(write ? { revision: 13, version: 4, instance: 'old' } : { result: null })
+  })
+  assert.equal((await client.previewFlow(sample)).result, null)
+  assert.equal((await client.commit({ key: 'vote-once', body: { expectedRevision: 12, change: { kind: 'flow', action } } })).version, 4)
+})
+
+test('brief permits one revision and keeps customer confirmation separate from Guild completion', () => {
+  const graph = workflowExample('brief', false)
+  const step = (key: string) => graph.nodes.find(n => n.key === key)!.action
+  assert.equal(step('begin').role, 'author')
+  assert.equal(step('verify').role, 'reviewer')
+  assert.equal(step('verify').rejected, 'revise')
+  assert.equal(step('revise').completed, 'recheck')
+  assert.equal(step('recheck').rejected, 'refused')
+  assert.equal(step('recheck').completed, 'confirm')
+  assert.equal(step('confirm').kind, 'wait')
+  assert.equal(step('confirm').next, 'done')
+})
+
+test('daily and numbered triggers keep wall time, zone and original input across versions', () => {
+  const form = new FormData()
+  const input = { amountMinor: 8, values: { brief: 'synthetic' } }
+  for (const [k, v] of Object.entries({ trigger: 'daily', zone: 'America/New_York', days: '3', first: '2030-11-02', time: '01:30' })) form.set(k, v)
+  assert.deepEqual(workflowStart(18, input, form), { kind: 'schedule', version: 18, input,
+    calendar: { zone: 'America/New_York', first: '2030-11-02', hour: 1, minute: 30, days: 3 } })
+  form.set('key', 'request')
+  form.set('sequence', '3')
+  for (const trigger of ['manual', 'event', 'callback']) {
+    form.set('trigger', trigger)
+    assert.deepEqual(workflowStart(18, input, form), { kind: 'start', version: 18, input, trigger, key: 'request', sequence: trigger === 'manual' ? null : 3 })
+  }
+})
+
+test('upgrade selects the immutable origin and sends a complete explicit mapping without defaulting missing rows', async () => {
+  const data = { published: 4, versions: [{ revision: 1 }, { revision: 2, parent: 1 }, { revision: 3, parent: 2 },
+    { revision: 4, parent: 3 }, { revision: 6 }], templates: { jobs: [] }, instances: [{ id: 'x' }, { id: 'y' }, { id: 'z' }] } as unknown as Workspace
+  assert.equal(sourceRevision(data), 1)
+  const form = new FormData()
+  form.set('mode-x', 'keep')
+  form.set('mode-y', 'map')
+  form.set('state-y', 'pending')
+  form.set('rename-y', '{"old":"heading"}')
+  form.set('fill-y', '{"reviewer":"audit"}')
+  assert.throws(() => migrationPlan(data, form), /missing_instance/)
+  form.set('mode-z', 'pause')
+  const plan = migrationPlan(data, form)
+  assert.deepEqual(plan, { base: 1, local: 4, target: 6, choices: [
+    { id: 'x', disposition: 'keep' }, { id: 'y', disposition: 'map', state: 'pending', rename: { old: 'heading' }, fill: { reviewer: 'audit' } },
+    { id: 'z', disposition: 'pause' }] })
+  const client = blueprintClient('admin', 'a', new AbortController().signal, async (path, init) => {
+    assert.equal(path, '/api/v1/companies/a/blueprint/upgrades/preview')
+    assert.equal(new Headers(init?.headers).has('Idempotency-Key'), false)
+    assert.deepEqual(JSON.parse(String(init?.body)), plan)
+    return Response.json({ affected: 1 })
+  })
+  assert.equal((await client.previewUpgrade(plan)).affected, 1)
+  data.templates.jobs.push({ phase: 'finished', publication: 8, id: 7, author: 'admin', plan, closed: 9, before: [], copies: [] })
+  data.published = 8
+  assert.equal(sourceRevision(data), 6)
 })

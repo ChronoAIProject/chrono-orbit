@@ -95,3 +95,73 @@ sh infra/local/blueprint-plan.sh --job "$organization" "$request_id"
 | #17 第 5 项 | openchrono:deploy-local、openchrono:ship-change | 三份本机 Codex 结果分别记录 1 次完成、0 次工具调用，输出词元 354、389、450。热修复候选的真实 NyxID 与 Chrome 只验到 #16 和原预演。新生成操作仍须集成环境及 #1 发布回执 |
 
 `verify.blueprint` 严格检查 `api/src/blueprint/policy.rs` 的生产判断。生成来源与约束由 `origin`、`plan_source`、`plan_items`、`cost_range`、`suggestion`、`generation` 约束。领取、完成、查询、公开范围与修改分别由 `claim_plan`、`complete_plan`、`readable_job`、`open_plan`、`graph_edit` 检查。去掉完成时的领取号匹配会使后置条件失败。输入解析、图索引构造、BSON 转换、HTTP 和存储由行为测试补证。Web 端的 `web/src/blueprint.test.ts` 核对公司路径、回执、表单、定义导出、版本差异和拒绝响应。数据库测试使用独立的 TEST_MONGODB_URI，显式启用受环境限制的用例，等待用例需副本集。CI 另起同版单节点副本集并通过 TEST_MONGODB_STREAM_URI 传给等待用例，其他用例保留原单机输入。本机若 TEST_MONGODB_URI 已指向副本集，可直接复用。登记的 `test.blueprint-executor` 使用模拟的 Codex 和 HTTP 边界核对调用参数、重复领取、响应丢失及中断。CLI 轮次不等于供应商内部传输次数，测试连接计数不代表生产全网观测。
+
+## 版本化流程与在途单（#34、#35）
+
+在公司蓝图的「流程」页选择采购审批、简报或空白样例。点选节点，编辑出口、角色、表单、最小单位成本和超时。上下移改变排列，下一步由出口决定。预演按当前图和合成输入运行，可继续选择投票、事件或超时。保存草稿、发布、启动分别产生回执。简报的作者和核验员是岗位名称，不能代替真实岗位绑定或授予权限。
+
+```text
+浏览器 / NyxID → companies::authorize(Manage) → 租户蓝图
+    ├─ POST /flows/preview → 固定依赖的内存解释器 → 步骤、预计成本、出口或等待
+    └─ POST 根路径 → expectedRevision + Idempotency-Key → MongoDB 多数派写入
+        ├─ save → publish → start → 锁定版本和输入
+        ├─ signal → 检查激活号、分支、投票人、过期时间 → 一次汇合
+        ├─ schedule → 固定当地日历的 UTC 时间表 → 到期启动
+        ├─ migrate → 当前步骤兼容则迁移，缺映射则暂停 → resume 保留原截止
+        └─ Guild 节点 → #36 核验回执 → 完成、退改、失败、取消或超时
+```
+
+根路径沿用 `/api/v1/companies/{organization}/blueprint`。GET 的 `workflows` 包含 versions、runs、schedules。POST 的 `change` 传 `{"kind":"flow","action":...}`，各动作的字段由 NyxID OpenAPI 的 FlowAction 声明。保存的 base 是同名图最新版本，首次为空。只可发布最新草稿。流程与模型共用写入修订号，分别选取发布版。预演接收 graph、input、events，不写实例，也不代替 Guild 审核。可导入 `api/tests/blueprint_flows.json` 中的单图。第 6、7 张需将 version 设为当前公司已发布的第 1 张图版本。示例中为 v2。
+
+人工、事件、回调请求均须由实时授权的管理员提交。事件与回调按组织、图名和触发类型各自维护递增序号。业务键跨版本去重。同一 HTTP 原键、同一主体和原文返回原回执。改用新键重复发起返回冲突。每日计划最多 31 个当地日历日，用 chrono-tz 的 IANA 时区库冻结 UTC 秒，跳过不存在的时间，重叠时刻只用第一次。发布时后续计划切换到兼容的新图，表单不兼容或禁用周期时暂停。已运行的单据按原版继续。嵌套调用只接受同表单的既有发布版，每层检查深度、次数和累计费用。启动数含自身，节点成本是版本定义的预估值，实际支出由预算模块负责。
+
+会签可绑定具体管理员主体。未绑定分支由有管理权限的人按岗位处理，distinct 限制每人一票。角色名不授予人员权限。等待保存在同一租户文档，含版本、激活号、分支、调用栈、截止 UTC 秒和轨迹。每个 API 副本使用一个变更流和一个最近截止计时器，启动时先订阅再读库。没有逐实例任务。相同到期时间按修订逐个提交。变更流不可用时保留数据并记录错误，需可用副本或重启恢复。工作区仍受 8 MiB 上限约束。迁移保留同名同规则的等待、输入、已投票和预算，嵌套中或规则不兼容则列出受影响栈帧。Guild 已派步骤和过期步骤拒绝迁移。
+
+### 与 #36 对接
+
+调用者用当前请求取得 `companies::authorize(..., CompanyAction::Manage)` 的成员。仅服务端调用 `blueprint::pending_dispatches(&App, &CompanyMember)`。Dispatch.key 由运行号和本次激活号组成，按签发方和组织隔离。version 是当前栈帧版本，step、attempt、role、goal、acceptance、parent、blockers、deadline、subject、values 分别传节点、激活序号、岗位、目标、验收、父工单、独立阻塞项、截止、启动者和输入。#36 必须先核对真实 Guild 身份、服务授权、工单关系、产物与评审，按键对账。中间状态在 Guild 中保留。终态由 `blueprint::record_dispatch(&App, &CompanyMember, DispatchReport { key, ticket, state, evidence })` 交回，返回原子 Receipt。状态取 Completed、Rejected、Failed 或 Canceled。网页和代理不能提交终态。简报样例将退改限制为一次，工单完成后仍等待独立确认。真实客户授权、渠道外发及账单不由该样例证明。
+
+| 条件 | 采用方法 | 可复验依据与边界 |
+| --- | --- | --- |
+| #34.1 | prd-development、app-frameworks、openchrono:architect | blueprint_flows.json 前八张图，blueprint_flows.rs 的 eight_graphs 覆盖每个出口、嵌套版本、成本和轨迹 |
+| #34.2 | frontend-design、openchrono:implement | Workflow.tsx 和 edit_one_approval 验证一改三、角色、条件、字段、超时与旧单 |
+| #34.3 | openchrono:interrogate、openchrono:verify | rejects_dangling 核对节点指针、无界边、缺结果、未知类型、不可达和不可能汇合 |
+| #34.4 | openchrono:architect、openchrono:verify | 同租户锁定旧发布版，未知脚本或外发参数被拒。guild_wait 和双端用例检查服务端专用交接 |
+| #34.5 | openchrono:verify、openchrono:ship-change | blueprint_channels.rs 复用模拟身份和真实数据库。仍需集成部署、真实登录、代理、Guild 和 #1 证据 |
+| #35.1 | app-frameworks、openchrono:implement | manual_event_callback、daily_future 测试重复、乱序、纽约跳时、重叠及新版本日历 |
+| #35.2 | openchrono:interrogate、openchrono:verify | three_branches 的 all、any、quorum 逐一核对结束后释放、重复票和仅一次汇合 |
+| #35.3 | prd-development、openchrono:architect | old_wait、migrate_compatible 验证锁版、缺映射暂停、恢复、旧激活号拒绝 |
+| #35.4 | openchrono:implement、openchrono:verify | restart_wait 用两个调度器竞争真实 MongoDB 副本集，caps_stop 检查嵌套深度、启动数及费用 |
+| #35.5 | openchrono:deploy-local、openchrono:ship-change | 原件含前后节点与次数。测试进程退出、恢复与双端身份夹具不覆盖生产集群和真实第三方授权 |
+
+登记的 `test.api` 用独立 TEST_MONGODB_URI 并显式启用环境测试。仅对 restart_wait 传 TEST_FLOW_STOP=1 可在首次等待后退出，下一进程以输出的 restore-id 作为 TEST_FLOW_RESTORE 续验并清理本次独立库。常规测试在同一进程重建两份应用。Web 测试覆盖原激活号、触发输入和退改边。严格 `verify.blueprint` 检查 flow_limits、flow_form、path_problem、join_possible、resolve_join、branch_allowed、remaining_branch、deadline_valid、can_wake、accept_trigger、migration_requested、can_migrate、can_call、return_from_call、lower_path、time_due、guild_receipt、schedule_range、daily_allowed。索引遍历、时区库、序列化、HTTP 和 MongoDB 由行为测试核对。
+
+## 组织模板升级与恢复（#19）
+
+在「模板升级」中提供来源、发布号和纯定义 JSON。来源是导入人声明的标识，不能证明发布者身份。首次导入可直接发布，后续版本先预演。分叉生成指向所选版本的新草稿。弃用单独记载原版本、动作版本和管理员，不改变历史实例。岗位清单使用可选 `roles`，检查当前发布流程、固定的子流程、运行栈和已生成岗位对被删岗位的引用。岗位名称不等于 NyxID 权限。
+
+```text
+原模板 ──┬─ 本地发布版 ──┐
+          └─ 新模板草稿 ──┴→ 三方合并与逐单预演
+                               ├─ 冲突、缺值、引用断裂 → 保留原版
+                               └─ stage 建恢复点 → activate 启用新写
+                                      ├─ 尚无新单 → rollback 恢复原定义
+                                      └─ backfill 按游标暂存 → finish 重算核对
+                                             ├─ keep 原版继续
+                                             ├─ map 同一实例切换定义和字段
+                                             └─ pause 留在原版，resume 后继续
+```
+
+GET 根路径的 templates 含来源、弃用、升级批次及暂停清单。POST 根路径传 `change.kind=template` 和 TemplateAction。POST `/upgrades/preview` 接受 UpgradePlan，含 base、local、target 和所有实例的 choices。base 沿本地版本向上追到初始来源，升级后为上次采用的模板目标。对象、字段、状态和转移按 key 合并，单方修改保留，双方不同顺序或同字段不同修改拒绝。报告给出路径、逐实例选择、阻塞实例和流程运行号，affected 按唯一标识计数。服务器在建立恢复点时重算。没有默认迁移或跳步。映射需显式目标状态，可用 rename 改字段键、fill 填充新值。禁止覆盖已有值、跨终态、破坏模型引用或改变受生成提案管理的状态图。
+
+版本资料保存在原组织文档。严格的旧定义读取器仍只读 objects、edges、views，岗位元数据存在外层版本。部署时先让所有写者升级到能保留新元数据的版本，再开放模板写入。旧二进制整文档替换写入不能与新写者混用。恢复点保留原始映射行和选择。回填按 offset 和 1 至 32 条的 batch 继续，用原键重放返回原回执。完成后清除暂存行并保留旧记录和版本历史。激活后出现新单或完成切换后只允许后续版本前向修复。激活后尚无新单的回滚会追加原定义的版本，将原发布版对应实例一并恢复到该版本，不更改业务状态、历史或编号。仅建立恢复点时撤销不会改动现行发布版。容量仍受工作区上限限制。
+
+| 条件 | 采用方法 | 证据及范围 |
+| --- | --- | --- |
+| #19.1 | prd-development、app-frameworks、openchrono:architect | blueprint_upgrades.rs 的 rollback_republishes、upgrade_keeps_other_company 核对版本链、弃用、分叉、恢复及另一租户完整 BSON |
+| #19.2 | openchrono:interrogate、openchrono:implement | conflict_counts 核对本地覆盖、来源变更、缺值、角色和跨终态，拒绝后比对原文档 |
+| #19.3 | app-frameworks、openchrono:verify | legacy_reader、upgrade_keeps_other_company 验证旧数据和严格定义读取、先开新写、批次中断、两次重放和核对收缩。尚无多镜像滚动部署证据 |
+| #19.4 | openchrono:implement、openchrono:verify | 逐实例检查旧版、映射、暂停、恢复和新单。field_rename 覆盖字段改名和连续两次升级的共同来源 |
+| #19.5 | openchrono:verify、openchrono:ship-change | blueprint_channels.rs 的 template_preview 走真实路由与数据库、模拟身份。Web 测试验证预演输入与来源。真实代理、浏览器、集成部署与生产仍需单独验收 |
+
+`verify.blueprint` 对 merge_side、upgrade_source、map_instance、fill_batch、reconcile_upgrade、may_revert、during_upgrade、role_preserved 检查后置条件。JSON 键索引、实例投影、历史追溯、BSON 及网络边界用行为测试核对。

@@ -1,4 +1,4 @@
-use super::{model::*, planning::*, policy, Failure, Outcome};
+use super::{flow::*, model::*, planning::*, policy, upgrade::*, Failure, Outcome};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -14,6 +14,12 @@ pub struct Command {
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 #[serde(tag = "kind", deny_unknown_fields, rename_all = "camelCase")]
 pub enum Change {
+    Template {
+        action: TemplateAction,
+    },
+    Flow {
+        action: FlowAction,
+    },
     RequestPlan {
         request: PlanRequest,
     },
@@ -70,7 +76,7 @@ pub struct Version {
     pub definition: Definition,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Instance {
     pub id: String,
@@ -80,7 +86,7 @@ pub struct Instance {
     pub history: Vec<Step>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 pub struct Step {
     pub revision: i64,
     pub author: String,
@@ -106,6 +112,10 @@ pub struct Operation {
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 pub struct Workspace {
     #[serde(default)]
+    pub templates: TemplateBook,
+    #[serde(default)]
+    pub workflows: FlowBook,
+    #[serde(default)]
     pub plans: Vec<PlanJob>,
     pub revision: i64,
     pub versions: Vec<Version>,
@@ -116,6 +126,8 @@ pub struct Workspace {
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BlueprintSnapshot {
+    templates: TemplateBook,
+    workflows: FlowBook,
     revision: i64,
     pending_plans: Vec<i64>,
     published: Option<i64>,
@@ -180,7 +192,7 @@ impl Workspace {
         }
     }
 
-    // verus-boundary eb2faa6904d0f165c9d5802bd8439c6e376e9ab5ceff6648557a49db3eb24a0a Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
+    // verus-boundary b1aea40be95873157beb87c4a8f80be397730af8a94988ffcaf1b55f80f4ba70 Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
     pub fn apply(&mut self, author: &str, command: Command) -> Outcome<Receipt> {
         let revision = policy::next_revision(self.revision, command.expected_revision)
             .ok_or(Failure::Conflict("revision_conflict"))?;
@@ -190,7 +202,13 @@ impl Workspace {
             instance: None,
         };
         let imported = matches!(command.change, Change::Import { .. });
+        self.templates.guard(&command.change)?;
         match command.change {
+            Change::Template { action } => self.template_change(author, action, &mut receipt)?,
+            Change::Flow { action } => {
+                self.workflows
+                    .change(author, action, &mut receipt, crate::identity::now())?
+            }
             Change::RequestPlan { request } => {
                 request.check(self)?;
                 self.plans.push(PlanJob {
@@ -321,6 +339,17 @@ impl Workspace {
             }
             Change::Publish { draft } => {
                 let source = self.version(draft)?;
+                if source.source == "upgradeDraft"
+                    || source.source == "template" && self.published().is_some()
+                {
+                    return Err(Failure::Conflict("upgrade_required"));
+                }
+                if self
+                    .published()
+                    .is_some_and(|prior| !self.role_problems(prior, &source.definition).is_empty())
+                {
+                    return Err(Failure::Conflict("referenced_role"));
+                }
                 if !policy::can_publish(
                     source.draft.is_none(),
                     self.versions.last().map(|v| v.revision) == Some(draft),
@@ -413,7 +442,7 @@ impl Workspace {
         Ok(receipt)
     }
 
-    // verus-boundary b957e74c5844a131daa6acec1f2920b498f7faabfe34ebe3616a7517323b2a99 Maps policy::open_plan to owned pending request ids, and policy::view_member to the rows and state counts.
+    // verus-boundary dc7422bd44115d05056c8a2233c97a6ea02de693f22625f36149afe78637f41b Maps policy::open_plan to owned pending request ids, and policy::view_member to the rows and state counts.
     pub fn snapshot(self, author: &str) -> BlueprintSnapshot {
         let published = self.published();
         let mut views = Vec::new();
@@ -465,6 +494,8 @@ impl Workspace {
                 .map(|p| p.id)
                 .collect(),
             published: published.map(|v| v.revision),
+            workflows: self.workflows,
+            templates: self.templates,
             versions: self.versions,
             instances: self.instances,
             views,

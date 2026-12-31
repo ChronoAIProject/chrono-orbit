@@ -5,10 +5,13 @@ mod blueprint;
 mod budget;
 mod budget_policy;
 mod catalog;
+mod chart_policy;
 mod companies;
 mod company_policy;
 mod config_policy;
+mod departments_policy;
 mod discussions;
+mod dispatch_policy;
 mod guild;
 mod identity;
 mod key_policy;
@@ -310,7 +313,7 @@ async fn run(
     host(listener, &app, summer::signal::shutdown_signal("api")).await
 }
 
-// verus-boundary 293cbcc244f82e02b7bbd51dd89a323ae5429d0c004503d36799cfee9a92539c Mounts and serves the Axum router, then stops and joins the Kameo Presence actor before propagating errors.
+// verus-boundary 5a8af0fd11b187dc143cccf47afb06b4fc010218512f10b6c902470b759d25a0 Mounts and serves the Axum router, then stops and joins the Kameo Presence actor before propagating errors.
 async fn host(
     listener: tokio::net::TcpListener,
     app: &App,
@@ -320,7 +323,7 @@ async fn host(
         let addr = listener.local_addr()?;
         let routes = router(app.clone()).await?;
         println!("Chrono API listening on {addr}");
-        serve(listener, routes, app, shutdown).await?;
+        blueprint::with_clock(app, serve(listener, routes, app, shutdown)).await?;
         Ok::<_, Box<dyn Error>>(())
     }
     .await;

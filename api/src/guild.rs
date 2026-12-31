@@ -115,12 +115,50 @@ impl<'a> Guild<'a> {
         })
     }
 
-    // verus-boundary bf36b2da917f777e5c9f1460f61e5297cf0f705b93a5fc99fb3f2d9a11bc0a1d Sends only to the trusted resource server via the host's bounded transport, without redirects or write retries, and hides remote failure bodies.
+    // verus-boundary 03c53ba0243748d76c54777dee14d74a85441a00d3ac3c1b7e7407a9b8541b87 Sends only to the trusted resource server via the host's bounded transport, without redirects or write retries, and hides remote failure bodies.
     async fn request(
         &self,
         method: Method,
         path: &str,
         creation: Option<&WorkspacePlan<'_>>,
+    ) -> Result<Vec<u8>> {
+        self.transport(
+            method,
+            path,
+            creation.map(|plan| (plan.external, plan.body.as_bytes(), None)),
+        )
+        .await
+    }
+
+    // verus-boundary 7f6b28044a5d1af2e9cac9649560fdb847d528e3262ef9dc6e436380639e5c55 Sends an explicit idempotent Guild write with the original request bytes. Patch requests must name a specific revision.
+    pub(crate) async fn send_json(
+        &self,
+        method: Method,
+        path: &str,
+        key: &str,
+        body: &[u8],
+        revision: Option<i64>,
+    ) -> Result<Vec<u8>> {
+        if !matches!(
+            (&method, revision),
+            (&Method::POST, None)
+                | (
+                    &Method::POST | &Method::PATCH,
+                    Some(1..=9_007_199_254_740_991)
+                )
+        ) {
+            return Err(UNAVAILABLE);
+        }
+        self.transport(method, path, Some((key, body, revision)))
+            .await
+    }
+
+    // verus-boundary 56248f3755b45a49d1fe0dfa672a56a74f20f966af1448ed83cc8f2eb4e9acc1 Preserves the verified origin and person. Encodes the idempotency key and quoted revision and never retries a write or exposes a provider body on failure.
+    async fn transport(
+        &self,
+        method: Method,
+        path: &str,
+        write: Option<(&str, &[u8], Option<i64>)>,
     ) -> Result<Vec<u8>> {
         let url = self.base.join(path).map_err(|_| UNAVAILABLE)?;
         if url.origin() != self.base.origin() {
@@ -137,12 +175,15 @@ impl<'a> Guild<'a> {
             .method(method)
             .uri(url.as_str())
             .header("Authorization", authorization);
-        let body = match creation {
-            Some(plan) => {
+        let body = match write {
+            Some((key, bytes, revision)) => {
+                if let Some(n) = revision {
+                    builder = builder.header("If-Match", format!(r#""{n}""#));
+                }
                 builder = builder
-                    .header("Idempotency-Key", plan.external)
+                    .header("Idempotency-Key", key)
                     .header("Content-Type", "application/json");
-                plan.body.as_bytes().to_vec()
+                bytes.to_vec()
             }
             None => Vec::new(),
         };
@@ -152,20 +193,20 @@ impl<'a> Guild<'a> {
             .await
             .map_err(|_| UNAVAILABLE)?;
         match response.status() {
-            StatusCode::CREATED if creation.is_some() => Ok(response.into_body()),
-            StatusCode::OK if !delete && creation.is_none() => Ok(response.into_body()),
+            StatusCode::CREATED if write.is_some_and(|w| w.2.is_none()) => Ok(response.into_body()),
+            StatusCode::OK if !delete => Ok(response.into_body()),
             StatusCode::NO_CONTENT if delete => Ok(Vec::new()),
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(PERSON),
             StatusCode::NOT_FOUND => Err(MISSING),
-            StatusCode::BAD_REQUEST | StatusCode::CONFLICT => {
+            StatusCode::BAD_REQUEST | StatusCode::CONFLICT | StatusCode::PRECONDITION_FAILED => {
                 Err(ApiError(StatusCode::CONFLICT, "guild_rejected"))
             }
             _ => Err(UNAVAILABLE),
         }
     }
 
-    // verus-boundary c93a91c2f43760abccfbebb73c683b4166445ee45781fdc13b89bb48a3fdf9d7 Decodes the required fields of a successful bounded Guild read, treating missing evidence as unavailable.
-    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+    // verus-boundary d37a9b8a7453a8d38c961d5fa57c621fc2c6a3ef4c2035f7b72f07325edd4a68 Decodes the required fields of a successful bounded Guild read, treating missing evidence as unavailable.
+    pub(crate) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         let bytes = self.request(Method::GET, path, None).await?;
         serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE)
     }
@@ -249,14 +290,12 @@ impl<'a> Guild<'a> {
         }
     }
 
-    // verus-boundary 5cd64ccbc705e9e0abc3586bfcc285ecd89ea2ce3f4fa47983b7573072ba7adf Checks the live Guild caller, workspace owner, employee identity and lifecycle. Keeps a verified handle even when only removal is appropriate.
-    pub(crate) async fn verify_agent(
-        &self,
-        org: &str,
-        workspace: &str,
-        agent: &str,
-    ) -> Result<VerifiedAgent<'_>> {
-        if !employee_ids(workspace, agent) {
+    // verus-boundary 2fdeee688a0dd56ab826a001a7c12a450eb3d0190bd52b36bfa4e778e122ebad Checks the exact workspace identifier before interpolating it into a URL, then verifies the person and owner, including when a stopped workspace needs key removal.
+    async fn managed_workspace(&self, org: &str, workspace: &str) -> Result<Workspace> {
+        if !workspace
+            .strip_prefix("wsp_")
+            .is_some_and(|suffix| policy::guild_id(suffix.as_bytes()))
+        {
             return Err(MISSING);
         }
         let me: Me = self.get("/v1/me").await?;
@@ -281,6 +320,33 @@ impl<'a> Guild<'a> {
         {
             return Err(MISSING);
         }
+        Ok(space)
+    }
+
+    // verus-boundary 069f19564732bfa56e62f535eda059749278c894f73fba0eec71fbed3f29237f Department and work operations require a live, unstopped organization workspace. Reuse the original company administrator account for the current request.
+    pub(crate) async fn verify_workspace(&self, org: &str, workspace: &str) -> Result<()> {
+        let space = self.managed_workspace(org, workspace).await?;
+        if space.state != "active"
+            || space.stopped.is_some()
+            || self.account.role(org).await? != "admin"
+        {
+            return Err(DENIED);
+        }
+        Ok(())
+    }
+
+    // verus-boundary 78f3993bbcc52831cc849458f9d4986fe968823c4f8ce8bdce6bd7624274abb8 Checks the live Guild caller, workspace owner, employee identity and lifecycle. Keeps a verified handle even when only removal is appropriate.
+    pub(crate) async fn verify_agent(
+        &self,
+        org: &str,
+        workspace: &str,
+        agent: &str,
+    ) -> Result<VerifiedAgent<'_>> {
+        if !employee_ids(workspace, agent) {
+            return Err(MISSING);
+        }
+        let space = self.managed_workspace(org, workspace).await?;
+        let root = format!("/v1/workspaces/{workspace}");
         let path = format!("{root}/agents/{agent}");
         let row: Agent = self.get(&path).await?;
         if !policy::guild_owner(

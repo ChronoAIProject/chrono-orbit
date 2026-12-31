@@ -1,0 +1,41 @@
+import { companyCall, CompanyError, companyPath } from './companies.ts'
+import type { CompanyDetail } from './companies.ts'
+
+type Job = {
+  key: string; run: string; step: string; role: string; goal: string; acceptance: string
+  parent: string | null; blockers: string[]; subject: string; deadline: number; version: number
+}
+export type Target = { key: string; workspaceId: string; chartVersion: number }
+export type Operation = Target & { action: 'create' | 'start' | 'reconcile' }
+type Ticket = Target & {
+  ticket: string | null; revision: number; departmentId: string; status: string
+  movements: string[]; runs: string[]; approval: string | null; resultDigest: string | null
+  receipt: { revision: number; version: number; instance: string } | null
+}
+export type Queue = Pick<CompanyDetail, 'issuer' | 'subject' | 'organizationId'> & { pending: Job[]; tickets: Ticket[] }
+
+// A write that lost its response must be resolved from the scoped journal.
+// The UI never supplies the ticket, the result or the state.
+export async function dispatches(company: CompanyDetail, signal: AbortSignal, op?: Operation, request = fetch): Promise<Queue> {
+  const { issuer, subject, organizationId } = company
+  const path = companyPath(organizationId) + '/dispatches'
+  if (op) {
+    const { key, chartVersion, workspaceId, action } = op
+    if (!Number.isSafeInteger(chartVersion) || chartVersion < 1 || !/^wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$/.test(workspaceId)) {
+      throw new CompanyError(400, 'invalid_dispatch')
+    }
+    const result = await companyCall(path, subject, signal, request, { key, chartVersion, workspaceId, action, issuer, subject })
+    if (result?.key !== key || result.workspaceId !== workspaceId || result.chartVersion !== chartVersion) {
+      throw new CompanyError(503, 'dispatch_unconfirmed')
+    }
+  }
+  const queue: Queue = await companyCall(path, subject, signal, request)
+  if (queue?.issuer !== issuer || queue.subject !== subject || queue.organizationId !== organizationId ||
+      !Array.isArray(queue.pending) || !Array.isArray(queue.tickets) ||
+      queue.pending.some(j => !j?.key || !Array.isArray(j.blockers)) ||
+      queue.tickets.some(t => !t?.key || !Array.isArray(t.movements) || !Array.isArray(t.runs)) ||
+      (op && !queue.tickets.some(t => t.key === op.key && t.workspaceId === op.workspaceId && t.chartVersion === op.chartVersion))) {
+    throw new CompanyError(503, 'dispatch_unconfirmed')
+  }
+  return queue
+}

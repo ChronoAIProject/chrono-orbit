@@ -1,4 +1,11 @@
 
+.department-review dl { margin-block: 12px 24px; }
+.department-review dd { margin: 0; overflow-wrap: anywhere; }
+.department-review dd code { display: block; }
+.department-review article { border-top: 1px solid var(--line); padding-block: 12px; }
+.department-review .company-notice p { margin: 6px 0 0; }
+.department-panel .chart-entry button { min-height: 46px; }
+
 .launch-panel dl > div { display: grid; grid-template-columns: minmax(110px, 26%) 1fr; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .launch-panel dd { margin: 0; }
 .launch-panel h3, .launch-panel details { margin-block: 18px; }
@@ -128,3 +135,17 @@ main.companies[tabindex="-1"]:focus { outline: none; }
 }
 .employee-endpoints label:has(:checked) { border-color: var(--text-accent); }
 .employee-endpoints input { accent-color: var(--text-accent); }
+
+.chart-panel fieldset { min-width: 0; border: 0; padding: 0; }
+.chart-panel h3 { font-weight: 570; font-size: 17px; margin-block: 22px 12px; }
+.chart-slice article { border-inline-start: 3px solid var(--text-accent); padding: 8px 14px; margin-block: 12px; }
+.chart-slice article p { margin: 4px 0; }
+.chart-section { border-block-start: 1px solid var(--line); padding-block: 8px; }
+.chart-section h4 { margin: 0; font-weight: 550; }
+.dispatch-panel article { margin-top: 18px; overflow-wrap: anywhere; }
+.dispatch-panel article code { white-space: normal; }
+.chart-entry { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(178px, 100%), 1fr)); gap: 12px; align-items: end; padding: 12px 0; }
+.chart-entry + .chart-entry { border-top: 1px dashed var(--line); }
+.chart-entry[aria-invalid=true] { padding-inline: 12px; border-inline-start: 3px solid var(--danger, #bb432c); }
+.chart-entry select { font: inherit; padding: 11px; min-width: 0; width: 100%; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; }
+.chart-entry input[type=checkbox] { width: 20px; height: 20px; margin: 10px 0; accent-color: var(--text-accent); }

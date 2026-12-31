@@ -5,6 +5,8 @@ import { pageHref } from '../locale'
 import { listCompanies } from '../companies'
 import type { Organization } from '../companies'
 import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, recordInput, sampleDefinition } from './client'
+import { Upgrade } from './Upgrade'
+import { Workflow } from './Workflow'
 import { Planner } from './Planner'
 import type { Change, Field, Instance, Pending, Preview, Problem, Receipt, Version, Workspace } from './client'
 import './blueprint.css'
@@ -67,7 +69,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   const [problems, setProblems] = useState<Problem[]>([])
   const [receipt, setReceipt] = useState<Receipt>()
   const [pending, setPending] = useState<Pending>()
-  const [tab, setTab] = useState<'model' | 'planner' | 'records' | 'simulate'>('model')
+  const [tab, setTab] = useState<'model' | 'planner' | 'records' | 'simulate' | 'workflow' | 'upgrades'>('model')
   const [waiting, setWaiting] = useState<number>()
   const [retry, setRetry] = useState(0)
   const pendingKey = 'orbit:blueprint:' + JSON.stringify([subject, org])
@@ -160,6 +162,9 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       if (op?.body.change.kind === 'requestPlan' || workspace.pendingPlans.includes(result.revision)) {
         setTab('planner')
         await receive(result.revision, true)
+      } else if (op?.body.change.kind === 'template') {
+        const selected = workspace.versions.find(v => v.revision === result.version)
+        if (selected && !unsaved) showVersion(selected)
       } else if (!op || ['draft', 'import', 'publish', 'edit', 'revisePlan'].includes(op.body.change.kind)) {
         showVersion(workspace.versions.find(v => v.revision === result.version))
       }
@@ -226,8 +231,26 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
         {/^[a-f0-9-]{36}$/.test(org) && <code>sh infra/local/blueprint-plan.sh --job {org} {id}</code>}
         <button disabled={locked || unsaved} onClick={() => void receive(id, false)}>{t.readPlan}</button>
       </section>)}
-      <nav aria-label={t.title} className="bp-tabs">{(['model', 'planner', 'simulate', 'records'] as const).map(key =>
+      <nav aria-label={t.title} className="bp-tabs">{(['model', 'planner', 'simulate', 'records', 'workflow', 'upgrades'] as const).map(key =>
         <button key={key} disabled={!!waiting} aria-pressed={tab === key} onClick={() => setTab(key)}>{t[key]}</button>)}</nav>
+      {tab === 'upgrades' && <Upgrade key={data.revision} t={t} data={data} locked={locked} write={write} report={report}
+        preview={async plan => {
+          if (!client.current || locked) return
+          setBusy(true)
+          setProblems([])
+          try { return await client.current.previewUpgrade(plan) }
+          catch (error) { report(error) }
+          finally { setBusy(false) }
+        }} />}
+      <div hidden={tab !== 'workflow'}><Workflow t={t} zh={locale === 'zh'} book={data.workflows} locked={locked}
+        committed={receipt?.revision} committedRun={receipt?.instance} write={write} simulate={async sample => {
+          if (!client.current || locked) return
+          setBusy(true)
+          setProblems([])
+          try { return await client.current.previewFlow(sample) }
+          catch (error) { report(error) }
+          finally { setBusy(false) }
+        }} /></div>
       {tab === 'planner' && unsaved && <p>{t.unsaved}</p>}
       <div hidden={tab !== 'planner'}><Planner key={version?.revision ?? 'blank'} t={t} version={version}
         versions={data.versions} locked={locked || unsaved} write={write}
@@ -267,7 +290,8 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
               }
               catch (error) { report(error) }
             }}>{t.save}</button>
-            <button className="primary-button" disabled={locked || !pristine || version !== latest || version.draft !== null}
+            <button className="primary-button" disabled={locked || !pristine || version !== latest || version.draft !== null || version.source === 'upgradeDraft'
+                || (version.source === 'template' && !!data.published) || data.templates.retired.some(r => r.version === version.revision)}
               onClick={() => version && write({ kind: 'publish', draft: version.revision })}>{t.publish}</button>
           </div>
         </div>
@@ -367,8 +391,9 @@ function Records({ version, data, locked, write, t }: {
           <dl>{model?.fields.map(field => <div key={field.key}><dt>{field.label}</dt><dd>{formatField(item.record.values[field.key])}</dd></div>)}</dl>
           {item.record.links.map(link => <p key={link.edge + link.target}>{link.edge} · {link.target}</p>)}
           {item.history.map(step => <p key={step.revision}>#{step.revision} {step.author} · {step.transition} → {step.state}</p>)}
+          {data.templates.paused.includes(item.id) && <p>{t.held}</p>}
           {model?.transitions.filter(step => step.from === item.state).map(step =>
-            <button key={step.key} disabled={locked} onClick={() => write({ kind: 'advance', id: item.id, transition: step.key })}>
+            <button key={step.key} disabled={locked || data.templates.paused.includes(item.id)} onClick={() => write({ kind: 'advance', id: item.id, transition: step.key })}>
               {step.key} → {step.to}</button>)}
         </details>
       })}

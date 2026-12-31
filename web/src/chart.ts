@@ -1,0 +1,72 @@
+import { CompanyError, companyPath } from './companies.ts'
+import type { CompanyDetail } from './companies.ts'
+import { validServiceAccountSubject as uuid } from './permissions.ts'
+
+type Period = { from: number; until: number | null }
+export type Chart = {
+  nodeKinds: string[]
+  nodes: (Period & { id: string; kind: string; label: string })[]
+  relations: { kind: string; acyclic: boolean; maxOutgoing: number | null; maxIncoming: number | null }[]
+  edges: (Period & { id: string; kind: string; source: string; target: string; scope: string })[]
+  agreements: (Period & { id: string; peer: string; scope: string })[]
+}
+export type ChartView = {
+  issuer: string; subject: string; organizationId: string; revision: number; at: number
+  version: number | null; active: Chart | null; draft: Chart | null
+  schedule: { version: number; draft: number; effectiveAt: number }[]
+}
+export type ChartEdit = {
+  requestId: string; expectedRevision: number
+  change: { kind: 'draft'; chart: Chart } | { kind: 'publish'; draft: number; effectiveAt: number }
+}
+export class ChartProblem extends CompanyError {
+  path: string
+  constructor(status: number, message: string, path: string) {
+    super(status, message)
+    this.path = path
+  }
+}
+
+export function unix(value: string) {
+  return value ? Math.floor(Date.parse(value) / 1000) : 0
+}
+export function localDate(value: number | null) {
+  if (!value) return ''
+  const date = new Date(value * 1000)
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 19)
+}
+
+export async function organizationChart(company: CompanyDetail, signal: AbortSignal, at?: number,
+  edit?: ChartEdit, request = fetch): Promise<ChartView> {
+  const { issuer, subject, organizationId } = company
+  const path = companyPath(organizationId) + '/chart'
+  const options = { signal, credentials: 'same-origin', cache: 'no-store' } as const
+  const headers = { Accept: 'application/json', 'X-Orbit-Subject': subject }
+  const decode = async (response: Response) => {
+    const data = await response.json().catch(() => null)
+    signal.throwIfAborted()
+    if (!response.ok) throw new ChartProblem(response.status, data?.error ?? 'unavailable', data?.path ?? '')
+    return data
+  }
+  if (at !== undefined && !(Number.isSafeInteger(at) && at >= 0 && at < 253402300800)) {
+    throw new CompanyError(400, 'invalid_time')
+  }
+  if (edit) {
+    if (!uuid(edit.requestId) || !Number.isSafeInteger(edit.expectedRevision) || edit.expectedRevision < 0) {
+      throw new CompanyError(400, 'invalid_chart')
+    }
+    const receipt = await decode(await request(path, { ...options, method: 'PUT',
+      headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...edit, issuer, subject }),
+    }))
+    if (receipt?.requestId !== edit.requestId || receipt.revision !== edit.expectedRevision + 1) {
+      throw new CompanyError(503, 'chart_unconfirmed')
+    }
+  }
+  const view: ChartView = await decode(await request(path + (at === undefined ? '' : '?at=' + at),
+    { ...options, method: 'GET', headers }))
+  if (view?.issuer !== issuer || view.subject !== subject || view.organizationId !== organizationId ||
+      (at !== undefined && view.at !== at) || !Number.isSafeInteger(view.revision) ||
+      view.revision < (edit ? edit.expectedRevision + 1 : 0) || !Array.isArray(view.schedule) ||
+      (view.version === null) !== (view.active === null)) throw new CompanyError(503, 'chart_unconfirmed')
+  return view
+}

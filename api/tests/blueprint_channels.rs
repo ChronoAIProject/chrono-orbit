@@ -607,3 +607,180 @@ async fn blueprint_one_wait_reads_the_committed_draft_and_rechecks_current_role(
     }
     app.store.db.drop().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI replica set"]
+async fn blueprint_flow_channels_lock_tenants_and_accept_only_verified_dispatches() {
+    use crate::blueprint::{
+        pending_dispatches, record_dispatch, Dispatch, DispatchReport, DispatchState,
+    };
+    use crate::companies::{authorize, CompanyAction};
+    let (app, _provider, role, _, _, _) = bound(
+        std::env::var("TEST_MONGODB_STREAM_URI")
+            .or_else(|_| std::env::var("TEST_MONGODB_URI"))
+            .unwrap(),
+    )
+    .await;
+    let root = format!("/api/v1/companies/{ORG}/blueprint");
+    let preview = format!("{root}/flows/preview");
+    let admin = || browser(&app, ACCOUNT, Some("g".into()));
+    let graphs: Value = serde_json::from_str(include_str!("blueprint_flows.json")).unwrap();
+    let input = json!({"amountMinor":1,"values":{"brief":"synthetic"}});
+    let sample = json!({"graph":graphs[9],"input":input,"events":[]});
+    let a = expect(&app, M::POST, &preview, &admin(), sample.clone(), 200).await;
+    assert_eq!(
+        a,
+        expect(&app, M::POST, &preview, &proxy(), sample.clone(), 200).await
+    );
+    assert_eq!(a["result"], Value::Null);
+    assert_eq!(
+        expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await["revision"],
+        0
+    );
+    let actions = [
+        json!({"kind":"save","graph":graphs[9]}),
+        json!({"kind":"publish","draft":1}),
+        json!({"kind":"start","trigger":"manual","key":"article","input":input,"version":2}),
+    ];
+    for (i, action) in actions.into_iter().enumerate() {
+        let cmd = json!({"expectedRevision":i,"change":{"kind":"flow","action":action}});
+        let mut out = vec![];
+        for mut h in if i == 1 {
+            [proxy(), admin()]
+        } else {
+            [admin(), proxy()]
+        } {
+            h.insert("idempotency-key", format!("flow-{i}").parse().unwrap());
+            out.push(expect(&app, M::POST, &root, &h, cmd.clone(), 200).await);
+        }
+        assert_eq!(out[0], out[1]);
+    }
+    let member = authorize(&app, &admin(), &M::GET, ORG, CompanyAction::Manage)
+        .await
+        .unwrap();
+    let pending: Vec<Dispatch> = pending_dispatches(&app, &member).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    let item = &pending[0];
+    assert_eq!(item.subject, ACCOUNT);
+    assert_eq!(item.values["brief"], "synthetic");
+    let report = DispatchReport {
+        key: item.key.clone(),
+        ticket: "synthetic-ticket".into(),
+        state: DispatchState::Rejected,
+        evidence: "review-1".into(),
+    };
+    for mut h in [admin(), proxy()] {
+        h.insert("idempotency-key", "injected".parse().unwrap());
+        expect(&app,M::POST,&root,&h,json!({"expectedRevision":3,"change":{"kind":"flow","action":{"kind":"recordDispatch","report":report}}}),422).await;
+    }
+    let (a, b) = tokio::join!(
+        record_dispatch(&app, &member, report.clone()),
+        record_dispatch(&app, &member, report.clone())
+    );
+    assert_eq!(a.unwrap(), b.unwrap());
+    assert!(record_dispatch(
+        &app,
+        &member,
+        DispatchReport {
+            state: DispatchState::Completed,
+            ..report
+        }
+    )
+    .await
+    .is_err());
+    assert!(pending_dispatches(&app, &member).await.unwrap().is_empty());
+    let snapshot = expect(&app, M::GET, &root, &admin(), Value::Null, 200).await;
+    assert_eq!(
+        snapshot,
+        expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await
+    );
+    assert_eq!(snapshot["revision"], 4);
+    assert_eq!(
+        snapshot["workflows"]["runs"][0]["stack"][0]["step"],
+        "revise"
+    );
+    for h in [admin(), proxy()] {
+        expect(
+            &app,
+            M::POST,
+            &preview.replace(ORG, OTHER),
+            &h,
+            sample.clone(),
+            404,
+        )
+        .await;
+    }
+    *role.lock().unwrap() = "member";
+    for h in [admin(), proxy()] {
+        expect(&app, M::POST, &preview, &h, sample.clone(), 403).await;
+    }
+    let mut expired = admin();
+    let cookie = app.browser.as_ref().unwrap().seal(
+        "session",
+        Session {
+            user: User {
+                subject: ACCOUNT.into(),
+                name: None,
+            },
+            grant: Some("g".into()),
+        },
+        now() - 120,
+    );
+    expired.insert(
+        "cookie",
+        format!("__Host-chrono-session={cookie}").parse().unwrap(),
+    );
+    for h in [expired, proxy_until(now() - 120)] {
+        expect(&app, M::POST, &preview, &h, sample.clone(), 401).await;
+    }
+    println!(
+        "workflow dispatch channels {}",
+        snapshot["workflows"]["runs"]
+    );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_template_preview_and_stage_are_scoped_to_the_same_company_admin() {
+    let (app, _provider, role, _, _, _) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let root = format!("/api/v1/companies/{ORG}/blueprint");
+    let path = format!("{root}/upgrades/preview");
+    let admin = || browser(&app, ACCOUNT, Some("g".into()));
+    let plan = json!({"base":1,"local":2,"target":3,"choices":[]});
+    for (i,change) in [
+ json!({"kind":"template","action":{"kind":"import","definition":graph(),"source":"brief","release":"1"}}),
+ json!({"kind":"publish","draft":1}),
+ json!({"kind":"template","action":{"kind":"import","definition":graph(),"source":"brief","release":"2"}}),
+ json!({"kind":"template","action":{"kind":"stage","plan":plan}}),
+ json!({"kind":"template","action":{"kind":"activate","job":4}}),
+ json!({"kind":"template","action":{"kind":"rollback","job":4}})
+ ].into_iter().enumerate(){
+ if i==3{
+  let first=expect(&app,M::POST,&path,&admin(),plan.clone(),200).await;
+  assert_eq!(first["affected"],0);assert_eq!(first,expect(&app,M::POST,&path,&proxy(),plan.clone(),200).await);
+  for headers in [admin(),proxy()]{expect(&app,M::POST,&path.replace(ORG,OTHER),&headers,plan.clone(),404).await;}
+  *role.lock().unwrap()="member";
+  for headers in [admin(),proxy()]{expect(&app,M::POST,&path,&headers,plan.clone(),403).await;}
+  *role.lock().unwrap()="admin";
+  expect(&app,M::POST,&path,&proxy_until(now()-120),plan.clone(),401).await;
+  expect(&app,M::POST,&path,&HeaderMap::new(),plan.clone(),401).await;
+ }
+ let cmd=json!({"expectedRevision":i,"change":change});
+ let mut seen=vec![];
+ for mut h in if i%2==0{[admin(),proxy()]}else{[proxy(),admin()]}{
+    h.insert("idempotency-key",format!("template-{i}").parse().unwrap());
+    seen.push(expect(&app,M::POST,&root,&h,cmd.clone(),200).await);
+ }
+ assert_eq!(seen[0],seen[1]);
+ }
+    let snapshot = expect(&app, M::GET, &root, &admin(), Value::Null, 200).await;
+    assert_eq!(
+        snapshot,
+        expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await
+    );
+    assert_eq!(snapshot["published"], 6);
+    assert_eq!(snapshot["templates"]["jobs"][0]["phase"], "reverted");
+    println!("template channels {}", snapshot["templates"]);
+    app.store.db.drop().await.unwrap();
+}
