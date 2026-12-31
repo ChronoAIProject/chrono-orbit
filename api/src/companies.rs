@@ -12,6 +12,20 @@ use permissions::decision::service_account_bytes as canonical_uuid;
 use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
 
+mod launch;
+use launch::{
+    FrozenPlan, Launch, LaunchInput, LaunchInstance, LaunchResource, LaunchState, LaunchStep,
+    LaunchTask,
+};
+mod employee_keys;
+mod employee_profiles;
+use employee_keys::{
+    GuildSync, KeyAction, KeyChange, KeyCheck, KeyGrant, KeyReceipt, KeyState, KeyUpdate, KeyView,
+};
+use employee_profiles::{
+    ProfileChange, ProfileEdit, ProfileEntry, ProfileHistory, ProfileLayers, ProfileView,
+};
+
 mod openings;
 use openings::{Opening, OpeningState};
 
@@ -29,9 +43,43 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
         lookup,
         openings::draft,
         openings::confirm,
-        openings::check
+        openings::check,
+        launch::get_launch,
+        launch::draft,
+        launch::confirm,
+        launch::cancel,
+        employee_keys::get_key,
+        employee_keys::set_key,
+        employee_keys::sync,
+        employee_profiles::history,
+        employee_profiles::preview,
+        employee_profiles::commit,
+        employee_keys::check
     ),
     components(schemas(
+        ProfileEntry,
+        ProfileEdit,
+        ProfileHistory,
+        ProfileView,
+        ProfileLayers,
+        ProfileChange,
+        FrozenPlan,
+        Launch,
+        LaunchInput,
+        LaunchInstance,
+        LaunchResource,
+        LaunchTask,
+        LaunchState,
+        LaunchStep,
+        KeyAction,
+        KeyGrant,
+        KeyChange,
+        KeyUpdate,
+        KeyReceipt,
+        KeyState,
+        KeyCheck,
+        GuildSync,
+        KeyView,
         CompanyDirectory,
         Organization,
         Company,
@@ -45,10 +93,43 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
 )]
 pub(crate) struct CompanyApi;
 
-// verus-boundary c6456b30b3a747b9f22037b5438bed3e4ad1462634f781792e8aa2cdba4275ea Registers the directory, scoped company and idempotent binding resources on Axum.
+// verus-boundary a8b67cd66d0cd041b37b297157d1deeca0708cc005cccbfa15bc250c03c6a65a Registers the directory, scoped company and idempotent binding resources on Axum.
 pub fn routes() -> Router<App> {
     Router::new()
+        .route(
+            "/api/v1/companies/{organization}/launch",
+            get(launch::get_launch).put(launch::draft),
+        )
+        .route(
+            "/api/v1/companies/{organization}/launch/confirm",
+            axum::routing::put(launch::confirm),
+        )
+        .route(
+            "/api/v1/companies/{organization}/launch/cancel",
+            axum::routing::put(launch::cancel),
+        )
         .route("/api/v1/companies", get(list))
+        .route(
+            "/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/profile",
+            get(employee_profiles::history).put(employee_profiles::commit)
+                .layer(axum::extract::DefaultBodyLimit::max(65536)),
+        )
+        .route(
+            "/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/profile/preview",
+            post(employee_profiles::preview).layer(axum::extract::DefaultBodyLimit::max(65536)),
+        )
+        .route(
+            "/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/key",
+            get(employee_keys::get_key).put(employee_keys::set_key),
+        )
+        .route(
+            "/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/key/guild",
+            axum::routing::put(employee_keys::sync),
+        )
+        .route(
+            "/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/key/check",
+            post(employee_keys::check),
+        )
         .route(
             "/api/v1/company-openings/{request}",
             get(openings::check).put(openings::draft),

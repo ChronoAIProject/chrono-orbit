@@ -57,7 +57,7 @@ impl nyxid_client::Transport for Transport {
         context
     }
 
-    // verus-boundary b17aee64214d1d7364b214a3afe6fb4752c26ec1edd60ef3dcb6e1911cd2f80a Converts the HTTP request for reqwest, selects a fixed log operation and restores the tracing context for key reads.
+    // verus-boundary d4864053738295d772facefc0461062b18564eb9ee70489ec8ca647eacabc2ff Converts the HTTP request for reqwest, selects a fixed log operation and restores the tracing context for key reads.
     fn send(
         &self,
         mut request: axum::http::Request<Vec<u8>>,
@@ -75,6 +75,10 @@ impl nyxid_client::Transport for Transport {
             path if path.contains("/members/") => "membership",
             path if path.starts_with("/api/v1/orgs/") => "org_role",
             PROVISION_AND_LIST_KEYS => "keys",
+            "/api/v1/user-services" => "user_services",
+            path if path.starts_with("/api/v1/api-keys/") => "key_scope",
+            "/v1/me" => "guild_me",
+            path if path.starts_with("/v1/workspaces/") => "guild_workspace",
             path if path.starts_with("/api/v1/catalog/") => "catalog",
             _ => "discovery",
         };

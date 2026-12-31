@@ -1,3 +1,6 @@
+import { changeKey, employeeKey, keyRequest, parseAccess, pendingEmployeeKey } from './employeeKeys.ts'
+import { profileChange, profileHistory, profileReceipt } from './employeeProfile.ts'
+import { prepareLaunch, launch } from './launch.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { bindingReceipt, companyOpening, listCompanies, pendingBinding, pendingKey, readCompany, readCompanyService } from './companies.ts'
@@ -12,6 +15,35 @@ const company = { name: 'Northwind', revision: 1 }
 const signal = new AbortController().signal
 const data = { issuer, subject, company, role: 'admin', organizationId: a }
 const op = { issuer, subject, organizationId: a, requestId, name: company.name }
+
+test('employee profile previews do not commit, foreign and conflicting receipts never confirm', async () => {
+  const person = { ...data, role: 'admin' as const, workspaceId: 'wsp_01j00000000000000000000000', agentId: 'agt_01j00000000000000000000001' }
+  const rendered = { mission: 'Read', values: 'Respect', boundaries: 'Private', output: 'text', language: 'zh', position: 'author', task: 'Draft' }
+  const change = { kind: 'publish' as const, profile: rendered, topic: 'A', limit: 200 }
+  const edit = { issuer, subject, requestId, expectedRevision: 0, change }
+  const row = { edit, revision: 1, version: 1, digest: '1'.repeat(64), rendered }
+  const book = { ...person, revision: 1, receipts: [row] }
+  const calls: string[] = []
+  const request: typeof fetch = async (url, init) => {
+    calls.push(String(init?.method))
+    assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'), subject)
+    assert.equal(url, '/api/v1/companies/' + a + '/workspaces/' + person.workspaceId + '/agents/' + person.agentId +
+      '/profile' + (init?.method === 'POST' ? '/preview' : ''))
+    return Response.json(init?.method === 'GET' ? book : init?.method === 'POST' ? rendered : row)
+  }
+  assert.deepEqual(await profileChange(person, edit, false, signal, request), rendered)
+  assert.deepEqual(await profileChange(person, edit, true, signal, request), rendered)
+  const history = await profileHistory(person, signal, request)
+  assert.deepEqual(profileReceipt(history, edit), row)
+  const reordered = { limit: 200, topic: 'A', profile: Object.fromEntries(Object.entries(rendered).reverse()) as typeof rendered, kind: 'publish' as const }
+  assert.deepEqual(profileReceipt(history, { ...edit, change: reordered }), row)
+  assert.throws(() => profileReceipt(history, { ...edit, change: { ...change, profile: { ...rendered, position: 'other' } } }), /conflict/)
+  assert.throws(() => profileReceipt(history, { ...edit, change: { ...change, topic: 'B' } }), /conflict/)
+  await assert.rejects(profileChange({ ...person, subject: b }, edit, true, signal, request), /account_changed/)
+  await assert.rejects(profileHistory({ ...person, issuer: 'other' }, signal, request), /unconfirmed/)
+  await assert.rejects(profileHistory(person, signal, async () => Response.json({ ...book, agentId: 'another' })), /unconfirmed/)
+  assert.deepEqual(calls, ['POST', 'PUT', 'GET', 'GET'])
+})
 
 test('a late tab response is discarded even when fetch ignores cancellation', async () => {
   const old = new AbortController()
@@ -138,4 +170,113 @@ test('service receipts require the selected organization and exact service even 
     return Response.json({ error: 'not_found' }, { status: 404 })
   }), { status: 404 })
   assert.equal(calls, 1)
+})
+
+const employee = { ...data, workspaceId: 'wsp_01j00000000000000000000000', agentId: 'agt_01j00000000000000000000001' }
+const keyPath = '/api/v1/companies/' + a + '/workspaces/' + employee.workspaceId + '/agents/' + employee.agentId + '/key'
+const access = [{ serviceId: b, endpointIds: [a] }]
+const grant = { keyId: b, access, validUntil: 1999999999, maxCostMinor: 500 }
+const update = { issuer, subject, requestId, expectedRevision: 0, change: { kind: 'assign', grant } }
+const keyReceipt = { revision: 1, keyId: b, update }
+const live = { ...employee, revision: 1, state: 'verified', removalConfirmed: false, receipt: keyReceipt }
+
+test('only canonical employee, key and service references reach the company client', async () => {
+  assert.deepEqual(parseAccess(b + ' ' + a + '\n' + a + ' ' + b + ' ' + requestId), [...access, { serviceId: a, endpointIds: [b, requestId] }])
+  for (const value of ['', b, b + ' ' + a + ' ' + a, b + ' all', b + ' ' + a + '\n' + b + ' ' + requestId]) {
+    assert.throws(() => parseAccess(value), /invalid_employee_key/)
+  }
+  for (const changed of [{ keyId: 'not-a-reference' }, { access: [] }, { maxCostMinor: -1 }, { validUntil: 0 }]) {
+    assert.throws(() => keyRequest(employee, requestId, 0, { kind: 'assign', grant: { ...grant, ...changed } }), /invalid_employee_key/)
+  }
+  let outbound = 0
+  await assert.rejects(employeeKey({ ...employee, agentId: '../other' }, signal, undefined,
+    async () => { outbound++; return Response.json(live) }), /invalid_employee_key/)
+  assert.equal(outbound, 0)
+})
+
+test('employee key updates retain the original non-secret request and recover by exact receipt', async () => {
+  const input = keyRequest(employee, requestId, 0, update.change)
+  const pending = pendingEmployeeKey(employee)
+  for (const next of [{ subject: b }, { organizationId: b }, { workspaceId: employee.workspaceId.replace(/0$/, '1') },
+    { agentId: employee.agentId.replace(/1$/, '2') }]) {
+    assert.notEqual(pendingEmployeeKey({ ...employee, ...next }), pending)
+  }
+  let calls = 0
+  await assert.rejects(changeKey(employee, input, signal, async (url, init) => {
+    calls++
+    assert.equal(url, keyPath)
+    assert.equal(init.method, 'PUT')
+    assert.deepEqual(JSON.parse(init.body), update)
+    throw new TypeError('lost')
+  }), /lost/)
+  assert.equal(calls, 1)
+  assert.deepEqual(await changeKey(employee, input, signal, async () => Response.json(keyReceipt)), keyReceipt)
+  for (const changed of [{ revision: 5 }, { keyId: a }, { update: { ...update, requestId: a } }]) {
+    await assert.rejects(changeKey(employee, input, signal, async () => Response.json({ ...keyReceipt, ...changed })), /unconfirmed/)
+  }
+})
+
+test('Guild lookup, sync and action checks reject cross-tenant or stale evidence', async () => {
+  for (const changed of [{ subject: b }, { organizationId: b }, { workspaceId: b }, { agentId: b }, { state: 'unknown' },
+    { revision: 2 }, { receipt: null }, { state: 'revoked' }]) {
+    await assert.rejects(employeeKey(employee, signal, undefined, async () => Response.json({ ...live, ...changed })), /unconfirmed/)
+  }
+  const check = { revision: 1, serviceId: b, endpointId: a, costMinor: 4 }
+  for (const [input, suffix, method] of [[undefined, '', 'GET'], [{ revision: 1 }, '/guild', 'PUT'], [check, '/check', 'POST']]) {
+    assert.deepEqual(await employeeKey(employee, signal, input, async (url, init) => {
+      assert.equal(url, keyPath + suffix)
+      assert.equal(init.method, method)
+      if (input) assert.deepEqual(JSON.parse(init.body), { issuer, subject, ...input })
+      return Response.json(live)
+    }), live)
+  }
+  await assert.rejects(employeeKey(employee, signal, check, async () => Response.json({ ...live, state: 'unused' })), /unconfirmed/)
+  const controller = new AbortController()
+  await assert.rejects(employeeKey(employee, controller.signal, undefined, async () => {
+    controller.abort()
+    return Response.json(live)
+  }), { name: 'AbortError' })
+})
+
+const launchInput = { issuer, subject, requestId, period: 202701, budgetRevision: 3, blueprintVersion: 2 }
+const frozen = { organizationId: a, input: launchInput, workspaceName: 'Northwind', externalId: 'orbit-' + a + '-' + requestId,
+  keyPrefix: 'ORBD695B67', workspaceId: null, sent: false, revision: 1, state: 'draft', firstTask: null,
+  steps: [{ stage: 'frozen', state: 'draft', at: 1780000000 }], instances: [],
+  plan: { namespace: 'fixed', resources: [{ key: 'review', label: 'Review', initial: 'waiting', transitions: ['run'] }],
+    currency: 'USD', companyLimit: 9000, available: 7000 } }
+
+test('launch preparation takes the published version and live budget, no creation with missing inputs', async () => {
+  const input = await prepareLaunch(data, 202701, requestId, signal, async (path, init) => {
+    assert.equal(init.method, 'GET')
+    if (path.endsWith('/blueprint')) return Response.json({ published: 2 })
+    assert(path.endsWith('/budget?period=202701'))
+    return Response.json({ revision: 3 })
+  })
+  assert.deepEqual(input, launchInput)
+  await assert.rejects(prepareLaunch(data, 202701, requestId, signal, async () => Response.json({ published: null, revision: 0 })), /missing_plan/)
+  await assert.rejects(prepareLaunch(data, 202713, requestId, signal), /invalid_plan/)
+})
+
+test('launch reads the same fixed plan after a lost confirmation without sending another create', async () => {
+  let writes = 0
+  const path = '/api/v1/companies/' + a + '/launch'
+  await assert.rejects(launch(data, signal, 'confirm', launchInput, async (url, init) => {
+    assert.equal(url, path + '/confirm')
+    assert.equal(init.method, 'PUT')
+    assert.deepEqual(JSON.parse(init.body), launchInput)
+    writes++
+    throw new TypeError('lost')
+  }), /lost/)
+  const pending = { ...frozen, sent: true, state: 'pendingVerification', steps: [{ stage: 'workspaceIntent', state: 'pendingVerification', at: 1780000000 }] }
+  assert.deepEqual(await launch(data, signal, 'read', undefined, async (url, init) => {
+    assert.equal(url, path)
+    assert.equal(init.method, 'GET')
+    return Response.json(pending)
+  }), pending)
+  assert.equal(writes, 1)
+  for (const change of [{ organizationId: b }, { input: { ...launchInput, period: 202702 } },
+    { state: 'ready' }, { state: 'unsupported' }, { externalId: 'wrong' }]) {
+    await assert.rejects(launch(data, signal, 'draft', launchInput, async () => Response.json({ ...frozen, ...change })), /launch_unconfirmed/)
+  }
+  await assert.rejects(launch({ ...data, subject: b }, signal, 'cancel', launchInput), /account_changed/)
 })

@@ -891,6 +891,23 @@ impl CompanyAccount {
         })
     }
 
+    // verus-boundary e0d6b47a6c7d5e3a509bdf07865b5603f92613ee2790959ecb528cf2fceb98aa Returns only the caller's already verified personal access grant for the configured Guild resource server. A service delegation cannot become an interactive login.
+    pub(crate) fn guild_grant(&self) -> Result<&Secret> {
+        self.personal_grant
+            .as_ref()
+            .ok_or(ApiError(StatusCode::FORBIDDEN, "guild_person_required"))
+    }
+
+    // verus-boundary cb794323c006552da0aaaeab0e3953f071d3f457dc2ca7bc5e5767f1f548cf0b Requests current API key metadata under this actor's own management authority. No agent key material is fetched.
+    pub(crate) async fn key_metadata(&self, id: &str) -> Result<nyxid_api::ApiKeyResponse> {
+        membership(self.api.get_api_key(id).await)?.ok_or(MISSING)
+    }
+
+    // verus-boundary bd4f115b2e7cb862573e9d26dbeb622500f1e9fb941cd88f9b3eca240eb207d1 Retrieves the keyed operation selection and current published endpoint inventory through the typed SDK.
+    pub(crate) async fn key_operations(&self, id: &str) -> Result<Vec<nyxid_api::ServiceOptions>> {
+        membership(self.api.list_key_operations(id).await)?.ok_or(MISSING)
+    }
+
     // verus-boundary 63e755618a8321a5bdbf176a40787a43fbb8bf0d056500352dce45831b2b7213 Builds a non-retrying POST to the verified provider only for an authenticated browser person. The delegated channel has no personal grant.
     pub fn organization_request(
         &self,

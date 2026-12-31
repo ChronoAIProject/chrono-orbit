@@ -59,6 +59,7 @@ pub struct Store {
     pub db: Database,
     pub redis: Option<ConnectionManager>,
     threads: OnceCell<Collection<Document>>,
+    employee_keys: OnceCell<Collection<Document>>,
     openings: OnceCell<Collection<Document>>,
     grants: OnceCell<Collection<Document>>,
 }
@@ -77,7 +78,7 @@ impl Store {
                 .build(),
         )
     }
-    // verus-boundary 4e20e3f7af035ffdf047eaaa9bcb9cac0e63980ac583eaaa359e6dac57781069 Parses MongoDB options, configures the driver and uses configured_database to select the explicit or URI database before applying the app default. Builds the lazy Redis manager selected by redis_endpoint.
+    // verus-boundary bd6e82f90b12c594aae535967ec3e95c39e1e9322d99f4ddcdd148981e16ebb1 Parses MongoDB options, configures the driver and uses configured_database to select the explicit or URI database before applying the app default. Builds the lazy Redis manager selected by redis_endpoint.
     pub async fn new(env: &Settings) -> std::result::Result<Self, Box<dyn Error>> {
         let mut opts = ClientOptions::parse(
             env.get("MONGODB_URI")
@@ -113,8 +114,23 @@ impl Store {
             redis,
             threads: OnceCell::new(),
             grants: OnceCell::new(),
+            employee_keys: OnceCell::new(),
             openings: OnceCell::new(),
         })
+    }
+    // verus-boundary 4e8b42582334d68c5aec07fe745ca49bd2e030d3454d52212abaa32e68778aae Initializes a journaled employee key ledger. Its multikey index prevents the same NyxID key from ever belonging to two employees at one issuer.
+    pub async fn employee_keys(&self) -> Result<&Collection<Document>> {
+        self.employee_keys
+            .get_or_try_init(|| async {
+                let coll = self.durable_collection("employeeKeys");
+                let unique = IndexModel::builder()
+                    .keys(doc! {"_id.issuer":1, "journal.keyId":1})
+                    .options(IndexOptions::builder().unique(true).build())
+                    .build();
+                coll.create_index(unique).await?;
+                Ok(coll)
+            })
+            .await
     }
     // verus-boundary 1987091cafd816297116f3fd22709755f7622b6732afa34947e3d949c745b5f5 Installs per-person request uniqueness and the single pending NyxID creation constraint before exposing the journaled collection.
     pub async fn openings(&self) -> Result<&Collection<Document>> {

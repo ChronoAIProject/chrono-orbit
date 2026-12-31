@@ -1,0 +1,466 @@
+use super::*;
+use crate::key_policy as keys;
+
+pub(super) const SECOND: &str = "55555555-1234-4222-8333-111111111111";
+const FIRST_KEY: &str = "11111111-1234-4222-8333-111111111111";
+const SECOND_KEY: &str = "22222222-1234-4222-8333-111111111111";
+const ROTATED: &str = "33333333-1234-4222-8333-111111111111";
+const ENDPOINT: &str = "44444444-1234-4222-8333-111111111111";
+
+#[derive(Default)]
+pub(super) struct Fixture {
+    all: bool,
+    broad_actions: bool,
+    pause: Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>,
+    reject: bool,
+    personal: bool,
+    disabled: bool,
+    denied: bool,
+    pub(super) terminated: bool,
+    pub(super) foreign: bool,
+    no_person: bool,
+    guild_unavailable: bool,
+    revoke_on_read: bool,
+    send_count: usize,
+    removed_count: usize,
+    works: bool,
+    refused: bool,
+    other_identity: bool,
+    active: HashMap<String, String>,
+}
+
+pub(super) fn routes(state: Arc<Mutex<Authority>>) -> Router {
+    let metadata = state.clone();
+    let operations = state.clone();
+    let me = state.clone();
+    let workspace = state.clone();
+    let employee = state.clone();
+    Router::new().route("/api/v1/api-keys/{key}",get(move |Path(key):Path<String>| {
+        let metadata=metadata.clone();
+        async move{
+            let lock=metadata.lock().unwrap();
+            let f=&lock.employee;
+            let source=if f.personal{json!({"type":"personal"})}else{
+                json!({"type":"org","org_id":A,"org_name":"test","role":"admin","allowed":true,"avatar_url":null})
+            };
+            let service=if key==SECOND_KEY {SECOND}else{REQUEST};
+            Json(json!({"id":key,"purpose":"general","is_active":!f.disabled,
+                "credential_source":source, "name":"sensitive-name-must-not-leave-nyxid",
+                "description":null,"key_prefix":"prefix-must-not-escape","scopes":"proxy",
+                "allow_all_services":f.all,"allowed_service_ids":[service],"allow_auto_connected_services":false,
+                "allow_all_nodes":false,"allowed_node_ids":[],"allowed_services":[],"allowed_nodes":[],
+                "created_at":"then","updated_at":null,"state_version":1,"scheduled_write_enabled":false,
+                "rotation_predecessor_id":(key==ROTATED).then_some(FIRST_KEY)}))
+        }
+    }))
+    .route("/api/v1/api-keys/{key}/operations",get(move |Path(key):Path<String>|{
+        let operations=operations.clone();
+        async move{
+            let lock=operations.lock().unwrap();
+            let allowed=!lock.employee.denied;
+            let broad=lock.employee.broad_actions;
+            let service=if key==SECOND_KEY {SECOND}else{REQUEST};
+            Json(json!([{"all_operations":broad,"allows_explicit_rules":false,"service_id":service,
+                "endpoint_ids":if allowed {vec![ENDPOINT]}else{vec![]},"revision":3,"rules":[],"inputs":{},
+                "service_name":"same","service_slug":"same","operations":[{"changes_existing":false,
+                    "endpoint_id":ENDPOINT,"method":"GET","path":"/hello","read_only":true,"summary":null}]}]))
+        }
+    }))
+    .route("/v1/me",get(move |h:HeaderMap|{
+        let me=me.clone();
+        async move{
+            assert_eq!(h["authorization"],format!("Bearer {}",grant(ISSUER,FOUNDER)));
+            let lock=me.lock().unwrap();
+            if lock.employee.guild_unavailable {return StatusCode::SERVICE_UNAVAILABLE.into_response();}
+            let person=!lock.employee.no_person;
+            Json(json!({"subject":FOUNDER,"person_present":person,"memberships":[{"workspace_id":WORKSPACE,"role":"admin"}]})).into_response()
+        }
+    }))
+    .route("/v1/workspaces/{workspace}",get(move |Path(id):Path<String>|{
+        let workspace=workspace.clone();
+        async move{
+            let org=if workspace.lock().unwrap().employee.foreign {B}else{A};
+            Json(json!({"id":id,"owner":{"type":"organization","id":org},"state":"active"}))
+        }
+    }))
+    .route("/v1/workspaces/{workspace}/agents/{agent}",get(move |Path((_,id)):Path<(String,String)>|{
+        let employee=employee.clone();
+        async move{
+            let mut lock=employee.lock().unwrap();
+            if lock.employee.revoke_on_read { lock.revoked=true; }
+            let f=&lock.employee;
+            let key=f.active.get(&id);
+            let status=if f.refused {"refused"}else if f.works {"works"}else{"unused"};
+            let mut row = json!({"id":id,"state":"active","enabled":!f.terminated,"owner":{"type":"workspace"}});
+            if let Some(key)=key {
+                row["key_ids"]=json!([key]);
+                row["keys"]=json!([{"id":key,"state":status}]);
+                if f.other_identity {
+                    row["key_ids"]=json!([key,SECOND_KEY]);
+                    row["keys"]=json!([{"id":key,"state":status},{"id":SECOND_KEY,"state":"works"}]);
+                }
+            }
+            Json(row)
+        }
+    }))
+    .route("/v1/workspaces/{workspace}/agents/{agent}/keys/{key}",axum::routing::put({
+        let links=state.clone();
+        move |Path((ws,agent,key)):Path<(String,String,String)>,body:axum::body::Bytes| async move{
+            assert_eq!(ws,WORKSPACE);
+            assert!(body.is_empty());
+            let pause=links.lock().unwrap().employee.pause.clone();
+            if let Some(pair)=pause {
+                pair.0.notify_one();
+                pair.1.notified().await;
+            }
+            let mut lock=links.lock().unwrap();
+            lock.employee.send_count+=1;
+            if lock.employee.reject { return StatusCode::FORBIDDEN; }
+            lock.employee.active.insert(agent,key);
+            // Simulate an acknowledged mutation with a lost reply.
+            StatusCode::SERVICE_UNAVAILABLE
+        }
+    }).delete(move |Path((ws,agent,key)):Path<(String,String,String)>,body:axum::body::Bytes|async move{
+        assert_eq!(ws,WORKSPACE);
+        assert!(body.is_empty());
+        let mut lock=state.lock().unwrap();
+        assert_eq!(lock.employee.active.remove(&agent),Some(key));
+        lock.employee.removed_count+=1;
+        StatusCode::NO_CONTENT
+    }))
+}
+
+fn target(agent: &str) -> String {
+    format!("{DIRECTORY}/{A}/workspaces/{WORKSPACE}/agents/{agent}/key")
+}
+fn update(key: &str, service: &str, request: &str, revision: i64) -> Value {
+    json!({"issuer":ISSUER,"subject":FOUNDER,"requestId":request,"expectedRevision":revision,
+        "change":{"kind":"assign","grant":{"keyId":key,"access":[{"serviceId":service,"endpointIds":[ENDPOINT]}],
+            "validUntil":now()+3600,"maxCostMinor":100}}})
+}
+fn sync(revision: i64) -> Value {
+    json!({"issuer":ISSUER,"subject":FOUNDER,"revision":revision})
+}
+fn check(service: &str, revision: i64, amount: i64) -> Value {
+    json!({"issuer":ISSUER,"subject":FOUNDER,"serviceId":service,"endpointId":ENDPOINT,"revision":revision,"costMinor":amount})
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn employee_key_identity_matrix_rotation_and_revocation() {
+    let state = Arc::new(Mutex::new(Authority::default()));
+    let server = authority(state.clone()).await;
+    let db = format!("employee_test_{}", ObjectId::new());
+    let mut app = replica(&server, &db).await;
+    let mut other = replica(&server, &db).await;
+    Arc::get_mut(&mut app).unwrap().guild_origin = Some(server.url.clone());
+    Arc::get_mut(&mut other).unwrap().guild_origin = Some(server.url.clone());
+    let founder = login(&app, FOUNDER).await;
+    let guest = login(&other, GUEST).await;
+    let delegated = || proxy(FOUNDER, "account:read");
+    let path = target(AGENT);
+    let colleague = target(COLLEAGUE);
+    let guild = format!("{path}/guild");
+    let gate = format!("{path}/check");
+    let input1 = update(FIRST_KEY, REQUEST, REQUEST, 0);
+    expect(&app, M::PUT, &path, &founder, input1.clone(), 404).await;
+    expect(
+        &app,
+        M::PUT,
+        &format!("{DIRECTORY}/{A}/bindings/{REQUEST}"),
+        &founder,
+        input(),
+        200,
+    )
+    .await;
+    expect(&app, M::PUT, &path, &guest, input1.clone(), 403).await;
+    expect(
+        &app,
+        M::PUT,
+        &path,
+        &proxy(A, "account:read"),
+        input1.clone(),
+        403,
+    )
+    .await;
+    let mut invalid = input1.clone();
+    invalid["change"]["grant"]["access"] = json!([]);
+    expect(&app, M::PUT, &path, &founder, invalid, 400).await;
+    let mut secret = input1.clone();
+    secret["change"]["grant"]["keyId"] = json!("forbidden-raw-value");
+    expect(&app, M::PUT, &path, &founder, secret, 400).await;
+    state.lock().unwrap().employee.all = true;
+    expect(&app, M::PUT, &path, &founder, input1.clone(), 403).await;
+    state.lock().unwrap().employee.all = false;
+    state.lock().unwrap().employee.personal = true;
+    expect(&app, M::PUT, &path, &founder, input1.clone(), 403).await;
+    state.lock().unwrap().employee.personal = false;
+    state.lock().unwrap().employee.broad_actions = true;
+    expect(&app, M::PUT, &path, &founder, input1.clone(), 403).await;
+    state.lock().unwrap().employee.broad_actions = false;
+    let mut invalid_body = input1.clone();
+    invalid_body["change"]["kind"] = json!("must-not-echo");
+    let error = expect(&app, M::PUT, &path, &founder, invalid_body, 400).await;
+    assert_eq!(error, json!({"error":"invalid_employee_key"}));
+    let storage = app.store.employee_keys().await.unwrap();
+    assert_eq!(storage.count_documents(doc! {}).await.unwrap(), 0);
+    let service_actor = delegated();
+    let (one, two) = tokio::join!(
+        expect(&app, M::PUT, &path, &founder, input1.clone(), 200),
+        expect(&other, M::PUT, &path, &service_actor, input1.clone(), 200)
+    );
+    assert_eq!(one, two);
+    assert_eq!(one["revision"], 1);
+    expect(&app, M::PUT, &colleague, &founder, input1.clone(), 409).await;
+    let mut changed = input1.clone();
+    changed["change"]["grant"]["maxCostMinor"] = json!(150);
+    expect(&other, M::PUT, &path, &founder, changed, 409).await;
+    expect(&app, M::PUT, &guild, &delegated(), sync(1), 403).await;
+    state.lock().unwrap().employee.no_person = true;
+    expect(&app, M::PUT, &guild, &founder, sync(1), 403).await;
+    state.lock().unwrap().employee.no_person = false;
+    state.lock().unwrap().employee.foreign = true;
+    expect(&app, M::PUT, &guild, &founder, sync(1), 404).await;
+    state.lock().unwrap().employee.foreign = false;
+    assert_eq!(state.lock().unwrap().employee.send_count, 0);
+    let (left, right) = tokio::join!(
+        expect(&app, M::PUT, &guild, &founder, sync(1), 200),
+        expect(&other, M::PUT, &guild, &founder, sync(1), 200)
+    );
+    for result in [left, right] {
+        assert!(result["state"] == "unused" || result["state"] == "unconfirmed");
+    }
+    assert_eq!(state.lock().unwrap().employee.send_count, 1);
+    // A working identity on another key does not establish this business key's identity.
+    state.lock().unwrap().employee.other_identity = true;
+    let blocked = expect(&app, M::POST, &gate, &founder, check(REQUEST, 1, 1), 403).await;
+    assert_eq!(blocked["error"], "employee_key_identity_unverified");
+    let delegated_check = expect(
+        &app,
+        M::POST,
+        &gate,
+        &delegated(),
+        check(REQUEST, 1, 1),
+        403,
+    )
+    .await;
+    assert_eq!(delegated_check["error"], "guild_person_required");
+    state.lock().unwrap().employee.other_identity = false;
+    state.lock().unwrap().employee.refused = true;
+    let denied = expect(&app, M::GET, &path, &founder, Value::Null, 200).await;
+    assert_eq!(denied["state"], "refused");
+    state.lock().unwrap().employee.refused = false;
+    state.lock().unwrap().employee.works = true;
+    expect(
+        &other,
+        M::PUT,
+        &colleague,
+        &delegated(),
+        update(SECOND_KEY, SECOND, OTHER, 0),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::PUT,
+        &format!("{colleague}/guild"),
+        &founder,
+        sync(1),
+        200,
+    )
+    .await;
+    for (employee, selected, expected) in [
+        (&path, REQUEST, 200),
+        (&path, SECOND, 403),
+        (&colleague, REQUEST, 403),
+        (&colleague, SECOND, 200),
+    ] {
+        let result = expect(
+            &app,
+            M::POST,
+            &format!("{employee}/check"),
+            &founder,
+            check(selected, 1, 100),
+            expected,
+        )
+        .await;
+        assert!(!result.to_string().contains("must-not"));
+    }
+    expect(&app, M::POST, &gate, &founder, check(REQUEST, 1, 101), 403).await;
+    state.lock().unwrap().employee.denied = true;
+    expect(&app, M::POST, &gate, &founder, check(REQUEST, 1, 1), 403).await;
+    state.lock().unwrap().employee.denied = false;
+    state.lock().unwrap().employee.disabled = true;
+    expect(&app, M::POST, &gate, &founder, check(REQUEST, 1, 1), 403).await;
+    state.lock().unwrap().employee.disabled = false;
+    state.lock().unwrap().employee.terminated = true;
+    expect(&app, M::POST, &gate, &founder, check(REQUEST, 1, 1), 403).await;
+    state.lock().unwrap().employee.terminated = false;
+    state.lock().unwrap().employee.guild_unavailable = true;
+    let unknown = expect(&app, M::GET, &path, &founder, Value::Null, 200).await;
+    assert_eq!(unknown["state"], "unconfirmed");
+    expect(&app, M::POST, &gate, &founder, check(REQUEST, 1, 1), 503).await;
+    state.lock().unwrap().employee.guild_unavailable = false;
+    state.lock().unwrap().employee.no_person = true;
+    let local = expect(&app, M::GET, &path, &founder, Value::Null, 200).await;
+    assert_eq!(local["state"], "requiresPerson");
+    assert_eq!(local["revision"], 1);
+    expect(&app, M::POST, &gate, &founder, check(REQUEST, 1, 1), 403).await;
+    state.lock().unwrap().employee.no_person = false;
+    state.lock().unwrap().employee.revoke_on_read = true;
+    expect(&app, M::POST, &gate, &founder, check(REQUEST, 1, 1), 404).await;
+    state.lock().unwrap().employee.revoke_on_read = false;
+    state.lock().unwrap().revoked = false;
+    let rotate = update(ROTATED, REQUEST, OTHER, 1);
+    expect(&app, M::PUT, &path, &founder, rotate, 200).await;
+    expect(&other, M::POST, &gate, &founder, check(REQUEST, 1, 1), 409).await;
+    expect(&app, M::PUT, &guild, &founder, sync(2), 200).await;
+    expect(&app, M::POST, &gate, &founder, check(REQUEST, 2, 1), 200).await;
+    let revoke = json!({"issuer":ISSUER,"subject":FOUNDER,"requestId":C,"expectedRevision":2,"change":{"kind":"revoke"}});
+    expect(&other, M::PUT, &path, &delegated(), revoke, 200).await;
+    expect(&app, M::POST, &gate, &founder, check(REQUEST, 2, 1), 409).await;
+    expect(&app, M::POST, &gate, &founder, check(REQUEST, 3, 1), 403).await;
+    let removed = expect(&app, M::PUT, &guild, &founder, sync(3), 200).await;
+    assert_eq!(removed["removalConfirmed"], true);
+    assert_eq!(state.lock().unwrap().employee.removed_count, 2);
+    assert_eq!(
+        one,
+        expect(&app, M::PUT, &path, &founder, input1, 200).await
+    );
+    let raw = storage
+        .find_one(doc! {"_id.agentId":AGENT})
+        .await
+        .unwrap()
+        .unwrap()
+        .to_string();
+    for forbidden in [
+        "must-not",
+        "forbidden-raw-value",
+        "Bearer ",
+        "refresh_token",
+        "cookie",
+    ] {
+        assert!(!raw.contains(forbidden));
+    }
+    app.store.db.drop().await.unwrap();
+}
+
+const WORKSPACE: &str = "wsp_01j00000000000000000000000";
+const AGENT: &str = "agt_01j00000000000000000000001";
+const COLLEAGUE: &str = "agt_01j00000000000000000000002";
+
+#[test]
+fn unknown_and_overbroad_key_evidence_never_activates() {
+    assert!(guild::employee_ids(WORKSPACE, AGENT));
+    assert!(!guild::employee_ids(AGENT, WORKSPACE));
+    assert!(!guild::employee_ids(
+        WORKSPACE,
+        "agt_01j0000000000000000000000i"
+    ));
+    assert!(!keys::scoped_key(
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        (true, false)
+    ));
+    assert!(!keys::scoped_key(
+        true,
+        true,
+        true,
+        true,
+        true,
+        true,
+        (false, true)
+    ));
+    assert!(!keys::allowlist(0, 0, 0, true));
+    assert!(!keys::allowlist(2, 1, 1, true));
+    assert!(!keys::first_identity(1, 1, false, false));
+    assert!(!keys::first_identity(1, 1, true, true));
+    assert!(!keys::first_identity(1, 2, true, false));
+    assert!(!keys::permit(false, false, true, true, true, 1, 2));
+    assert!(!keys::permit(true, true, true, true, true, 1, 2));
+    assert!(!keys::permit(true, false, false, true, true, 1, 2));
+    assert!(!keys::permit(true, false, true, false, true, 1, 2));
+    assert!(!keys::permit(true, false, true, true, false, 1, 2));
+    assert!(!keys::permit(true, false, true, true, true, 3, 2));
+    assert!(keys::permit(true, false, true, true, true, 2, 2));
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn revocation_during_guild_call_waits_for_evidence_without_resending() {
+    let state = Arc::new(Mutex::new(Authority::default()));
+    let server = authority(state.clone()).await;
+    let db = format!("employee_test_{}", ObjectId::new());
+    let mut app = replica(&server, &db).await;
+    Arc::get_mut(&mut app).unwrap().guild_origin = Some(server.url.clone());
+    let founder = login(&app, FOUNDER).await;
+    expect(
+        &app,
+        M::PUT,
+        &format!("{DIRECTORY}/{A}/bindings/{REQUEST}"),
+        &founder,
+        input(),
+        200,
+    )
+    .await;
+    let path = target(AGENT);
+    let guild = format!("{path}/guild");
+    expect(
+        &app,
+        M::PUT,
+        &path,
+        &founder,
+        update(FIRST_KEY, REQUEST, REQUEST, 0),
+        200,
+    )
+    .await;
+    let pause = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    state.lock().unwrap().employee.pause = Some(pause.clone());
+    let race = async {
+        pause.0.notified().await;
+        let revoke = json!({"issuer":ISSUER,"subject":FOUNDER,"requestId":C,"expectedRevision":1,"change":{"kind":"revoke"}});
+        expect(&app, M::PUT, &path, &founder, revoke, 200).await;
+        let view = expect(&app, M::PUT, &guild, &founder, sync(2), 200).await;
+        assert_eq!(view["state"], "revoked");
+        assert_eq!(view["removalConfirmed"], false);
+        expect(
+            &app,
+            M::POST,
+            &format!("{path}/check"),
+            &founder,
+            check(REQUEST, 1, 1),
+            409,
+        )
+        .await;
+        pause.1.notify_one();
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(expect(&app, M::PUT, &guild, &founder, sync(1), 409), race);
+    })
+    .await
+    .unwrap();
+    let view = expect(&app, M::PUT, &guild, &founder, sync(2), 200).await;
+    assert_eq!(view["removalConfirmed"], true);
+    expect(&app, M::PUT, &guild, &founder, sync(2), 200).await;
+    assert_eq!(state.lock().unwrap().employee.send_count, 1);
+    assert_eq!(state.lock().unwrap().employee.removed_count, 1);
+    state.lock().unwrap().employee.pause = None;
+    state.lock().unwrap().employee.reject = true;
+    expect(
+        &app,
+        M::PUT,
+        &path,
+        &founder,
+        update(SECOND_KEY, SECOND, OTHER, 2),
+        200,
+    )
+    .await;
+    expect(&app, M::PUT, &guild, &founder, sync(3), 403).await;
+    expect(&app, M::PUT, &guild, &founder, sync(3), 403).await;
+    assert_eq!(state.lock().unwrap().employee.send_count, 2);
+    app.store.db.drop().await.unwrap();
+}

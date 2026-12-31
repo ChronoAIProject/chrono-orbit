@@ -35,15 +35,15 @@ function company(value: unknown): value is Company {
     'revision' in value && Number.isSafeInteger(value.revision) && Number(value.revision) > 0
 }
 
-function companyPath(id: string) {
+export function companyPath(id: string) {
   if (!uuid(id)) throw new CompanyError(404, 'not_found')
   return root + '/' + id
 }
 
-async function call(path: string, subject: string, signal: AbortSignal, request: typeof fetch, body?: object) {
+async function call(path: string, subject: string, signal: AbortSignal, request: typeof fetch, body?: object, method: 'GET' | 'PUT' | 'POST' = body ? 'PUT' : 'GET') {
   signal.throwIfAborted()
   const response = await request(path, {
-    method: body ? 'PUT' : 'GET', credentials: 'same-origin', cache: 'no-store',
+    method, credentials: 'same-origin', cache: 'no-store',
     headers: { Accept: 'application/json', 'X-Orbit-Subject': subject, ...(body ? { 'Content-Type': 'application/json' } : {}) },
     signal, body: body ? JSON.stringify(body) : undefined,
   })
@@ -52,6 +52,16 @@ async function call(path: string, subject: string, signal: AbortSignal, request:
   signal.throwIfAborted()
   if (!response.ok) throw new CompanyError(response.status, data?.error ?? 'unavailable')
   return data
+}
+
+export { call as companyCall }
+
+// A receipt and a saved operation can have different JSON field order.
+export function equalFields(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false
+  return Object.keys(a).length === Object.keys(b).length &&
+    Object.entries(a).every(([key, value]) => Object.hasOwn(b, key) && equalFields(value, Reflect.get(b, key)))
 }
 
 export async function listCompanies(subject: string, signal: AbortSignal, request = fetch): Promise<CompanyDirectory> {
