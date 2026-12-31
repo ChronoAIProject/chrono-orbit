@@ -915,7 +915,7 @@ impl CompanyAccount {
         Ok(membership(self.api.list_orgs().await)?.ok_or(DENIED)?.orgs)
     }
 
-    // verus-boundary fd1a44ebf5e0e5c53cdbe5b2dd1035504071b91d5be02c19b48bce99f04ce52d Checks one exact service UUID against NyxID's current per-membership credential source, applying service_access before returning only the display slug.
+    // verus-boundary 9d00706ca3f1d41b19209a2b6143d1a70f9ad0913b3f78c2693c2cd124346eae Checks one exact service UUID against NyxID's current per-membership credential source, applying service_role and service_access before returning only the display slug.
     pub async fn service(&self, org: &str, role: &str, service: &str) -> Result<String> {
         // The inventory is scoped by the provider. It may include viewer rows with allowed=false.
         let inventory = membership(self.api.list_user_services().await)?.ok_or(MISSING)?;
@@ -939,9 +939,7 @@ impl CompanyAccount {
             org_id == org,
             current == role,
             allowed,
-            role == "admin",
-            role == "member",
-            item.admin_only,
+            company_policy::service_role(role == "admin", role == "member", item.admin_only),
         ) {
             return Err(MISSING);
         }

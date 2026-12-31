@@ -293,15 +293,78 @@ fn proxy(user: &str, scope: &str) -> HeaderMap {
 #[test]
 fn company_service_rejects_ambiguous_inactive_foreign_and_denied_rows() {
     let access = policy::service_access;
-    assert!(access(true, true, true, true, true, true, false, true));
-    assert!(access(true, true, true, true, true, false, true, false));
-    assert!(!access(false, true, true, true, true, true, false, false));
-    assert!(!access(true, false, true, true, true, true, false, false));
-    assert!(!access(true, true, false, true, true, true, false, false));
-    assert!(!access(true, true, true, false, true, true, false, false));
-    assert!(!access(true, true, true, true, false, true, false, false));
-    assert!(!access(true, true, true, true, true, false, true, true));
-    assert!(!access(true, true, true, true, true, false, false, false));
+    assert!(access(
+        true,
+        true,
+        true,
+        true,
+        true,
+        policy::service_role(true, false, true)
+    ));
+    assert!(access(
+        true,
+        true,
+        true,
+        true,
+        true,
+        policy::service_role(false, true, false)
+    ));
+    assert!(!access(
+        false,
+        true,
+        true,
+        true,
+        true,
+        policy::service_role(true, false, false)
+    ));
+    assert!(!access(
+        true,
+        false,
+        true,
+        true,
+        true,
+        policy::service_role(true, false, false)
+    ));
+    assert!(!access(
+        true,
+        true,
+        false,
+        true,
+        true,
+        policy::service_role(true, false, false)
+    ));
+    assert!(!access(
+        true,
+        true,
+        true,
+        false,
+        true,
+        policy::service_role(true, false, false)
+    ));
+    assert!(!access(
+        true,
+        true,
+        true,
+        true,
+        false,
+        policy::service_role(true, false, false)
+    ));
+    assert!(!access(
+        true,
+        true,
+        true,
+        true,
+        true,
+        policy::service_role(false, true, true)
+    ));
+    assert!(!access(
+        true,
+        true,
+        true,
+        true,
+        true,
+        policy::service_role(false, false, false)
+    ));
 }
 
 #[tokio::test]

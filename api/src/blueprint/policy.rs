@@ -6,7 +6,7 @@ use vstd::prelude::*;
     next.is_some() ==> next.unwrap() as int == current as int + 1,
 ))]
 pub fn next_revision(current: i64, expected: i64) -> Option<i64> {
-    if current == expected && current >= 0 && current < i64::MAX {
+    if current == expected && (0..i64::MAX).contains(&current) {
         Some(current + 1)
     } else {
         None
@@ -61,7 +61,7 @@ pub fn permit_attachment(allowed: bool, size: usize, max: usize, has_nul: bool) 
 
 #[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures valid == (byte >= b'a' && byte <= b'z' || byte >= b'0' && byte <= b'9' || byte == b'_')))]
 pub fn identifier_byte(byte: u8) -> bool {
-    (b'a'..=b'z').contains(&byte) || (b'0'..=b'9').contains(&byte) || byte == b'_'
+    matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_')
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures valid == (from_current && condition_met)))]
@@ -81,7 +81,7 @@ pub fn fits_workspace(bytes: usize) -> bool {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures valid == (limit >= 1 && limit <= 64)))]
 pub fn simulation_limit(limit: usize) -> bool {
-    limit >= 1 && limit <= 64
+    (1..=64).contains(&limit)
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures valid == (estimated <= budget)))]
@@ -106,7 +106,7 @@ pub fn valid_label(bytes: usize) -> bool {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures valid == (size >= 1 && size <= 32 && unique == size && all_valid)))]
 pub fn option_set(size: usize, unique: usize, all_valid: bool) -> bool {
-    size >= 1 && size <= 32 && unique == size && all_valid
+    (1..=32).contains(&size) && unique == size && all_valid
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures valid == (bytes <= 24 && language && subtags)))]
@@ -166,7 +166,7 @@ pub fn reference_format(bytes: usize, hexadecimal: bool) -> bool {
 
 #[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures valid == (single && bytes >= 1 && bytes <= 100 && safe)))]
 pub fn operation_key(single: bool, bytes: usize, safe: bool) -> bool {
-    single && bytes >= 1 && bytes <= 100 && safe
+    single && (1..=100).contains(&bytes) && safe
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures valid == (actual == requested && actual > 0)))]

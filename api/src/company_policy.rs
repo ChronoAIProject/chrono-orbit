@@ -38,8 +38,14 @@ pub fn outstanding_opening(created: bool, current_admin: bool, bound: bool) -> b
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
-    allowed == (unique && active && owner && same_role && granted &&
-        (admin || (member && !admin_only))),
+    allowed == (admin || (member && !admin_only)),
+))]
+pub fn service_role(admin: bool, member: bool, admin_only: bool) -> bool {
+    admin || (member && !admin_only)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (unique && active && owner && same_role && granted && role_allowed),
 ))]
 pub fn service_access(
     unique: bool,
@@ -47,11 +53,9 @@ pub fn service_access(
     owner: bool,
     same_role: bool,
     granted: bool,
-    admin: bool,
-    member: bool,
-    admin_only: bool,
+    role_allowed: bool,
 ) -> bool {
-    unique && active && owner && same_role && granted && (admin || (member && !admin_only))
+    unique && active && owner && same_role && granted && role_allowed
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
