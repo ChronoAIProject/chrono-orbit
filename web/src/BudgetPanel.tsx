@@ -1,68 +1,98 @@
 import { useEffect, useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
-import { budgetEntry, budgetRequest } from './budget'
+import { budgetAccessLost, budgetEntry, budgetOutcome, budgetRequest, EntryRejected, pendingBudget } from './budget'
 import type { Book, Command, Entry } from './budget'
 import { CompanyError } from './companies'
 import type { CompanyDetail } from './companies'
 import { messages } from './messages'
 import './budget.css'
 
-type Props = { company: CompanyDetail; locale: string }
+type Props = { company: CompanyDetail; locale: string; recheck: () => void }
 const dimensions = ['department', 'project', 'employee', 'root']
 const actions = ['reserve', 'usage', 'settle', 'refund'] as const
 
-export function BudgetPanel({ company, locale }: Props) {
+export function BudgetPanel({ company, locale, recheck }: Props) {
   const t = messages(locale, 'budget')
-  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7))
+  const selected = JSON.stringify(['orbit-budget-month', company.issuer, company.organizationId, company.subject])
+  const [month, setMonth] = useState(() => {
+    try {
+      const saved = sessionStorage.getItem(selected)
+      if (saved && /^[1-9]\d{3}-(0[1-9]|1[0-2])$/.test(saved)) return saved
+    } catch { /* A blocked store also prevents submission. */ }
+    return new Date().toISOString().slice(0, 7)
+  })
   const period = Number(month.replace('-', ''))
   if (company.role !== 'admin') return null
   return <section className="budget" aria-labelledby="budget-title">
     <header><h2 id="budget-title">{t.title}</h2>
       <label>{t.month}<input type="month" required min="1000-01" max="9999-12"
-        value={month} onChange={e => setMonth(e.target.value)} /></label>
+        value={month} onChange={e => {
+          setMonth(e.target.value)
+          try { sessionStorage.setItem(selected, e.target.value) } catch { /* Reading still works. */ }
+        }} /></label>
     </header>
     {period > 0 && <Ledger key={JSON.stringify([company.issuer, company.organizationId, company.subject, period])}
-      company={company} period={period} t={t} />}
+      company={company} period={period} t={t} recheck={recheck} />}
   </section>
 }
 
-function Ledger({ company, period, t }: { company: CompanyDetail; period: number; t: Record<string, string> }) {
+function Ledger({ company, period, t, recheck }: {
+  company: CompanyDetail; period: number; t: Record<string, string>; recheck: () => void
+}) {
   const [book, setBook] = useState<Book>()
   const [mode, setMode] = useState<Command['kind']>('reserve')
   const [busy, setBusy] = useState(true)
   const [notice, setNotice] = useState('')
-  const [pending, setPending] = useState('')
+  const [pending, setPending] = useState<Entry | null>(null)
   const active = useRef<AbortController | null>(null)
-  const ref = useRef<HTMLFormElement>(null)
   async function load(entry?: Entry) {
-    active.current?.abort()
+    if (active.current && !active.current.signal.aborted) return
     const controller = new AbortController()
     active.current = controller
     setBusy(true)
     setNotice('')
+    let original: Entry | null = null
+    function finish() {
+      if (!original) return
+      try {
+        pendingBudget(company, period).finish(original)
+        setPending(null)
+      } catch { setNotice('storage') }
+    }
     try {
+      try {
+        const saved = pendingBudget(company, period)
+        if (entry) saved.begin(entry)
+        original = saved.read()
+        setPending(original)
+      } catch { setNotice('storage'); return }
       const next = await budgetRequest(company, period, controller.signal, entry)
       if (controller.signal.aborted) return
       setBook(next)
-      if (entry || (pending && next.receipts.some(r => r.entry.key === pending && r.subject === company.subject))) {
-        setNotice('confirmed')
-        setPending('')
-        ref.current?.reset()
-      } else if (pending) setNotice('missing')
+      if (original) {
+        const outcome = budgetOutcome(next, company.subject, original)
+        setNotice(outcome)
+        if (outcome !== 'missing') finish()
+      }
     } catch (error) {
       if (controller.signal.aborted) return
       const status = error instanceof CompanyError ? error.status : 0
-      if ([401, 403, 404].includes(status)) {
+      if (budgetAccessLost(error)) {
         setBook(undefined)
+        setPending(null)
         setNotice('denied')
+        recheck()
       } else if (error instanceof CompanyError && [400, 409, 422].includes(status)) {
         setNotice(t[error.message] ? error.message : 'invalid_budget')
+        if (error instanceof EntryRejected) finish()
       } else {
-        if (entry) setPending(entry.key)
-        setNotice(entry ? 'budget_unconfirmed' : 'unavailable')
+        setNotice(original ? 'budget_unconfirmed' : 'unavailable')
       }
     } finally {
-      if (!controller.signal.aborted) setBusy(false)
+      if (!controller.signal.aborted) {
+        active.current = null
+        setBusy(false)
+      }
     }
   }
   useEffect(() => { void load(); return () => active.current?.abort() }, [company, period])
@@ -83,14 +113,21 @@ function Ledger({ company, period, t }: { company: CompanyDetail; period: number
       {(['available', 'held', 'spent'] as const).map(k => <div key={k}><span>{t[k]}</span>
         <strong>{last.balance[k]} <small>{plan.currency}</small></strong></div>)}
     </div>}
-    <p role="status" aria-live="polite">{busy ? t.working : t[notice]} {pending && <code>{pending}</code>}</p>
-    {book && <form ref={ref} onSubmit={e => {
+    <p role="status" aria-live="polite">{busy ? t.working : t[notice]} {book && pending && <code>{pending.key}</code>}</p>
+    {book && pending && notice === 'missing' && <div>
+      <p>{t[pending.command.kind]} · {pending.period}</p>
+      <dl>{Object.entries(pending.command).filter(([k]) => k !== 'kind').flatMap(([key, value]) =>
+        typeof value === 'object' && value ? Object.entries(value) : [[key, value]]
+      ).map(([key, value]) => <div key={key}><dt>{t[key]}</dt><dd>{String(value)}</dd></div>)}</dl>
+      <button type="button" className="primary-button" disabled={busy} onClick={() => void load(pending)}>{t.retry}</button>
+    </div>}
+    {book && !pending && <form onSubmit={e => {
       e.preventDefault()
       if (busy) return
       try { void load(budgetEntry(new FormData(e.currentTarget), period, kind)) }
       catch { setNotice('invalid_budget') }
     }}>
-      <fieldset disabled={busy || Boolean(pending && notice !== 'missing')}>
+      <fieldset disabled={busy || notice === 'storage'}>
         <legend>{plan ? t.newEntry : t.open}</legend>
         {plan && <label>{t.action}<select value={mode} onChange={e => setMode(e.target.value as Command['kind'])}>
           {actions.map(a => <option value={a} key={a}>{t[a]}</option>)}

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { budgetEntry, budgetRequest } from './budget.ts'
+import { budgetAccessLost, budgetEntry, budgetOutcome, budgetRequest, EntryRejected, pendingBudget } from './budget.ts'
+import { CompanyError } from './companies.ts'
 import type { Entry } from './budget.ts'
 
 const company = {
@@ -9,6 +10,53 @@ const company = {
 }
 const entry: Entry = { period: 202701, key: 'invoice', command: { kind: 'settle', amount: 45, reservation: 'brief' } }
 const receipt = { subject: company.subject, revision: 1, entry }
+
+test('lost conflict, remount and empty readback never authorize a different entry', async () => {
+  const values = new Map<string, string>()
+  const storage = {
+    getItem: (k: string) => values.get(k) ?? null, removeItem: (k: string) => values.delete(k),
+    setItem: (k: string, v: string) => { values.set(k, v) },
+  }
+  const op: Entry = { key: 'K', period: 202701, command: { kind: 'reserve', amount: 20,
+    scope: { department: 'R', project: 'P', employee: 'E', root: 'T' } } }
+  const old = { ...op, command: { ...op.command, amount: 10 } }
+  const pending = () => pendingBudget(company, op.period, storage)
+  pending().begin(op)
+  await assert.rejects(budgetRequest(company, op.period, new AbortController().signal, op, async () => {
+    assert.deepEqual(pending().read(), op)
+    throw new Error('lost response')
+  }), /lost response/)
+  for (const other of [{ issuer: 'other' }, { organizationId: 'other' }, { subject: 'other' }]) {
+    assert.equal(pendingBudget({ ...company, ...other }, op.period, storage).read(), null)
+  }
+  assert.equal(pendingBudget(company, 202702, storage).read(), null)
+  assert.equal(budgetOutcome({ receipts: [], revision: 0 }, company.subject, pending().read()!), 'missing')
+  for (const changed of [old, { ...op, key: 'B' }, { ...op, command: { ...op.command, scope: { ...op.command.scope, root: 'U' } } }]) {
+    assert.throws(() => pending().begin(changed), /unconfirmed/)
+  }
+  pending().begin(op)
+  for (const [returned, author, expected] of [[old, company.subject, 'budget_conflict'],
+    [op, 'other', 'budget_conflict'], [op, company.subject, 'confirmed']] as const) {
+    const book = await budgetRequest(company, op.period, new AbortController().signal, undefined,
+      async () => Response.json({ receipts: [{ revision: 1, subject: author, entry: returned }], revision: 1 }))
+    assert.equal(budgetOutcome(book, company.subject, pending().read()!), expected)
+  }
+  pending().finish(old)
+  assert.deepEqual(pending().read(), op)
+  pending().finish(op)
+  assert.equal(pending().read(), null)
+})
+
+test('revoke the displayed book for account changes, retain a pending write after failed readback', async () => {
+  for (const status of [401, 403, 404, 409]) {
+    await assert.rejects(budgetRequest(company, entry.period, new AbortController().signal, entry, async (_, init) =>
+      init?.method === 'POST' ? Response.json(receipt) : Response.json({ error: 'account_changed' }, { status })),
+      (e: unknown) => budgetAccessLost(e) && !(e instanceof EntryRejected))
+  }
+  assert.equal(budgetAccessLost(new CompanyError(409, 'budget_limit')), false)
+  await assert.rejects(budgetRequest(company, entry.period, new AbortController().signal, entry, async () =>
+    Response.json({ error: 'budget_conflict' }, { status: 409 })), EntryRejected)
+})
 
 test('the ledger never rounds a fractional or unsafe minor-unit amount', () => {
   const data = new FormData()
@@ -54,4 +102,16 @@ test('no resubmission on refusal or lost response, no stale ledger after a switc
   }), /abort/i)
   await assert.rejects(budgetRequest(company, 202702, new AbortController().signal, undefined,
     async () => Response.json({ revision: 1, receipts: [receipt] })), /unconfirmed/)
+})
+
+test('both the write and readback must match all fields, independent of JSON key order', async () => {
+  const different = { ...receipt, entry: { ...entry, command: { ...entry.command, amount: 44 } } }
+  for (const at of ['POST', 'GET']) {
+    await assert.rejects(budgetRequest(company, entry.period, new AbortController().signal, entry, async (_, init) =>
+      Response.json(init?.method === 'POST' ? at === 'POST' ? different : receipt :
+        { revision: 1, receipts: [at === 'GET' ? different : receipt] })), /unconfirmed/)
+  }
+  const reordered = { ...receipt, entry: { ...entry, command: { amount: 45, reservation: 'brief', kind: 'settle' } } }
+  await budgetRequest(company, entry.period, new AbortController().signal, entry, async (_, init) =>
+    Response.json(init?.method === 'POST' ? reordered : { revision: 1, receipts: [reordered] }))
 })

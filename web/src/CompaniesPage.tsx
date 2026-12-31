@@ -11,7 +11,7 @@ import { validClaimValue } from './permissions'
 import './companies.css'
 
 type Copy = Record<string, string>
-type Context = { locale: string; subject: string; t: Copy }
+type Context = { locale: string; subject: string; t: Copy; refresh: () => void }
 
 function failure(error: unknown) {
   if (error instanceof CompanyError) {
@@ -141,7 +141,9 @@ function Directory({ directory, locale, t }: { directory: CompanyDirectory; loca
   </>
 }
 
-function CompanyWorkspace({ company, t, locale }: { company: CompanyDetail; t: Copy; locale: string }) {
+function CompanyWorkspace({ company, t, locale, recheck }: {
+  company: CompanyDetail; t: Copy; locale: string; recheck: () => void
+}) {
   return <section className="company-detail">
     <h1>{company.company.name}</h1>
     <dl>
@@ -149,11 +151,11 @@ function CompanyWorkspace({ company, t, locale }: { company: CompanyDetail; t: C
       <div><dt>{t.role}</dt><dd>{t[company.role]}</dd></div>
       <div><dt>{t.issuer}</dt><dd>{company.issuer}</dd></div>
     </dl>
-    <BudgetPanel company={company} locale={locale} />
+    <BudgetPanel company={company} locale={locale} recheck={recheck} />
   </section>
 }
 
-function CompanyView({ locale, subject, t, id, bind }: Context & { id: string; bind: boolean }) {
+function CompanyView({ locale, subject, t, id, bind, refresh }: Context & { id: string; bind: boolean }) {
   const [directory, setDirectory] = useState<CompanyDirectory>()
   const [company, setCompany] = useState<CompanyDetail>()
   const [error, setError] = useState('')
@@ -197,7 +199,8 @@ function CompanyView({ locale, subject, t, id, bind }: Context & { id: string; b
       <button type="button" className="company-link" onClick={reload}><RefreshCw size={15} />{t.refresh}</button>
     </header>
     {error ? <Notice code={error} locale={locale} t={t} />
-      : company ? <CompanyWorkspace company={company} t={t} locale={locale} />
+      : company ? <CompanyWorkspace company={company} t={t} locale={locale}
+          recheck={() => { setCompany(undefined); setError('denied'); refresh() }} />
       : !directory ? <p role="status">{t.loading}</p>
       : !id ? <Directory directory={directory} locale={locale} t={t} />
       : !org || org.role !== 'admin' ? <Notice code="denied" locale={locale} t={t} />
@@ -218,6 +221,7 @@ export function CompaniesPage({ locale, account }: { locale: string; account: Br
       : !account.session || account.leaving ? <p role="status">{t.loading}</p>
       : !subject ? <section><h1>{t.title}</h1><p>{t.intro}</p>
         {account.session.enabled ? <a className="primary-button" href={signInHref(locale)}>{t.signIn}</a> : <p>{t.disabled}</p>}</section>
-      : <CompanyView key={JSON.stringify([subject, id, bind])} locale={locale} subject={subject} t={t} id={id} bind={bind} />}
+      : <CompanyView key={JSON.stringify([subject, id, bind])} locale={locale} subject={subject} t={t} id={id} bind={bind}
+          refresh={account.refresh} />}
   </main>
 }

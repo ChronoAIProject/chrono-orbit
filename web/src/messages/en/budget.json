@@ -10,5 +10,7 @@
   "budget_changed": "Another entry was posted. Check the ledger before continuing.", "budget_conflict": "Check the ID, original receipt and ledger status.",
   "budget_capacity": "This period has reached capacity. Only outstanding reservations can be settled.", "unavailable": "Ledger unavailable. Check again later.",
   "budget_unconfirmed": "Outcome unknown. Check the original ID before continuing. Never resubmit under a new ID.",
+  "storage": "Unable to save or read the original request. Restore session storage in this tab and check the ledger.",
+  "retry": "Retry the original entry unchanged",
   "missing": "No matching receipt yet. Check the original input and continue only with the original ID."
 }
