@@ -6,9 +6,9 @@ x-api: &api
     MONGODB_URI: mongodb://mongo:27017/chrono_app?replicaSet=local
     REDIS_URL: redis://redis:6379
     EVENT_STORE_PROVIDER: redis
-    PUBLIC_BASE_URL: http://localhost:5173
-    NYXID_BASE_URL: http://localhost:13921
-    NYXID_OAUTH_DISCOVERY_URL: http://localhost:13921/.well-known/openid-configuration
+    PUBLIC_BASE_URL: http://localhost:${SITE_PORT}
+    NYXID_BASE_URL: http://localhost:${NYX_PORT}
+    NYXID_OAUTH_DISCOVERY_URL: http://localhost:${NYX_PORT}/.well-known/openid-configuration
   depends_on:
     nyxid: {condition: service_healthy}
     redis: {condition: service_healthy}
@@ -20,7 +20,7 @@ x-api: &api
 
 services:
   mongo:
-    image: mongo:7.0.34
+    image: &mongo mongo:7.0.34@sha256:c1a84ab5d0c17deed1e0dba1d24bd7c76e5c7b281145fe536911939b1551754c
     ulimits:
       nofile: {soft: 64000, hard: 64000}
     command: [mongod, --replSet, local, --bind_ip_all]
@@ -31,7 +31,7 @@ services:
       timeout: 4s
       retries: 10
   init:
-    image: mongo:7.0.34
+    image: *mongo
     depends_on:
       mongo: {condition: service_healthy}
     entrypoint: [mongosh, "mongodb://mongo:27017/?directConnection=true", --quiet, --eval]
@@ -42,47 +42,125 @@ services:
           if (!result.ok && result.codeName !== "AlreadyInitialized") quit(1)
         }
   redis:
-    image: redis:8.6.2-alpine
+    image: redis:8.6.2-alpine@sha256:c5e375abb885e6b2021c0377879e4890bf76f9065b8922ffc113f2b226b9fc17
     command: [redis-server, --appendonly, "yes", --appendfsync, always, --maxmemory-policy, noeviction]
     volumes: [redis:/data]
     healthcheck:
       test: [CMD, redis-cli, ping]
       interval: 5s
   nyxid:
-    image: ghcr.io/chronoaiproject/nyxid/backend:0.78.0
+    image: ghcr.io/chronoaiproject/nyxid/backend:0.81.0@sha256:767e819f54b4d2e184eb3b81bd98b742bbb697dc0c8ad3b4599537ae9f274c4e
     env_file: ${APP_DEV_STATE}/nyxid.env
     environment:
       ENVIRONMENT: development
       EMAIL_AUTH_ENABLED: "true"
       AUTO_VERIFY_EMAIL: "true"
       DATABASE_URL: mongodb://mongo:27017/nyxid?replicaSet=local
-      BASE_URL: http://localhost:13921
-      PORT: "13921"
+      BASE_URL: http://localhost:${NYX_PORT}
+      PORT: "${NYX_PORT}"
       INTERNAL_BIND_ADDR: 127.0.0.1:13922
-      FRONTEND_URL: http://localhost:3000
+      FRONTEND_URL: http://localhost:${NYX_WEB_PORT}
     volumes: [signing:/app/keys]
     depends_on:
       init: {condition: service_completed_successfully}
     healthcheck:
-      test: [CMD, curl, -fsS, http://localhost:13921/api/v1/public/config]
+      test: [CMD, curl, -fsS, "http://localhost:${NYX_PORT}/api/v1/public/config"]
       interval: 5s
       timeout: 4s
       retries: 24
     # One loopback namespace keeps the OIDC issuer identical in browsers and APIs.
     ports:
-      - "127.0.0.1:13921:13921"
-      - "127.0.0.1:3001:3001"
-      - "127.0.0.1:3002:3002"
-      - "127.0.0.1:3003:3003"
-      - "127.0.0.1:5173:5173"
+      - "127.0.0.1:${NYX_PORT}:${NYX_PORT}"
+      - "127.0.0.1:${API_A_PORT}:3001"
+      - "127.0.0.1:${API_B_PORT}:3002"
+      - "127.0.0.1:${API_C_PORT}:3003"
+      - "127.0.0.1:${SITE_PORT}:5173"
   nyxid-web:
-    image: ghcr.io/chronoaiproject/nyxid/frontend:0.78.0
+    image: ghcr.io/chronoaiproject/nyxid/frontend:0.81.0@sha256:ab1dfee8b933f486441bb6cb2725e65a999c9fd679abd1927a40fac88ae7b3ea
     environment:
-      BACKEND_URL: http://nyxid:13921
-      NYXID_PUBLIC_ORIGIN: http://localhost:3000
-    ports: ["127.0.0.1:3000:8080"]
+      BACKEND_URL: http://nyxid:${NYX_PORT}
+      NYXID_PUBLIC_ORIGIN: http://localhost:${NYX_WEB_PORT}
+    ports: ["127.0.0.1:${NYX_WEB_PORT}:8080"]
     depends_on:
       nyxid: {condition: service_healthy}
+  guild-mongo:
+    profiles: [guild]
+    image: &guild-mongo mongo:8.0.26@sha256:3ce3de7f40e914034b03b7dec654005ab54f7dc8306937e44ec6760d9e9409a1
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: bootstrap
+      MONGO_INITDB_ROOT_PASSWORD_FILE: /tmp/root
+    volumes:
+      - guild-mongo:/data/db
+      - ${APP_DEV_STATE}/guild/mongo:/run/private:ro
+    entrypoint: [sh, -ec]
+    command:
+      - |
+        install -m 400 -o mongodb /run/private/key /tmp/replica-key
+        install -m 400 -o mongodb /run/private/root /tmp/root
+        exec docker-entrypoint.sh mongod --replSet guild --bind_ip_all --keyFile /tmp/replica-key
+    healthcheck:
+      test: [CMD, mongosh, --quiet, --eval, "db.adminCommand({ping:1})"]
+      interval: 5s
+      retries: 15
+  guild-init:
+    profiles: [guild]
+    image: *guild-mongo
+    depends_on:
+      guild-mongo: {condition: service_healthy}
+    volumes: ["${APP_DEV_STATE}/guild/mongo:/run/private:ro"]
+    entrypoint: [mongosh, "mongodb://guild-mongo:27017/admin?directConnection=true", --quiet, --eval]
+    command:
+      - |
+        const secret = name => require("fs").readFileSync("/run/private/" + name, "utf8").trim()
+        if (!db.auth("bootstrap", secret("root")).ok) quit(1)
+        if (!db.hello().setName) {
+          const result = rs.initiate({_id:"guild", members:[{_id:0,host:"guild-mongo:27017"}]})
+          if (!result.ok) quit(1)
+        }
+        const admin = connect("mongodb://guild-mongo:27017/admin?replicaSet=guild&serverSelectionTimeoutMS=30000")
+        if (!admin.auth("bootstrap", secret("root")).ok) quit(1)
+        const target = admin.getSiblingDB("guild")
+        if (!target.getUser("guild")) target.createUser({user:"guild",pwd:secret("password"),roles:["readWrite"]})
+  guild-valkey:
+    profiles: [guild]
+    image: valkey/valkey:8.0.6-alpine@sha256:abfa1257a96f0de6a8bb0dbc5425c34c09724ef078c3a4371cde344e748dbe71
+    volumes: ["${APP_DEV_STATE}/guild/valkey:/run/private:ro"]
+    entrypoint: [sh, -ec]
+    command:
+      - |
+        cp /run/private/ca.crt /run/private/server.* /run/private/valkey.conf /tmp/
+        chown valkey /tmp/server.key /tmp/valkey.conf
+        exec docker-entrypoint.sh valkey-server /tmp/valkey.conf
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$(cat /run/private/password) valkey-cli --tls --cacert /tmp/ca.crt --user guild -h guild-valkey -e ping | grep -qx PONG"]
+      interval: 5s
+      retries: 12
+  guild:
+    profiles: [guild]
+    image: ghcr.io/chronoaiproject/chrono-guild:1.0.0@sha256:6c114519f9f2b6681e289ac6cf85fb93e7e38d82fed56a04528b4158e972ddb9
+    platform: linux/amd64
+    network_mode: service:nyxid
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 45s
+    env_file:
+      - path: ${APP_DEV_STATE}/guild/service.env
+        required: false
+    environment:
+      GUILD_NYXID_URL: http://localhost:${NYX_PORT}
+      GUILD_BOARD_URL: http://localhost:${GUILD_PORT}
+      GUILD_VALKEY_URL: rediss://guild-valkey:6379
+      GUILD_VALKEY_CA: /guild-ca.crt
+      GUILD_VALKEY_USER: guild
+      GUILD_ENVIRONMENT: orbit-local
+      GUILD_MAX_REPLICAS: "1"
+    volumes: ["${APP_DEV_STATE}/guild/valkey/ca.crt:/guild-ca.crt:ro"]
+    depends_on:
+      nyxid: {condition: service_healthy}
+      guild-init: {condition: service_completed_successfully}
+      guild-valkey: {condition: service_healthy}
   api-a:
     <<: *api
     environment: {<<: *settings, PORT: "3001"}
@@ -93,13 +171,13 @@ services:
     <<: *api
     environment: {<<: *settings, PORT: "3003"}
   web:
-    image: node:24-alpine
+    image: node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
     network_mode: service:nyxid
     working_dir: /app/web
     volumes:
-      - ../../web:/app/web:ro
-      - ../../docs:/app/docs:ro
-      - ../../locales.json:/app/locales.json:ro
+      - ${APP_DEV_SOURCE}/web:/app/web:ro
+      - ${APP_DEV_SOURCE}/docs:/app/docs:ro
+      - ${APP_DEV_SOURCE}/locales.json:/app/locales.json:ro
       - modules:/app/web/node_modules
     environment:
       APP_DEV_API_PORTS: 3001,3002,3003
@@ -113,6 +191,7 @@ services:
       interval: 5s
       retries: 24
 volumes:
+  guild-mongo:
   mongo:
   redis:
   signing:

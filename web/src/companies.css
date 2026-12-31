@@ -4,6 +4,8 @@
   padding-block: clamp(32px, 6vw, 76px);
   overflow-wrap: anywhere;
 }
+/* Programmatic navigation focuses the landmark. Links, fields and buttons retain their focus rings. */
+main.companies[tabindex="-1"]:focus { outline: none; }
 .companies h1 {
   font-size: clamp(30px, 4vw, 46px);
   letter-spacing: -.045em;
@@ -44,7 +46,7 @@
 .company-detail dl > div { display: grid; grid-template-columns: 30% 1fr; padding-block: 16px; border-bottom: 1px solid var(--line); }
 .company-bind form, .company-bind [role="status"] { display: grid; gap: 14px; }
 .company-bind label { font-size: 16px; font-weight: 550; }
-.company-bind input {
+.company-bind input, .company-openings input {
   width: 100%;
   padding: 12px;
   border: 1px solid var(--line);
@@ -57,6 +59,21 @@
 .companies .primary-button { width: fit-content; margin-top: 15px; }
 .company-actions .primary-button { margin-top: 0; }
 .companies button:disabled { cursor: default; opacity: .65; }
+.company-openings form, .company-opening {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  margin-block: 20px;
+  padding: clamp(16px, 3vw, 26px);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.company-opening h2 { font-size: 20px; margin: 0; }
+.company-openings label { font-weight: 580; }
+.company-openings .company-actions { width: 100%; margin-top: 8px; }
+.company-openings input { flex: 1 1 250px; min-width: 0; }
+.company-openings p { max-width: 68ch; line-height: 1.6; }
 @media (max-width: 740px) {
   .company-list li > :is(a, div) { grid-template-columns: 1fr auto; gap: 9px; padding: 18px 0; }
   .company-list li > * > svg { display: none; }

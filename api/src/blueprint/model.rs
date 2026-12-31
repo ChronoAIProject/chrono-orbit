@@ -1,0 +1,526 @@
+use super::policy;
+use mongodb::bson::{oid::ObjectId, DateTime};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use utoipa::ToSchema;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, ToSchema)]
+pub struct Problem {
+    pub path: String,
+    pub code: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Definition {
+    pub objects: Vec<BlueprintObject>,
+    pub edges: Vec<Edge>,
+    pub views: Vec<View>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct BlueprintObject {
+    pub key: String,
+    pub label: String,
+    pub fields: Vec<Field>,
+    pub initial: String,
+    pub states: Vec<Node>,
+    pub transitions: Vec<Transition>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Field {
+    pub key: String,
+    pub label: String,
+    pub required: bool,
+    pub field_type: FieldType,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum FieldType {
+    Text {},
+    Money {
+        currency: String,
+    },
+    DateTime {},
+    Choice {
+        options: Vec<String>,
+    },
+    Localized {
+        languages: Vec<String>,
+    },
+    Reference {
+        object: String,
+    },
+    Attachment {
+        media: Vec<String>,
+        #[serde(rename = "maxBytes")]
+        max_bytes: u32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Node {
+    pub key: String,
+    pub terminal: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Transition {
+    pub key: String,
+    pub from: String,
+    pub to: String,
+    pub when: Condition,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Condition {
+    Always {},
+    FieldPresent { field: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Edge {
+    pub key: String,
+    pub from: String,
+    pub to: String,
+    pub max_targets: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+pub struct View {
+    pub key: String,
+    pub object: String,
+    pub columns: Vec<String>,
+    pub count_by_state: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RecordInput {
+    pub object: String,
+    pub values: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub links: Vec<Link>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Link {
+    pub edge: String,
+    pub target: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reference {
+    pub id: String,
+    pub object: String,
+    pub path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct Attachment<'a> {
+    media: &'a str,
+    text: &'a str,
+}
+
+// verus-boundary 32c6e4bb733cacdcd14fb630003d62aa2641cde52593045e99f0ffc9e62f3b89 mechanical: encodes the diagnostic code and JSON pointer.
+pub(crate) fn issue(path: impl Into<String>, code: &'static str) -> Problem {
+    Problem {
+        path: path.into(),
+        code,
+    }
+}
+
+// verus-boundary d6128fe1d5dedd5a74d35b77af4cc429a97b6ca6ce5ce2600f913facdfde8321 Decodes the identifier prefix and bytes for policy::valid_identifier and policy::identifier_byte.
+fn identifier(input: &str) -> bool {
+    policy::valid_identifier(
+        input.len(),
+        input.as_bytes().first().is_some_and(u8::is_ascii_lowercase),
+        input.bytes().all(policy::identifier_byte),
+    )
+}
+
+// verus-boundary 4892cf4ed5d3b81fc82936d504e2fea158d614c8af34744d29088312aa35f7a3 Indexes wire identifiers and maps policy::key_problem to the corresponding JSON array location.
+fn keys<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    path: &str,
+    problems: &mut Vec<Problem>,
+) -> BTreeSet<&'a str> {
+    let mut seen = BTreeSet::new();
+    for (i, name) in names.into_iter().enumerate() {
+        match policy::key_problem(identifier(name), seen.insert(name)) {
+            1 => problems.push(issue(format!("{path}/{i}/key"), "invalid_identifier")),
+            2 => problems.push(issue(format!("{path}/{i}/key"), "duplicate_identifier")),
+            _ => {}
+        }
+    }
+    seen
+}
+
+// verus-boundary 266600ef3d17530ef0ba141a5248fee980a74ef3b8294c8aa7d70ce20ce43c75 Measures trimmed UTF-8 length for policy::valid_label.
+fn label(input: &str) -> bool {
+    policy::valid_label(input.trim().len())
+}
+
+// verus-boundary bfa7e04f86244be33e62b0d6679b1efde4d53427bbbcaabf8b1cedd42ed5fa5a Collects distinct wire options and passes cardinality and parsing facts to policy::option_set.
+fn unique_options(values: &[String], allowed: impl Fn(&str) -> bool) -> bool {
+    policy::option_set(
+        values.len(),
+        values.iter().collect::<BTreeSet<_>>().len(),
+        values.iter().all(|v| allowed(v)),
+    )
+}
+
+// verus-boundary c0648ff9f4d4104c0e11a8183bb50b22b6ab4b357eb3b167f11c52b76a6333e5 Splits language tags into the byte lengths and ASCII syntax facts used by policy::language_tag.
+fn language(value: &str) -> bool {
+    let mut parts = value.split('-');
+    policy::language_tag(
+        value.len(),
+        parts.next().is_some_and(|p| {
+            (2..=3).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_lowercase())
+        }),
+        parts.all(|p| (2..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric())),
+    )
+}
+
+// verus-boundary 2dca809c8114d07fecec0a6a925da7defb619604b6a2d2af80dd6cefcff0a662 Maps wire field variants to policy::currency_code, policy::attachment_rule and the indexed schema references.
+fn field_rule(field: &FieldType, objects: &BTreeSet<&str>) -> bool {
+    match field {
+        FieldType::Text {} => true,
+        FieldType::Money { currency } => policy::currency_code(
+            currency.len(),
+            currency.bytes().all(|b| b.is_ascii_uppercase()),
+        ),
+        FieldType::DateTime {} => true,
+        FieldType::Choice { options } => unique_options(options, identifier),
+        FieldType::Localized { languages } => unique_options(languages, language),
+        FieldType::Reference { object } => objects.contains(object.as_str()),
+        FieldType::Attachment { media, max_bytes } => {
+            policy::attachment_rule(media.as_slice() == ["text/plain"], *max_bytes)
+        }
+    }
+}
+
+// verus-boundary 9e08d80ba5ddbc3b9f5d035b1ea2930776062034a7dc19520fae51b6b7400cc1 Indexes graph fields, states and terminal paths and locates violations of policy::object_limits and policy::valid_transition.
+fn validate_object(
+    object: &BlueprintObject,
+    at: &str,
+    objects: &BTreeSet<&str>,
+    problems: &mut Vec<Problem>,
+) {
+    let fields = keys(
+        object.fields.iter().map(|v| v.key.as_str()),
+        &format!("{at}/fields"),
+        problems,
+    );
+    let states = keys(
+        object.states.iter().map(|v| v.key.as_str()),
+        &format!("{at}/states"),
+        problems,
+    );
+    keys(
+        object.transitions.iter().map(|v| v.key.as_str()),
+        &format!("{at}/transitions"),
+        problems,
+    );
+    if !label(&object.label) {
+        problems.push(issue(format!("{at}/label"), "invalid_label"));
+    }
+    if states.is_empty() || !states.contains(object.initial.as_str()) {
+        problems.push(issue(format!("{at}/initial"), "invalid_initial_state"));
+    }
+    if !policy::object_limits(
+        object.fields.len(),
+        object.states.len(),
+        object.transitions.len(),
+    ) {
+        problems.push(issue(at, "object_limit_exceeded"));
+        return;
+    }
+    for (index, field) in object.fields.iter().enumerate() {
+        if !label(&field.label) {
+            problems.push(issue(format!("{at}/fields/{index}/label"), "invalid_label"));
+        }
+        if !field_rule(&field.field_type, objects) {
+            problems.push(issue(
+                format!("{at}/fields/{index}/fieldType"),
+                "invalid_field_type",
+            ));
+        }
+    }
+    let terminals: BTreeSet<_> = object
+        .states
+        .iter()
+        .filter(|node| node.terminal)
+        .map(|node| node.key.as_str())
+        .collect();
+    let mut valid = Vec::new();
+    for (index, step) in object.transitions.iter().enumerate() {
+        let from = states.contains(step.from.as_str());
+        let to = states.contains(step.to.as_str());
+        let terminal = terminals.contains(step.from.as_str());
+        let condition = match &step.when {
+            Condition::Always {} => true,
+            Condition::FieldPresent { field } => fields.contains(field.as_str()),
+        };
+        if policy::valid_transition(from, to, terminal, condition) {
+            valid.push(step);
+        } else {
+            let part = if !from || terminal {
+                "from"
+            } else if !to {
+                "to"
+            } else {
+                "when"
+            };
+            problems.push(issue(
+                format!("{at}/transitions/{index}/{part}"),
+                "invalid_transition",
+            ));
+        }
+    }
+    let mut reaches_terminal = terminals;
+    for _ in 0..states.len() {
+        for step in &valid {
+            if reaches_terminal.contains(step.to.as_str()) {
+                reaches_terminal.insert(&step.from);
+            }
+        }
+    }
+    for (index, node) in object.states.iter().enumerate() {
+        if !reaches_terminal.contains(node.key.as_str()) {
+            problems.push(issue(format!("{at}/states/{index}"), "no_path_to_terminal"));
+        }
+    }
+}
+
+// verus-boundary a30f6a293d0e66f48a635525220242637016fee134898315d5bed4e77b0f15c2 Maps the JSON graph and field indexes to policy::graph_limits, policy::cardinality and policy::valid_column diagnostics.
+pub fn validate(definition: &Definition) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    if !policy::graph_limits(
+        definition.objects.len(),
+        definition.edges.len(),
+        definition.views.len(),
+    ) {
+        problems.push(if definition.objects.is_empty() {
+            issue("/objects", "empty_graph")
+        } else {
+            issue("", "definition_limit_exceeded")
+        });
+        return problems;
+    }
+    let objects = keys(
+        definition.objects.iter().map(|v| v.key.as_str()),
+        "/objects",
+        &mut problems,
+    );
+    keys(
+        definition.edges.iter().map(|v| v.key.as_str()),
+        "/edges",
+        &mut problems,
+    );
+    keys(
+        definition.views.iter().map(|v| v.key.as_str()),
+        "/views",
+        &mut problems,
+    );
+    for (index, object) in definition.objects.iter().enumerate() {
+        validate_object(
+            object,
+            &format!("/objects/{index}"),
+            &objects,
+            &mut problems,
+        );
+    }
+    for (index, edge) in definition.edges.iter().enumerate() {
+        for (part, object) in [("from", &edge.from), ("to", &edge.to)] {
+            if !objects.contains(object.as_str()) {
+                problems.push(issue(format!("/edges/{index}/{part}"), "unknown_object"));
+            }
+        }
+        if !policy::cardinality(edge.max_targets) {
+            problems.push(issue(
+                format!("/edges/{index}/maxTargets"),
+                "invalid_cardinality",
+            ));
+        }
+    }
+    for (index, view) in definition.views.iter().enumerate() {
+        let Some(object) = definition.objects.iter().find(|o| o.key == view.object) else {
+            problems.push(issue(format!("/views/{index}/object"), "unknown_object"));
+            continue;
+        };
+        let mut seen = BTreeSet::new();
+        for (column, key) in view.columns.iter().enumerate() {
+            if !policy::valid_column(
+                object.fields.iter().any(|field| &field.key == key),
+                seen.insert(key),
+            ) {
+                problems.push(issue(
+                    format!("/views/{index}/columns/{column}"),
+                    "invalid_column",
+                ));
+            }
+        }
+    }
+    problems
+}
+
+// verus-boundary 011d77ef37e0e27c45d808ac42731782c1f0d892b6ef34ed3a3a3ed44d6d37be Decodes the lowercase hexadecimal shape for policy::reference_format.
+pub fn object_id(input: &str) -> bool {
+    policy::reference_format(
+        input.len(),
+        input
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+    )
+}
+
+// verus-boundary feb5ad07f3d1068c0918e42ba629bb543897c119ff99c8f79fbd1657879c64c4 mechanical: round-trips a decimal string through the Rust i128 parser to check canonical encoding.
+fn minor_units(value: &str) -> bool {
+    value
+        .parse::<i128>()
+        .is_ok_and(|amount| value == amount.to_string())
+}
+
+// verus-boundary de5e1d9e5c4c28b4fae60650b59fed59fd8a6949b00b674799ddd0744b724bf1 Decodes typed JSON field values for policy::money, policy::timestamp, policy::localized, policy::text_value and policy::permit_attachment.
+fn value_valid(kind: &FieldType, value: &Value) -> bool {
+    match kind {
+        FieldType::Text {} => value
+            .as_str()
+            .is_some_and(|v| policy::text_value(!v.trim().is_empty(), v.len())),
+        FieldType::Money { currency } => value.as_object().is_some_and(|v| {
+            policy::money(
+                v.len(),
+                v.get("currency").and_then(Value::as_str) == Some(currency),
+                v.get("minor")
+                    .and_then(Value::as_str)
+                    .is_some_and(minor_units),
+            )
+        }),
+        FieldType::DateTime {} => value
+            .as_str()
+            .is_some_and(|v| policy::timestamp(v.len(), DateTime::parse_rfc3339_str(v).is_ok())),
+        FieldType::Choice { options } => value
+            .as_str()
+            .is_some_and(|v| options.iter().any(|o| o == v)),
+        FieldType::Localized { languages } => value.as_object().is_some_and(|v| {
+            policy::localized(
+                v.len(),
+                languages.len(),
+                languages
+                    .iter()
+                    .all(|lang| v.get(lang).and_then(Value::as_str).is_some_and(label)),
+            )
+        }),
+        FieldType::Reference { .. } => value.as_str().is_some_and(object_id),
+        FieldType::Attachment { media, max_bytes } => {
+            Attachment::deserialize(value).is_ok_and(|v| {
+                policy::permit_attachment(
+                    media.as_slice() == [v.media] && v.media == "text/plain",
+                    v.text.len(),
+                    *max_bytes as usize,
+                    v.text.contains('\0'),
+                )
+            })
+        }
+    }
+}
+
+// verus-boundary 54420cca227c6d2aade7450165c9af53de79e1c65fb3b8281f6509741d2d6f9c Decodes instance fields and links for policy::field_admitted and policy::valid_edge and collects scoped lookup targets.
+pub fn record(
+    definition: &Definition,
+    input: &RecordInput,
+) -> Result<(String, Vec<Reference>), Vec<Problem>> {
+    let Some(object) = definition
+        .objects
+        .iter()
+        .find(|object| object.key == input.object)
+    else {
+        return Err(vec![issue("/object", "unknown_object")]);
+    };
+    let mut problems = Vec::new();
+    let mut references = Vec::new();
+    for key in input.values.keys() {
+        if !object.fields.iter().any(|f| &f.key == key) {
+            problems.push(issue(
+                format!("/values/{}", key.replace('~', "~0").replace('/', "~1")),
+                "unknown_field",
+            ));
+        }
+    }
+    for field in &object.fields {
+        let path = format!("/values/{}", field.key);
+        let value = input.values.get(&field.key);
+        if !policy::field_admitted(
+            field.required,
+            value.is_some(),
+            value.is_some_and(|v| value_valid(&field.field_type, v)),
+        ) {
+            problems.push(issue(
+                path,
+                if value.is_some() {
+                    "invalid_field_value"
+                } else {
+                    "required_field"
+                },
+            ));
+        } else if let (FieldType::Reference { object }, Some(id)) =
+            (&field.field_type, value.and_then(Value::as_str))
+        {
+            references.push(Reference {
+                id: id.into(),
+                object: object.clone(),
+                path,
+            });
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut counts = BTreeMap::<&str, usize>::new();
+    for (index, link) in input.links.iter().enumerate() {
+        let path = format!("/links/{index}");
+        let Some(edge) = definition.edges.iter().find(|edge| edge.key == link.edge) else {
+            problems.push(issue(format!("{path}/edge"), "unknown_edge"));
+            continue;
+        };
+        let count = counts.entry(&link.edge).or_default();
+        if !policy::valid_edge(
+            edge.from == object.key,
+            object_id(&link.target),
+            *count,
+            edge.max_targets.into(),
+        ) || !seen.insert((&link.edge, &link.target))
+        {
+            problems.push(issue(path, "invalid_edge_target"));
+            continue;
+        }
+        *count += 1;
+        references.push(Reference {
+            id: link.target.clone(),
+            object: edge.to.clone(),
+            path: format!("{path}/target"),
+        });
+    }
+    if problems.is_empty() {
+        Ok((object.initial.clone(), references))
+    } else {
+        Err(problems)
+    }
+}
+
+// verus-boundary bc42553e394143ee07e62e770ad9230fe6a1bce3b42a3681eb1e5f7474e81bd1 mechanical: obtains a new BSON ObjectId and encodes its hexadecimal representation.
+pub fn instance_id() -> String {
+    ObjectId::new().to_hex()
+}

@@ -4,13 +4,14 @@ set +x
 set -eu
 umask 077
 state=${APP_DEV_STATE:?missing project-local NyxID state}
+. infra/local/consent.sh
 
-nyx=http://localhost:13921
-site=http://localhost:5173
-consent_origin=http://localhost:3000
-first=http://localhost:3001/api/auth/nyxid
-second=http://localhost:3002/api/auth/nyxid
-third=http://localhost:3003/api/auth/nyxid
+nyx=http://localhost:${NYX_PORT:-13921}
+site=http://localhost:${SITE_PORT:-5173}
+consent_origin=http://localhost:${NYX_WEB_PORT:-3000}
+first=http://localhost:${API_A_PORT:-3001}/api/auth/nyxid
+second=http://localhost:${API_B_PORT:-3002}/api/auth/nyxid
+third=http://localhost:${API_C_PORT:-3003}/api/auth/nyxid
 
 request() {
     curl -q --noproxy '*' --globoff --fail --silent --show-error --max-time 15 "$@"
@@ -18,6 +19,8 @@ request() {
 
 case ${1:-compose} in
     compose) ;;
+    browser)
+        [ -n "${APP_DEV_PORT_BASE:-}" ] || exit 2 ;;
     lab|session)
         . infra/local/lab/identity/https.sh
         lab_identity_scope
@@ -28,6 +31,15 @@ case ${1:-compose} in
         ;;
     *) exit 2 ;;
 esac
+if [ "${1:-compose}" = compose ]; then
+    lab_response() {
+        expected=$1
+        shift
+        actual=$(curl -q --noproxy '*' --max-time 15 -sS -w '%{http_code}' "$@")
+        echo "Local discussion HTTP $actual (expected $expected)"
+        [ "$actual" = "$expected" ]
+    }
+fi
 work=$(mktemp -d "$state/login.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM HUP
@@ -49,28 +61,7 @@ sign_in() {
     # Tokens and callback codes stay out of command arguments and logs.
     request -c "$work/$1.cookies" -o /dev/null -w '%{redirect_url}' \
         "$first/authorize" > "$work/redirect"
-    jq -Rser --arg prefix "$nyx/oauth/authorize?" \
-        'select(startswith($prefix)) | "url = " + @json' "$work/redirect" > "$work/url"
-    request -H "@$work/header" -K "$work/url" -o "$work/body" \
-        -w '%{redirect_url}' > "$work/consent"
-    if jq -Rse --arg prefix "$site/api/auth/nyxid/callback?" 'startswith($prefix)' "$work/consent" >/dev/null; then
-        mv "$work/consent" "$work/body"
-    elif [ -s "$work/consent" ]; then
-        jq -Rserj --arg prefix "$consent_origin/oauth-consent?" 'select(startswith($prefix)) |
-            split("?")[1] + "&decision=allow"' "$work/consent" > "$work/form"
-        request -H "@$work/header" --data-binary "@$work/form" \
-            -o "$work/body" -w '%{redirect_url}' "$nyx/oauth/authorize/decision" >"$work/location"
-        if [ -s "$work/location" ]; then
-            jq -Rse --arg prefix "$site/api/auth/nyxid/callback?" 'startswith($prefix)' "$work/location" >/dev/null
-            mv "$work/location" "$work/body"
-        fi
-    fi
-
-    # NyxID sends a Location for HTTPS and an HTML success page for loopback.
-    jq -Rser --arg callback "$site/api/auth/nyxid/callback?" --arg target "$second/callback?" '
-        split($callback)[1] | split("\"")[0] | gsub("&amp;"; "&") |
-        select(test("(^|&)code=")) | "url = " + (($target + .) | @json)
-    ' "$work/body" > "$work/url"
+    local_consent "$site/api/auth/nyxid/callback" "$second/callback"
     request -b "$work/$1.cookies" -c "$work/$1.cookies" -o /dev/null -K "$work/url"
     check_session "$1"
 }
@@ -117,10 +108,6 @@ check_replicas() {
 }
 
 check_private_discussion() {
-    kubectl get pods -l app.kubernetes.io/name=api,lab=chrono-app -o json >"$work/api"
-    jq -er '[.items[] | select(.metadata.deletionTimestamp == null and
-        any(.status.conditions[]; .type == "Ready" and .status == "True"))]
-        | select(length >= 3) | .[] | [.metadata.name,.status.podIP] | @tsv' "$work/api" >"$work/pods"
     jq -er '"X-Chrono-Expected-Subject: " + (.user_id | @uri)' "$work/account.json" >"$work/subject"
     # A local discovery URL is never the hosted identity provider. Prove
     # hosted-only preconditions are rejected before exercising the local path.
@@ -136,12 +123,36 @@ check_private_discussion() {
         .thread | select(.ownerId == $login[0].user_id and .visibility == "private" and
             .body == "Private test" and .permissions.delete) | .id | select(test("^[0-9a-f]{24}$"))
     ' "$work/created")
-    check_replicas account "$thread"
+    if [ "$1" = lab ]; then
+        kubectl get pods -l app.kubernetes.io/name=api,lab=chrono-app -o json >"$work/api"
+        jq -er '[.items[] | select(.metadata.deletionTimestamp == null and
+            any(.status.conditions[]; .type == "Ready" and .status == "True"))]
+            | select(length >= 3) | .[] | [.metadata.name,.status.podIP] | @tsv' "$work/api" >"$work/pods"
+        check_replicas account "$thread"
+    else
+        for port in "$API_A_PORT" "$API_B_PORT" "$API_C_PORT"; do
+            request -b "$work/account.cookies" -o "$work/replica" "http://localhost:$port/api/v1/threads/$thread"
+            jq -e --slurpfile original "$work/created" '.thread == $original[0].thread' "$work/replica" >/dev/null
+        done
+    fi
     lab_response 404 -b "$work/second.cookies" -o /dev/null "$site/api/v1/threads/$thread"
     lab_response 204 -b "$work/account.cookies" -H "Origin: $site" \
         -X DELETE -o /dev/null "$site/api/v1/threads/$thread?expectedVisibility=private"
     echo "Private discussion created, hidden from the second account, and deleted."
 }
+
+if [ "${1:-compose}" = browser ]; then
+    sign_in account
+    jq -Rse '
+        [split("\n")[] | split("\t") | select(.[0]=="#HttpOnly_localhost" and
+            .[1]=="FALSE" and .[2]=="/" and .[5]=="chrono-session" and (.[6]|length)>0) |
+            {domain:"localhost",path:"/",httpOnly:true,secure:false,sameSite:"Lax",
+             expires:(.[4]|tonumber),name:.[5],value:.[6]}] | select(length==1) |
+        {cookies:.,origins:[]}' "$work/account.cookies" >"$work/browser.json"
+    mv "$work/browser.json" "$state/browser.json"
+    echo "Synthetic browser state saved in $state/browser.json"
+    exit 0
+fi
 
 if [ "${1:-compose}" = session ]; then
     sign_in second
@@ -164,7 +175,7 @@ sign_in account
 sign_in second
 jq -es '.[0].user_id != .[1].user_id' "$work/account.json" "$work/second.json" >/dev/null ||
     { echo "Local test accounts must be distinct" >&2; exit 1; }
-if [ "${1:-compose}" = lab ]; then check_private_discussion; fi
+check_private_discussion "${1:-compose}"
 sign_out account
 check_session second
 if [ "${1:-compose}" = lab ]; then check_replicas second; fi

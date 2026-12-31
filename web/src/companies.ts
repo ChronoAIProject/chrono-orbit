@@ -7,11 +7,16 @@ export type Organization = {
   role: 'admin' | 'member' | 'viewer'
   company: Company | null
 }
-export type CompanyDirectory = { issuer: string; subject: string; organizations: Organization[] }
+export type CompanyService = Pick<CompanyDetail, 'issuer' | 'subject' | 'organizationId'> & { serviceId: string; slug: string }
+export type OpeningInput = { issuer: string; subject: string; requestId: string; name: string }
+export type Opening = OpeningInput & (
+  { state: 'draft' | 'pending'; organizationId: null } | { state: 'created'; organizationId: string }
+)
+export type CompanyDirectory = { issuer: string; subject: string; organizations: Organization[]; openings: Opening[] }
 export type CompanyDetail = Pick<Organization, 'organizationId' | 'role'> & {
   issuer: string; subject: string; company: Company
 }
-export type Binding = { issuer: string; subject: string; organizationId: string; requestId: string; name: string }
+export type Binding = OpeningInput & { organizationId: string }
 export type BindingReceipt = Pick<Binding, 'issuer' | 'organizationId' | 'requestId'> & { company: Company }
 
 const root = '/api/v1/companies'
@@ -52,6 +57,7 @@ async function call(path: string, subject: string, signal: AbortSignal, request:
 export async function listCompanies(subject: string, signal: AbortSignal, request = fetch): Promise<CompanyDirectory> {
   const result = await call(root, subject, signal, request)
   if (result?.subject !== subject || !result.issuer || typeof result.issuer !== 'string' ||
+      !Array.isArray(result.openings) || !result.openings.every((row: Opening) => opening(row, result.issuer, subject)) ||
       !Array.isArray(result.organizations) || !result.organizations.every((org: Organization) =>
         uuid(org?.organizationId) && typeof org.organizationName === 'string' && org.organizationName &&
         roles.includes(org.role) && (org.company === null || company(org.company)))) {
@@ -65,6 +71,36 @@ export async function readCompany(subject: string, id: string, signal: AbortSign
   if (result?.subject !== subject || result.organizationId !== id || typeof result.issuer !== 'string' ||
       !result.issuer || !roles.includes(result.role) || !company(result.company)) {
     throw new CompanyError(503, 'invalid_company')
+  }
+  return result
+}
+
+export async function readCompanyService(company: CompanyDetail, serviceId: string, signal: AbortSignal, request = fetch): Promise<CompanyService> {
+  if (!uuid(serviceId)) throw new CompanyError(400, 'invalid_service')
+  const { subject, organizationId, issuer } = company
+  const result = await call(companyPath(organizationId) + '/services/' + serviceId, subject, signal, request)
+  if (result?.subject !== subject || result.organizationId !== organizationId || result.issuer !== issuer ||
+      result.serviceId !== serviceId || !validClaimValue(result.slug)) throw new CompanyError(503, 'invalid_service_receipt')
+  return result
+}
+
+export function validOpeningName(value: unknown): value is string {
+  return validClaimValue(value) && [...value].length <= 128
+}
+
+function opening(row: Opening | null, issuer: string, subject: string): row is Opening {
+  return !!row && row.issuer === issuer && row.subject === subject && uuid(row.requestId) &&
+    validOpeningName(row.name) && (row.state === 'created' ? uuid(row.organizationId)
+      : (row.state === 'draft' || row.state === 'pending') && row.organizationId === null)
+}
+
+export async function companyOpening(input: OpeningInput, action: 'draft' | 'confirm' | 'check', signal: AbortSignal, request = fetch): Promise<Opening> {
+  const { issuer, subject, requestId, name } = input
+  if (!uuid(requestId) || !validOpeningName(name)) throw new CompanyError(400, 'invalid_input')
+  const path = '/api/v1/company-openings/' + requestId + (action === 'confirm' ? '/confirmation' : '')
+  const result = await call(path, subject, signal, request, action === 'check' ? undefined : { issuer, subject, name })
+  if (!opening(result, issuer, subject) || result.requestId !== requestId || result.name !== name) {
+    throw new CompanyError(503, 'opening_unconfirmed')
   }
   return result
 }

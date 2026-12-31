@@ -1,0 +1,4 @@
+# Only the isolated port range reserves a loopback endpoint for Guild.
+services:
+  nyxid:
+    ports: ["127.0.0.1:${GUILD_PORT}:8080"]

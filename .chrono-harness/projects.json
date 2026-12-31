@@ -185,6 +185,28 @@
             "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
           }
         },
+        "verify_blueprint": {
+          "operation": "verify.blueprint",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/api/verify.blueprint.rlib,dep-info=.chrono-harness/state/api/verify.blueprint.rlib.d",
+            "api/src/blueprint/policy.rs",
+            "-o",
+            ".chrono-harness/state/api/verify.blueprint.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
         "verify_budget": {
           "operation": "verify.budget",
           "tool": "verus",
@@ -537,6 +559,13 @@
           "argv": [
             "infra/local/cluster.sh",
             "lab-selftest"
+          ]
+        },
+        "compose": {
+          "operation": "test.local-compose",
+          "tool": "sh",
+          "argv": [
+            "infra/local/test.sh"
           ]
         }
       }

@@ -179,26 +179,26 @@ impl Browser {
             nyxid: OnceCell::new(),
         }))
     }
-    // verus-boundary 421dc063a5bf5b8d1239b9057bf19b91dd2151c26e371e0643937102e4a96dd5 Fetches discovery through the bounded transport and checks each required URL with trusted_endpoint before caching it.
+    // verus-boundary 0854840ec062e6a8d95486adc5f36959e7c09fb796474df438d8db006649cdb2 Fetches discovery through the bounded transport and checks each required URL with trusted_endpoint before caching it.
     async fn provider(&self, http: &reqwest::Client) -> Result<&Provider> {
         self.provider
             .get_or_try_init(|| async {
                 use nyxid_client::Transport as _;
                 let request = axum::http::Request::get(self.discovery.as_str())
                     .body(Vec::new())
-                    .map_err(|_| BAD)?;
+                    .map_err(|_| ORG_DOWN)?;
                 let reply = identity::Transport(http.clone())
                     .send(request, 1024 * 1024)
                     .await
-                    .map_err(|_| BAD)?;
-                let p: Provider = serde_json::from_slice(reply.body()).map_err(|_| BAD)?;
+                    .map_err(|_| ORG_DOWN)?;
+                let p: Provider = serde_json::from_slice(reply.body()).map_err(|_| ORG_DOWN)?;
                 for s in [
                     p.issuer.as_str(),
                     p.authorization_endpoint.as_str(),
                     p.token_endpoint.as_str(),
                     p.jwks_uri.as_str(),
                 ] {
-                    endpoint(s, identity::LOCAL_CLUSTER).map_err(|_| BAD)?;
+                    endpoint(s, identity::LOCAL_CLUSTER).map_err(|_| ORG_DOWN)?;
                 }
                 Ok(p)
             })
@@ -848,12 +848,14 @@ pub(crate) struct CompanyAccount {
     pub issuer: String,
     pub subject: String,
     api: nyxid_api::Client,
+    // Only the verified browser grant can authorize a human-only creation request.
+    personal_grant: Option<Secret>,
 }
 
 impl CompanyAccount {
-    // verus-boundary 66c1155b4c14b7c0951f36cc2afd520e1f40533ed1ee1b1e5c1477d5beef458b Opens the signed browser grant or service delegation and checks personal_account and expected_subject against live identity data.
+    // verus-boundary d8d6e3399990f54f709e28b910cb52802375cc5931c660a7909c60119863784f Opens the signed browser grant or service delegation and checks personal_account and expected_subject against live identity data.
     pub async fn authenticate(a: &App, h: &HeaderMap, method: &Method) -> Result<Self> {
-        let (issuer, subject, api) = if h.contains_key("x-nyxid-identity-token") {
+        let (issuer, subject, api, personal_grant) = if h.contains_key("x-nyxid-identity-token") {
             let account = delegated_account(a, h).await?;
             if !company_policy::personal_account(
                 account.profile.id == account.subject,
@@ -862,7 +864,7 @@ impl CompanyAccount {
             ) {
                 return Err(DENIED);
             }
-            (account.issuer, account.subject, account.api)
+            (account.issuer, account.subject, account.api, None)
         } else {
             let actor = actor(a, h, method).await?.ok_or(LOGIN)?;
             let issuer = Actor::verified_account_registration_issuer(a).await?;
@@ -871,6 +873,7 @@ impl CompanyAccount {
                 issuer,
                 actor.user.subject,
                 management(a, token.expose()).await?,
+                Some(token),
             )
         };
         let expected = one(h, "x-orbit-subject")?;
@@ -884,12 +887,65 @@ impl CompanyAccount {
             issuer,
             subject,
             api,
+            personal_grant,
         })
+    }
+
+    // verus-boundary 63e755618a8321a5bdbf176a40787a43fbb8bf0d056500352dce45831b2b7213 Builds a non-retrying POST to the verified provider only for an authenticated browser person. The delegated channel has no personal grant.
+    pub fn organization_request(
+        &self,
+        app: &App,
+        name: &str,
+    ) -> Result<Option<axum::http::Request<Vec<u8>>>> {
+        let Some(token) = &self.personal_grant else {
+            return Ok(None);
+        };
+        let url = app.org_base.join("/api/v1/orgs").map_err(|_| ORG_DOWN)?;
+        let body = serde_json::to_vec(&json!({"display_name":name})).map_err(|_| ORG_DOWN)?;
+        axum::http::Request::post(url.as_str())
+            .header("authorization", format!("Bearer {}", token.expose()))
+            .header("content-type", "application/json")
+            .body(body)
+            .map(Some)
+            .map_err(|_| ORG_DOWN)
     }
 
     // verus-boundary 70d3ae90485c2229a05484b190b88a810cf377028aa42e90ed18d4485c4d1f34 Reads the caller's active memberships from the typed NyxID organization list.
     pub async fn organizations(&self) -> Result<Vec<nyxid_api::OrgListItem>> {
         Ok(membership(self.api.list_orgs().await)?.ok_or(DENIED)?.orgs)
+    }
+
+    // verus-boundary fd1a44ebf5e0e5c53cdbe5b2dd1035504071b91d5be02c19b48bce99f04ce52d Checks one exact service UUID against NyxID's current per-membership credential source, applying service_access before returning only the display slug.
+    pub async fn service(&self, org: &str, role: &str, service: &str) -> Result<String> {
+        // The inventory is scoped by the provider. It may include viewer rows with allowed=false.
+        let inventory = membership(self.api.list_user_services().await)?.ok_or(MISSING)?;
+        let mut entries = inventory
+            .services
+            .into_iter()
+            .filter(|item| item.id == service);
+        let item = entries.next().ok_or(MISSING)?;
+        let nyxid_api::CredentialSourceResponse::Org {
+            org_id,
+            role: current,
+            allowed,
+            ..
+        } = item.credential_source
+        else {
+            return Err(MISSING);
+        };
+        if !company_policy::service_access(
+            entries.next().is_none(),
+            item.is_active,
+            org_id == org,
+            current == role,
+            allowed,
+            role == "admin",
+            role == "member",
+            item.admin_only,
+        ) {
+            return Err(MISSING);
+        }
+        Ok(item.slug)
     }
 
     // verus-boundary d094b0fb61c1855e06c2562bfd95c20b2ed0e0f513a1b07fcf758d07057d4353 Looks up exactly the selected organization's current membership and checks subject, revocation and known_role.

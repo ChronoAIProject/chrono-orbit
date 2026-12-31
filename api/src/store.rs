@@ -59,6 +59,7 @@ pub struct Store {
     pub db: Database,
     pub redis: Option<ConnectionManager>,
     threads: OnceCell<Collection<Document>>,
+    openings: OnceCell<Collection<Document>>,
     grants: OnceCell<Collection<Document>>,
 }
 impl Store {
@@ -76,7 +77,7 @@ impl Store {
                 .build(),
         )
     }
-    // verus-boundary 419be25d91731808b549dd54136d110569756c77d86b48fc0b3c3ff73d23d07b Parses MongoDB options, configures the driver and uses configured_database to select the explicit or URI database before applying the app default. Builds the lazy Redis manager selected by redis_endpoint.
+    // verus-boundary 4e20e3f7af035ffdf047eaaa9bcb9cac0e63980ac583eaaa359e6dac57781069 Parses MongoDB options, configures the driver and uses configured_database to select the explicit or URI database before applying the app default. Builds the lazy Redis manager selected by redis_endpoint.
     pub async fn new(env: &Settings) -> std::result::Result<Self, Box<dyn Error>> {
         let mut opts = ClientOptions::parse(
             env.get("MONGODB_URI")
@@ -112,7 +113,31 @@ impl Store {
             redis,
             threads: OnceCell::new(),
             grants: OnceCell::new(),
+            openings: OnceCell::new(),
         })
+    }
+    // verus-boundary 1987091cafd816297116f3fd22709755f7622b6732afa34947e3d949c745b5f5 Installs per-person request uniqueness and the single pending NyxID creation constraint before exposing the journaled collection.
+    pub async fn openings(&self) -> Result<&Collection<Document>> {
+        self.openings
+            .get_or_try_init(|| async {
+                let coll = self.durable_collection("companyOpenings");
+                let requests = IndexModel::builder()
+                    .keys(doc! {"issuer":1, "subject":1, "requestId":1})
+                    .options(IndexOptions::builder().unique(true).build())
+                    .build();
+                let pending = IndexModel::builder()
+                    .keys(doc! {"issuer":1, "subject":1})
+                    .options(
+                        IndexOptions::builder()
+                            .unique(true)
+                            .partial_filter_expression(doc! {"state":"pending"})
+                            .build(),
+                    )
+                    .build();
+                coll.create_indexes([requests, pending]).await?;
+                Ok(coll)
+            })
+            .await
     }
     // verus-boundary 150855d4ae9a63b0b484c63ad8481325a1cb12815a6b880cdd119d3eca2dd3d0 Initializes the MongoDB thread collection and its two feed indexes through OnceCell.
     pub async fn threads(&self) -> Result<&Collection<Document>> {
