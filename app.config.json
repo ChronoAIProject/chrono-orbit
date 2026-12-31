@@ -1,0 +1,6 @@
+{
+  "name": "Chrono Studio",
+  "permissionNamespace": "chrono-studio",
+  "layout": "workspace",
+  "theme": "nyx"
+}

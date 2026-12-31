@@ -1,0 +1,289 @@
+name: Publish Nyx app
+on:
+  pull_request:
+  push:
+    branches: ["**"]
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: Full commit SHA of the selected release ref
+        type: string
+        required: true
+      base:
+        description: Full verification baseline SHA (empty for the root commit)
+        type: string
+        required: false
+      initial:
+        description: Verify a parentless initial commit
+        type: boolean
+        default: false
+      project:
+        description: chrono-cd project
+        type: string
+        required: true
+        default: apps
+      app:
+        description: App name (unique within your personal or organization account)
+        type: string
+        required: true
+      org_id:
+        description: NyxID organization UUID (leave empty for a personal app)
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    if: &check-event >-
+      github.event.deleted != true &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.base_ref || github.ref_name) == github.event.repository.default_branch ||
+       (github.base_ref || github.ref_name) == 'dev' ||
+       (github.base_ref || github.ref_name) == 'main' ||
+       startsWith(github.base_ref || github.ref_name, 'integration/'))
+    runs-on: ubuntu-24.04
+    outputs:
+      web: ${{ steps.delta.outputs.web }}
+      api: ${{ steps.delta.outputs.api }}
+      api-tests: ${{ steps.delta.outputs.api-tests }}
+      api-image: ${{ steps.delta.outputs.api-image }}
+      spec: ${{ steps.delta.outputs.spec }}
+      publish: ${{ steps.delta.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - name: Install registered check tools
+        run: sh .chrono-harness/ci/bootstrap.sh
+      - name: Select checks from the event revisions
+        id: delta
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          MANUAL_CANDIDATE: ${{ inputs.candidate }}
+          MANUAL_BASE: ${{ inputs.base }}
+          MANUAL_INITIAL: ${{ inputs.initial }}
+          BEFORE: ${{ github.event.before }}
+          CREATED: ${{ github.event.created }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          CD_PROJECT: ${{ vars.CD_PROJECT }}
+          CD_APP: ${{ vars.CD_APP }}
+          CD_ORG: ${{ vars.CD_ORG }}
+        shell: bash
+        run: |
+          web=true
+          api=true
+          api_tests=false
+          spec=true
+          publish=false
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$MANUAL_CANDIDATE" = "$GITHUB_SHA"
+            parents=$(git log -1 --format=%P "$GITHUB_SHA")
+            if [[ -z "$parents" ]]; then
+              test "$MANUAL_INITIAL" = true && test -z "$MANUAL_BASE" || exit 1
+            else
+              test "$MANUAL_INITIAL" = false
+              [[ "$MANUAL_BASE" =~ ^([a-f0-9]{40}|[a-f0-9]{64})$ ]]
+              default_tip=$(git rev-parse "refs/remotes/origin/$DEFAULT_BRANCH")
+              boundary=$(git merge-base "$GITHUB_SHA" "$default_tip")
+              if [[ "$boundary" == "$GITHUB_SHA" ]]; then boundary=${parents%% *}; fi
+              git merge-base --is-ancestor "$MANUAL_BASE" "$boundary" || {
+                echo "Choose $boundary or one of its ancestors as the verification baseline." >&2
+                exit 1
+              }
+            fi
+            publish=true
+          else
+            # Actions string comparisons ignore case. Confirm the exact target before selecting jobs.
+            case "${GITHUB_BASE_REF:-$GITHUB_REF_NAME}" in
+              "$DEFAULT_BRANCH"|dev|main|integration/?*) ;;
+              *) echo 'Unregistered check target' >&2; exit 1 ;;
+            esac
+            if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+              test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
+              base=$(git rev-parse HEAD^1)
+            else
+              base=$BEFORE
+              if [[ "$GITHUB_REF" == refs/heads/integration/* && "$base" =~ ^0+$ ]]; then
+                test "$CREATED" = true
+                base=$(git rev-parse "refs/remotes/origin/$DEFAULT_BRANCH^{commit}")
+              fi
+            fi
+            if [[ ! "$base" =~ ^0+$ ]]; then
+              if ! git cat-file -e "$base^{commit}"; then
+                git fetch --no-tags --depth=1 origin "$base"
+              fi
+              selected=$(bash .chrono-harness/ci/app-jobs.sh "$base" "$GITHUB_SHA")
+              web=$(jq -r .web <<< "$selected")
+              api=$(jq -r .api <<< "$selected")
+              api_tests=$(jq -r '.apiTests | if type == "boolean" then . else error("missing API test selection") end' <<< "$selected")
+              spec=$(jq -r .spec <<< "$selected")
+            fi
+            if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" &&
+                  "$GITHUB_REF" != refs/heads/integration/* && -n "$CD_PROJECT$CD_APP$CD_ORG" ]]; then
+              if [[ -z "$CD_PROJECT" || -z "$CD_APP" ]]; then
+                echo 'Configure both repository variables CD_PROJECT and CD_APP to enable deployment.' >&2
+                exit 1
+              fi
+              if [[ "$web" == true || "$api" == true || "$spec" == true ]]; then
+                publish=true
+                web=true
+                api=true
+                spec=true
+              fi
+            fi
+          fi
+          echo "api-image=$api" >> "$GITHUB_OUTPUT"
+          if [[ "$api_tests" == true ]]; then api=true; fi
+          echo "api-tests=$api" >> "$GITHUB_OUTPUT"
+          printf 'web=%s\napi=%s\nspec=%s\npublish=%s\n' "$web" "$api" "$spec" "$publish" >> "$GITHUB_OUTPUT"
+  files:
+    if: *check-event
+    uses: ./.github/workflows/file-checks.yml
+  web:
+    needs: select
+    if: needs.select.outputs.web == 'true'
+    uses: ./.github/workflows/web.yml
+    with:
+      release: ${{ needs.select.outputs.publish == 'true' }}
+  api:
+    needs: select
+    if: needs.select.outputs.api == 'true'
+    uses: ./.github/workflows/api.yml
+    with:
+      tests: ${{ needs.select.outputs.api-tests == 'true' }}
+      image: ${{ needs.select.outputs.api-image == 'true' }}
+      release: ${{ needs.select.outputs.publish == 'true' }}
+  spec:
+    needs: select
+    if: needs.select.outputs.spec == 'true'
+    uses: ./.github/workflows/deploy-check.yml
+  check:
+    name: ${{ github.event_name == 'pull_request' && 'check' || 'App checks' }}
+    if: always() && (needs.select.result != 'skipped' || needs.files.result != 'skipped')
+    needs: [select, files, web, api, spec]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require the registered checks for this change
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -e '
+            . as $jobs | .select.result == "success" and .files.result == "success" and
+            all("web", "api", "spec";
+              . as $name | $jobs[$name].result ==
+                (if $jobs.select.outputs[$name] == "true" then "success" else "skipped" end))
+          ' <<< "$RESULTS"
+  publish:
+    needs: [select, check, web, api]
+    if: ${{ !cancelled() && needs.select.result == 'success' && needs.check.result == 'success' && needs.select.outputs.publish == 'true' }}
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      artifact: ${{ steps.files.outputs.artifact-id }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CD_PROJECT: ${{ inputs.project || vars.CD_PROJECT }}
+      CD_APP: ${{ inputs.app || vars.CD_APP }}
+      CD_ORG: ${{ github.event_name == 'push' && vars.CD_ORG || inputs.org_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.97.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: infra/chrono-cd
+      - name: Prepare destination and image names
+        id: target
+        run: cargo +1.97.0 run --quiet --locked --manifest-path infra/chrono-cd/Cargo.toml -- release prepare
+      - name: Download tested web image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.web.outputs.artifact }}
+          path: ${{ runner.temp }}/web
+          merge-multiple: true
+      - name: Download tested api image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.api.outputs.artifact }}
+          path: ${{ runner.temp }}/api
+          merge-multiple: true
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish tested manifests and verify their registry digests
+        env:
+          PREFIX: ${{ steps.target.outputs.prefix }}
+          WEB_DIGEST: ${{ needs.web.outputs.digest }}
+          API_DIGEST: ${{ needs.api.outputs.digest }}
+        run: |
+          for service in web api; do
+            digest=$WEB_DIGEST
+            if [[ "$service" == api ]]; then digest=$API_DIGEST; fi
+            source="$RUNNER_TEMP/$service"
+            test "$(skopeo manifest-digest "$source/manifest.json")" = "$digest"
+            ref="$PREFIX-$service:$GITHUB_SHA"
+            skopeo copy --all --preserve-digests "dir:$source" "docker://$ref"
+            skopeo inspect --raw "docker://$ref" > "$RUNNER_TEMP/published-manifest.json"
+            test "$(skopeo manifest-digest "$RUNNER_TEMP/published-manifest.json")" = "$digest"
+            echo "$ref verified at $digest"
+          done
+      - name: Prepare chrono-cd manifests and commands
+        env:
+          WEB_DIGEST: ${{ needs.web.outputs.digest }}
+          API_DIGEST: ${{ needs.api.outputs.digest }}
+        run: cargo +1.97.0 run --quiet --locked --manifest-path infra/chrono-cd/Cargo.toml -- release manifest
+      - id: files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chrono-cd-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/chrono-cd/*.json
+          retention-days: 7
+          if-no-files-found: error
+
+  deploy:
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' && github.event_name == 'push' && github.ref_name == github.event.repository.default_branch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: ${{ steps.rollout.outputs.url }}
+    concurrency:
+      group: chrono-cd-production
+      queue: max
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.publish.outputs.artifact }}
+          path: ${{ runner.temp }}/chrono-cd
+          merge-multiple: true
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: 1.97.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: infra/chrono-cd
+      - name: Check for superseding releases under the deployment lock
+        id: current
+        run: sh .chrono-harness/ci/deploy-current.sh
+      - name: Apply and verify chrono-cd rollout
+        id: rollout
+        if: steps.current.outputs.deploy == 'true'
+        env:
+          CD_PROJECT: ${{ vars.CD_PROJECT }}
+          CD_APP: ${{ vars.CD_APP }}
+          CD_ORG: ${{ vars.CD_ORG }}
+          CHRONO_CD_API_KEY: ${{ secrets.CHRONO_CD_API_KEY }}
+        run: cargo +1.97.0 run --quiet --locked --manifest-path infra/chrono-cd/Cargo.toml -- deploy "$RUNNER_TEMP/chrono-cd/app.json"

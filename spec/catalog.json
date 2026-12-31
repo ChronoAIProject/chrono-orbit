@@ -1,0 +1,175 @@
+{
+  "schema": 2,
+  "repository": "ChronoAIProject/chrono-app-template",
+  "requirements": [
+    {
+      "id": "template/install-new-template-host",
+      "title": "Set up a new template host",
+      "behavior": "After creating and cloning a repository, its maintainer can install the selected harness tools using mise and the generated host configuration.",
+      "acceptance": [
+        "Run the registered harness-setup in a fresh checkout without Python and execute the selected released tools from outside the worktree.",
+        "Adopt a published stable Copier release and install stable component releases.",
+        "The first push on a derived host inventories its actual default branch using the original GitHub event, including a custom default branch name.",
+        "The first integration worktree starts from the derived host's observed remote default branch when its initial commit has no parents. Later worktrees use the registered workflow target."
+      ],
+      "requires": [
+        "main/component-ownership",
+        "distribution/verified-tool-install"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-template/issues/65"
+      ]
+    },
+    {
+      "id": "app/full-stack",
+      "title": "Start a full-stack Nyx app",
+      "behavior": "Developers create a GitHub repository from the template and start independent web and Rust API services through one development entry point. The API uses Axum, Kameo, Tokio and the MongoDB Rust driver and publishes its OpenAPI catalog.",
+      "acceptance": [
+        "Both health endpoints respond and /api/app serves the chosen name and appearance to the same-origin website.",
+        "The protected read-only operation verifies a NyxID assertion for this service. Replicas sharing the configured Redis or MongoDB store atomically claim each unexpired assertion ID once within its issuer, audience and service across restarts. Independent claims have no per-stream capacity limit in keyed mode. During an upgrade, bridge replicas claim in both the original journal and the selected key store until all earlier assertions have expired. Valid cached public keys remain available during a bounded issuer key refresh. The site compares direct MongoDB CRUD, volatile actors, write-behind, durable-first streams, indexed MongoDB and Elasticsearch projections, crash recovery and scaling limits. The site documents independent write-behind queue selection (bounded memory by default, Redis Streams or Kafka), broker acknowledgement and stream ownership. The order example supports MongoDB or Redis Streams journals, recovery from MongoDB snapshots and optional pruning of covered events. The public site also works without identity configuration.",
+        "The API registers its shared application with summer-rs. The mounted public configuration endpoint uses that instance. The service listens on PORT (default 3001) and exits with an error if the port cannot be bound. Vite rotates same-origin HTTP requests and WebSocket handshakes among independent APIs on ports 3001 through 3003. A connection failure before sending can fail over.",
+        "On the architecture guide, each connected tab sees the current number of example connections on its API replica and receives updates when tabs join or leave. Reconnecting delivers the current snapshot.",
+        "Local Docker Compose isolates MongoDB, Redis and NyxID per project. Three replicas share OAuth settings. Restarts preserve users and discussions. Local checks exercise cross-replica sign-in, two-account logout isolation, concurrent reads and recovery. Only local-cluster debug builds allow loopback HTTP issuers."
+      ]
+    },
+    {
+      "id": "app/runtime",
+      "title": "Choose a runtime contract before execution",
+      "behavior": "Developers and AI assistants select the observable outcome at the Rust call site. New apps share MongoDB and Redis clients through summer-rs. Existing applications adopt one module at a time.",
+      "acceptance": [
+        "Navigate from a business scenario to a concrete implementation, its closest alternative, costs, failure action and counterexample. Distinguish implemented guarantees from application composition and design advice. Exercise booking receipts, out-of-order checks and per-window publication across replicas. Never infer a global bound from process-local limits.",
+        "Require explicit trade-offs for on-demand refresh, periodic snapshots, durable commands, queued commands, exclusive jobs and recoverable workflows. Reject absent, incompatible or conflicting choices before effects. Ask for missing business constraints and use existing primitives for direct operations.",
+        "Keep the API in control of its listener, one shutdown signal and the exit result. Bind before initializing stores. Verify component injection after Summer build separately from actual worker startup. An idle host adds no worker, listener, connection or consumer group. Start declared workers explicitly and observe readiness and failures. Reject missing dependencies and duplicate registrations, isolate distinct jobs of the same value type, and stop and join started workers on partial failure.",
+        "Stop admission and drain accepted work or report unresolved operations. Preserve each WebSocket's two-second close handshake and the group's original three-second shutdown deadline across HTTP upgrades. Stop and join Presence. Distinguish calendar triggers, per-replica publication and ownership-checked global writes.",
+        "Pin the API to the exact Git revision of a verified public chrono-app-runtime release. Check that revision against the API lock, the published tag and the verified main push. Verify the four existing policy roots and the Summer lifecycle root in the library. Build both API images without a local library checkout. Use the shared implementation for issuer keys. Keep valid reads available during refresh and reject expired signatures. Run six independent library examples and preserve the original four entry points. The library release verifies both standalone Summer apps and the booking, latest-version and window exercises. Link the developer guides and AI skill to that revision. The template keeps the host tests and omits the standalone example package and its lockfile. Check idle board publication, HTTP acceptance, status lookup and a single print effect across a consumer interruption. Starting the API starts no example.",
+        "Register typed callbacks through the optional Summer plugin. Two loopback applications stay up until a signal or failure. Keep clients and fault injection in test drivers. A file change reaches the first board GET with no earlier requests or subscriptions.",
+        "Distinguish registration, confirmed admission, rejection and unknown outcome. Print only on a delivery. Recover the original receipt after interruption and verify draining, pending acknowledgements, reader failure, takeover and backlog reconciliation.",
+        "Distinguish accepted, committed and unknown results. Verify duplicates, ownership expiry, stale bounds, replay, missing acknowledgements, safe retries and recovery against authoritative state. A Redis address alone cannot establish durability.",
+        "Update isolated existing apps with and without Redis twice without new resources or source edits. Adopt one module, mix versions and revert with the original provider, outstanding work and unrelated module intact."
+      ]
+    },
+    {
+      "id": "app/reliability-lab",
+      "title": "Rehearse failure and recovery in an isolated local cluster",
+      "behavior": "Template maintainers can use the app-dev lab actions in a dedicated VM, separately from the daily Compose project.",
+      "acceptance": [
+        "Check cluster identity, tool digests, running image inputs and namespace ownership before experiments. Use isolated credentials, private trust and synthetic data. Production builds have no lab routes or test workload.",
+        "Exercise sign-in, session renewal, protected reads, assertion claims, MongoDB and Redis failover, backup restore and the runtime contracts. Run shipping recovery from the API’s locked revision. Require exactly one passing result for each named contract and reject skipped or missing cases. Verify data after recovery and dispose of transient objects by identity.",
+        "Record planned, sent, missed and validated requests at steady, stepped, spike and soak loads. Distinguish shortened runs from the eight-hour profile. Verify pod replacement, rollouts, data backfill, WebSocket reconnection, network faults, overload, worker restart and autoscaling with recovery evidence."
+      ]
+    },
+    {
+      "id": "app/appearance",
+      "title": "Preview and export layouts and brand palettes",
+      "behavior": "Combine Workspace, Gallery, Focus, ChronoAI editorial or Observatory with NyxID, Metaverse CMA, ChronoAI or the three TruReturing Live looks (Holo, Matrix and Light).",
+      "acceptance": [
+        "All thirty combinations can be selected, previewed and exported, including on narrow screens. Refreshing restores the draft.",
+        "Observatory places resource navigation and app defaults beside a panoramic scene. Holo renders an orbital station and stars, Matrix renders binary rain and a radar grid, and Light renders an astrolabe and frosted geometry.",
+        "Replace app.config.json with the exported file and restart the API. A new visitor sees the selected appearance.",
+        "New pages inherit the active typography and palette. A downstream stylesheet can override shared colors or fonts for the portal, studio preview and its own components."
+      ]
+    },
+    {
+      "id": "app/chrono-cd",
+      "title": "Deploy with the derived repository’s images and identity",
+      "behavior": "Maintainers publish their web and API images, then use chrono-cd to create and update a personal or organization-owned app.",
+      "acceptance": [
+        "Publish two linux/amd64 GHCR images running as numeric non-root users. Each service is built once. Smoke-test its immutable manifest digest before publishing that same digest to GHCR and to the deployment spec. Service names derive from the app name. Manual publishing verifies the complete branch delta against the default-branch merge base (first parent for a commit already on the default branch) through the registered file checks, or inventories a parentless commit.",
+        "Use platform concurrency and partial-update semantics for an existing app. Route / and /api on the same site to the respective healthy services.",
+        "Every PR gets a required check aggregating affected suites. Deploy enabled repositories from the default branch, using a target-scoped credential in their production environment.",
+        "Deploy the verified artifacts, preserve live configuration, check generation, routes, ready replicas and running image digests, and publish the verified URL in GitHub Deployments and the workflow summary.",
+        "New apps request managed MongoDB and Redis, binding the MongoDB URI and database and the Redis URL and trust root to the API. Surface missing authorization, exhausted quota and pending provisioning. Image-only updates preserve add-ons, providers and environment. An existing app can enable the add-on and binding while preserving its other services and environment."
+      ]
+    },
+    {
+      "id": "app/nyxid-account",
+      "title": "Sign in with a browser and register a service",
+      "behavior": "Visitors can sign in with NyxID and sign out. Maintainers can register their same-origin API as a NyxID custom service.",
+      "acceptance": [
+        "A derived portal renders account, admin and permission-guide through the shared account shell. Product routes, including account subpages, use the same browser session and remain under the host's control.",
+        "On desktop and narrow screens, visitors can open Account center or go directly to Agent service access from the header account menu. Both destinations support keyboard navigation and shareable localized links. When browser sign-in is enabled, guests can start sign-in directly from this menu. Signed-in visitors can identify their account and sign out on the current page. The menu distinguishes a pending check, a failed request with retry, and a deployment without browser sign-in. If sign-out cannot be confirmed, hide the private discussion until the account is verified. Restore its draft for the same account and discard it after sign-out or an account change.",
+        "Account offers a copyable prompt for any terminal assistant in the selected language. It installs a missing NyxID CLI, reuses an accessible connection or starts catalog setup for the deployment, and verifies the service identity through the proxy. A visitor without a shared connection can add a personal credential-free connection to the HTTPS public API, verify its configuration and discover operations.",
+        "After a user chooses to add the site in Account, the API reuses their personal catalog connection or requests a NyxID hosted confirmation link for this deployment. Text chat can explicitly use the visitor's granted services through NyxAgent MCP to post and read a private thread. Browser sign-in and page tools remain independently available.",
+        "A configured confidential OAuth client supports authorization code with PKCE, displays the verified subject and signs out. An unconfigured fork links to setup.",
+        "NyxID discovers public and proxy-authorized operations from the registered OpenAPI URL. Browser-session-only operations remain in the full HTTP reference. An authorized agent can verify its subject and service ID and read the public discussion feed through its connection. A deployment may trust additional explicitly configured organization connections while retaining the connection shown on its account page."
+      ]
+    },
+    {
+      "id": "app/discussions",
+      "title": "Discuss in public, personal and organization spaces",
+      "behavior": "Visitors browse published discussions and signed-in people manage threads and comments in the spaces available to their NyxID identity.",
+      "acceptance": [
+        "Anyone can read public threads and comments. Any signed-in browser user can reply, including people outside the publishing organization. Only the owner can access a private personal thread.",
+        "Current organization viewers can read internal threads. Members can also create internal threads and comment. Admins can manage and publish organization threads. A revoked role loses its access, and an unavailable role lookup grants no organization privileges.",
+        "Thread lists, details and comments enforce the stored owner and audience. Signed NyxID proxy subjects can create threads, reply and edit within the same ownership, organization role and audience rules. Organization management uses the current role after verifying the delegated account or the forwarded bearer subject. Deletion requires a same-origin signed-in browser.",
+        "Unpublished replies remain confidential during concurrent publication and posting. Publishing an existing restricted thread requires deleting its comments first. The API rejects a reply or edit submitted with the previous audience.",
+        "A standalone MongoDB persists threads across API restarts. One thread and its bounded comments share a document so a single write can check the audience and update the content together. CI exercises role changes, visibility races and pagination against MongoDB, and reads the public feed through the built API image.",
+        "Thread and comment pages retain the first 20 ordered rows and return the last visible ID as nextCursor exactly when another row exists. List handlers choose their own page size. Verus checks that the shared production function preserves the ordered prefix and gives its last index when the page is nonempty and more rows exist. A zero page size yields an empty page and no cursor."
+      ],
+      "evidence": [
+        "https://github.com/ChronoAIProject/chrono-app-template/issues/16"
+      ]
+    },
+    {
+      "id": "app/nyx-assistant",
+      "title": "Use Nyx Assistant for text, voice and portal actions",
+      "behavior": "Visitors authorize an Assistant key for text chat and temporary voice, and can act on the portal through the same registered page tools in either mode.",
+      "acceptance": [
+        "Enable the widget when the API variable is absent. An explicit false skips loading the widget code. Keep the deployment flag out of appearance exports.",
+        "The launcher and open chat panel follow the active site palette. Previewing another palette updates the same widget in place.",
+        "On a supported browser the SDK restores the verified encrypted grant. Reloading the same tab and portal account restores the open panel, composer draft and recent text conversation for the same child credential. Switching accounts or credentials isolates those records. Refreshing ends an active voice call.",
+        "Visitors can turn voice calls off or on in the widget. Dialling requests the default microphone without application device configuration. When no input is available the composer stays usable and visitors can retry after connecting a microphone.",
+        "With microphone permission a visitor can start a temporary voice call through the authorized llm-openai connection. Text and temporary voice can navigate, switch any registered locale, find resources and preview, reset or export a studio layout.",
+        "Public discussion reads work anonymously. Private reads and writes require a verified personal Assistant key that matches the active browser user and NyxID authority. The API checks the browser subject, organization role and thread audience when executing a request.",
+        "A visitor can manage account sign-in, browse spaces, read threads and comments with pagination, and create, edit or delete permitted discussions through the registered tools. Deleting a thread or reply shows the target and audience and requires the visitor’s confirmation."
+      ],
+      "evidence": [
+        "https://github.com/ChronoAIProject/chrono-app-template/issues/23",
+        "https://github.com/ChronoAIProject/chrono-app-template/issues/24",
+        "https://github.com/ChronoAIProject/chrono-app-template/issues/26"
+      ]
+    },
+    {
+      "id": "app/developer-portal",
+      "title": "Build and deploy an app from the Developer Center",
+      "behavior": "The home and main navigation lead to a bilingual Developer Center for getting started, API and identity integration, architecture and data, and deployment.",
+      "acceptance": [
+        "Each topic has a shareable address. Refresh, browser history and language switching retain the selected topic on desktop and narrow screens. Existing identity guide addresses and assistant tools open the identity topic.",
+        "A template author can create a repository, run the app locally, read its same-origin configuration, preview and export a layout, and follow the appropriate first deployment or update guide to a ready release.",
+        "Developers can choose browser sign-in, assistant authorization or proxy service registration and verify the result. The architecture topic explains the request path, storage choices, recovery and scaling using the same guides as repository readers.",
+        "Explain the principals, scope and lifetime of browser login, assistant child credentials, proxy assertions and deployment credentials. For each of the four browser/assistant states, show a permitted action and the next step before the developer reference. Provide direct links to Account and Discussions."
+      ]
+    },
+    {
+      "id": "app/localization",
+      "title": "Localize the website and repository guides",
+      "behavior": "Default first visits to English, support Simplified Chinese, encode the selected locale in the URL and remember it in the browser.",
+      "acceptance": [
+        "Navigation, studio, identity, account and OAuth returns preserve the locale. Switching language retains the page and mounted assistant.",
+        "Provide linked English and Chinese repository guides. Adding a language requires a registry entry and translated resources without application logic changes.",
+        "Pages, developer guides and discussion destinations have shareable locale-prefixed paths. Direct loads, reloads and browser history return to the same destination. Existing portal hash bookmarks open their canonical paths."
+      ]
+    },
+    {
+      "id": "app/organization-permissions",
+      "title": "Manage the deployment organization’s permissions",
+      "behavior": "NyxID organization administrators reach the permission editor from the account menu or account center, inspect effective roles and edit grants.",
+      "acceptance": [
+        "Each registered action exposes independent browser roles, personal Agent Key proxy roles, and exact service account subject grants. New actions begin with all three lists empty. Existing grants and previously effective roles are preserved. Administrators can grant or revoke an active service account verified to belong to the deployment organization. The scope uses the stable application permissionNamespace and action ID. The next machine request must satisfy the token scope, current grant, configured automated claim conditions and resource checks.",
+        "A current personal organization administrator can read, grant, revoke or restore one eligible service account grant through the existing trusted NyxID connection with signed identity and account:read delegation. The administrator registers a candidate in the browser, where the site verifies active ownership in this organization. The current issuer's candidate record is required for granting. The browser and proxy share the organization policy revision.",
+        "The account menu and account center show the localized editor link only after the server confirms administrator access for the current browser account. Guests, denied or unavailable checks, and pending session changes leave it hidden.",
+        "A current administrator of the configured organization can inspect the code defaults and effective roles for each registered action.",
+        "Casbin enforces MongoDB overrides on the next business request. Restoring defaults removes the action override. Concurrent edits and writes from another session subject or organization cannot overwrite the displayed policy.",
+        "The deployment organization can configure who moderates other people’s discussion comments. Reads and writes to personal threads retain their resource ownership checks.",
+        "For organization thread creation, administrators can require any of the selected exact values within a signed claim field and a match in every selected field of one complete path. An administrator can add alternative paths with different pairs of groups and permissions. Claims split across paths do not grant access. An editor can review the browser role rule and the additional proxy requirements before saving. Stored single-value conditions keep their original meaning. The current organization and visibility rules also apply. A missing, malformed or unmatched required claim fails its path. If no path matches, the request is denied. The browser relies on its existing session and organization permissions. Keys with identical subject claims receive identical decisions without additional calls to NyxID.",
+        "Visitors can open a standalone localized permissions guide from the account center or the permissions editor. The editor displays the action settings, and the guide displays the relationship diagram without requesting the administrative policy. It traces the administrator’s saved policy, personal and organization Keys, an organization-owned Service Account with its own subject and direct roles, the NyxID service check, the signed subject, the application’s checks and their outcomes.",
+        "The browser editor offers values from the current administrator’s NyxID claims and same-field values already saved in the site policy. If the target value is absent, the administrator can add an exact NyxID identifier obtained for that group, role or permission. The editor identifies administrator-supplied values and does not present them as verified group membership. Opening a claim selector requests current options on demand. Missing choices or a failed lookup preserve saved conditions and leave role-only edits available. The options belong to the current browser subject and deployment organization."
+      ],
+      "evidence": [
+        "https://github.com/ChronoAIProject/chrono-app-template/issues/91",
+        "https://github.com/ChronoAIProject/chrono-app-template/issues/103"
+      ]
+    }
+  ],
+  "deliveries": []
+}

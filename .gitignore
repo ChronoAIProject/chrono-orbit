@@ -1,0 +1,9 @@
+node_modules/
+web/dist/
+*.tsbuildinfo
+.DS_Store
+/.local/mongodb/
+/api/target/
+/infra/chrono-cd/target/
+
+/infra/local/lab/load/target/

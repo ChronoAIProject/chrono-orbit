@@ -1,0 +1,80 @@
+{
+  "schema_version": 2,
+  "status": "active",
+  "target_branch": "dev",
+  "feature_prefix": "feature/",
+  "integration_prefix": "integration/",
+  "staleness": {
+    "max_behind_commits": 3,
+    "max_age_hours": 24,
+    "combine": "any-exceeded"
+  },
+  "stability": [],
+  "semantic_changes_require_integration": true,
+  "mixed_change": {
+    "level": "warning",
+    "code": "W_MIXED_JUDGE_PRODUCT",
+    "requires_acknowledgement": false
+  },
+  "integration": {
+    "tests": [
+      "lab-load-tests",
+      "api-tests",
+      "web-tests",
+      "deploy-spec-tests",
+      "rust-contract-inventory"
+    ],
+    "bind": [
+      "base",
+      "candidate_tree",
+      "registry_digest",
+      "executables",
+      "tools",
+      "environment",
+      "effective_inputs",
+      "required_tests",
+      "results_digest"
+    ],
+    "evidence": ".chrono-harness/state/integration.json"
+  },
+  "retirements": [
+    {
+      "kind": "test",
+      "id": "app-runtime-tests",
+      "replacement": "api-tests",
+      "reason": "The runtime release verifies the standalone examples. The API checks that release and runs the isolated Summer host probe. The lab replays shipping recovery from the same revision."
+    },
+    {
+      "kind": "test",
+      "id": "setup-proof",
+      "replacement": null,
+      "reason": "The chrono-harness template owns installation acceptance."
+    },
+    {
+      "kind": "script",
+      "id": "setup",
+      "replacement": null,
+      "reason": "The upstream template owns the proof source. Developers install tools with the registered mise task."
+    },
+    {
+      "kind": "script",
+      "id": "rust-proof-policy",
+      "replacement": null,
+      "reason": "chrono-judge-registration owns parser and plan tests. The host runs the released checker on its registered production inputs."
+    },
+    {
+      "kind": "script",
+      "id": "rust-proof-policy-tests",
+      "replacement": null,
+      "reason": "chrono-judge-registration owns parser and plan tests. The host runs the released checker on its registered production inputs."
+    },
+    {
+      "kind": "test",
+      "id": "rust-proof-policy-tests",
+      "replacement": "rust-contract-inventory",
+      "reason": "chrono-judge-registration owns parser and plan tests. The host runs the released checker on its registered production inputs."
+    }
+  ],
+  "migrations": [],
+  "historical_profiles": []
+}

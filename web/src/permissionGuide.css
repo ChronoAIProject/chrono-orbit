@@ -1,0 +1,21 @@
+.permission-guide { line-height: 1.5; }
+.permission-guide header { padding-block-end: .9rem; border-bottom: 1px solid var(--line); }
+.permission-guide h1 { scroll-margin-block-start: 5rem; }
+.permission-guide h2 { margin: 0 0 .65rem; font-size: 1.05rem; }
+.permission-guide p { margin: .4rem 0; max-width: 72ch; }
+.permission-guide header p, .guide-results dd { color: var(--muted); }
+.guide-paths { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.5rem; margin-block: 1.25rem; }
+.permission-guide pre { margin: .65rem 0; padding: .75rem; max-width: 100%; overflow: auto; background: var(--panel); border-inline-start: 2px solid var(--text-accent); font: clamp(.75rem, 2.5vw, .85rem)/1.45 ui-monospace, monospace; }
+.guide-examples, .guide-alternatives { border-block-start: 1px solid var(--line); padding-block: 1rem; }
+.guide-results { margin: .7rem 0 0; }
+.guide-results > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 1.15rem; padding-block: .4rem; }
+.guide-results dt, .guide-results dd { margin: 0; }
+@media (max-width: 44rem) {
+  .guide-paths, .guide-results > div { grid-template-columns: minmax(0, 1fr); }
+  .guide-results > div { gap: .1rem; }
+}
+
+.guide-recipes { padding-block: 1.25rem; border-bottom: 1px solid var(--line); }
+.guide-recipes label { display: grid; gap: .35rem; max-width: 36rem; }
+.guide-recipes select { width: 100%; min-width: 0; padding: .5rem; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: .3rem; }
+.guide-recipes dd { white-space: pre-line; overflow-wrap: anywhere; }

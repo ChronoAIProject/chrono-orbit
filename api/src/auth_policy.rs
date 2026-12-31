@@ -1,0 +1,504 @@
+#![cfg_attr(verus_keep_ghost, feature(proc_macro_hygiene))]
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::string::StringSliceAdditionalSpecFns;
+
+#[derive(Clone, Copy)]
+pub enum Text {
+    State,
+    Bearer,
+    Organization,
+    ConnectSecret,
+}
+
+#[cfg(verus_keep_ghost)]
+verus! {
+    pub open spec fn alpha_digit(c: u8) -> bool {
+        48 <= c <= 57 || 65 <= c <= 90 || 97 <= c <= 122
+    }
+    pub open spec fn valid_byte(form: Text, i: int, c: u8) -> bool {
+        match form {
+            Text::Bearer => 33 <= c <= 126 && c != 44,
+            Text::Organization if i == 0 => alpha_digit(c),
+            _ => alpha_digit(c) || c == 45 || c == 95,
+        }
+    }
+    pub open spec fn valid_length(form: Text, n: nat) -> bool {
+        match form {
+            Text::State => n == 43,
+            Text::Bearer => 1 <= n <= 16384,
+            Text::Organization => 1 <= n <= 128,
+            Text::ConnectSecret => 0 < n,
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == valid_byte(form, i as int, c)))]
+fn byte_allowed(form: Text, i: usize, c: u8) -> bool {
+    let alnum = (48..=57).contains(&c) || (65..=90).contains(&c) || (97..=122).contains(&c);
+    match form {
+        Text::Bearer => (33..=126).contains(&c) && c != 44,
+        Text::Organization if i == 0 => alnum,
+        _ => alnum || c == 45 || c == 95,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (valid_length(form, bytes@.len()) && forall|k:int| 0 <= k < bytes@.len()
+           ==> valid_byte(form, k, #[trigger] bytes@[k])),
+))]
+pub fn valid_text(form: Text, bytes: &[u8]) -> bool {
+    let n = bytes.len();
+    let length = match form {
+        Text::State => n == 43,
+        Text::Bearer => (1..=16384).contains(&n),
+        Text::Organization => (1..=128).contains(&n),
+        Text::ConnectSecret => n > 0,
+    };
+    if !length {
+        return false;
+    }
+    let mut i = 0;
+    #[cfg_attr(verus_keep_ghost, verus_spec(invariant
+        valid_length(form, bytes@.len()), i <= bytes@.len(), n == bytes@.len(),
+        forall|k:int| 0 <= k < i ==> valid_byte(form, k, #[trigger] bytes@[k]),
+        decreases bytes@.len()-i,
+    ))]
+    while i < n {
+        if !byte_allowed(form, i, bytes[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub enum Channel {
+    Browser,
+    Service,
+    Proxy,
+    Invalid,
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(route => ensures
+    (route is Browser) == (!authorization && !identity && !delegation),
+    (route is Service) == (registered && authorization && !identity && !delegation),
+    (route is Proxy) == identity,
+    (route is Invalid) == (!identity && (authorization || delegation)
+        && !(registered && authorization && !delegation)),
+))]
+pub fn channel(registered: bool, authorization: bool, identity: bool, delegation: bool) -> Channel {
+    if identity {
+        Channel::Proxy
+    } else if registered && authorization && !delegation {
+        Channel::Service
+    } else if authorization || delegation {
+        Channel::Invalid
+    } else {
+        Channel::Browser
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == ((https || (local && loopback && http)) && !user_info && !suffix.0 && !suffix.1 && trimmed),
+))]
+pub fn trusted_endpoint(
+    https: bool,
+    http: bool,
+    local: bool,
+    loopback: bool,
+    user_info: bool,
+    suffix: (bool, bool),
+    trimmed: bool,
+) -> bool {
+    (https || (local && loopback && http)) && !user_info && !suffix.0 && !suffix.1 && trimmed
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (1 <= length <= 256 && !forbidden_character),
+))]
+pub fn identifier(length: usize, forbidden_character: bool) -> bool {
+    (1..=256).contains(&length) && !forbidden_character
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (get && !may_provision),
+))]
+pub fn repeatable_identity_read(get: bool, may_provision: bool) -> bool {
+    get && !may_provision
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(retry => ensures
+    retry == (attempt == 1 && header_timeout && time_left),
+))]
+pub fn retry_identity_get(attempt: u8, header_timeout: bool, time_left: bool) -> bool {
+    attempt == 1 && header_timeout && time_left
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (subject && account_read && service_origin),
+))]
+pub fn delegation(subject: bool, account_read: bool, service_origin: bool) -> bool {
+    service_delegation(subject, service_origin) && account_read
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (id && org && general && active)))]
+pub fn service_owner(id: bool, org: bool, general: bool, active: bool) -> bool {
+    id && org && general && active
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (proxy && !has_token && same_subject),
+))]
+pub fn signed_viewer(proxy: bool, has_token: bool, same_subject: bool) -> bool {
+    proxy && !has_token && same_subject
+}
+
+pub enum InventoryAnswer<T> {
+    Full(T),
+    MetadataOnly,
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(rows => ensures
+    rows.is_some() == (answer is Full),
+    answer matches InventoryAnswer::Full(value) ==> rows == Some(value),
+))]
+pub fn full_inventory<T>(answer: InventoryAnswer<T>) -> Option<T> {
+    match answer {
+        InventoryAnswer::Full(rows) => Some(rows),
+        InventoryAnswer::MetadataOnly => None,
+    }
+}
+
+pub enum KeyOwner {
+    Person,
+    Organization,
+    Unknown,
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(personal => ensures
+    personal.is_none() == (owner is Unknown),
+    (personal == Some(true)) == (owner is Person),
+    (personal == Some(false)) == (owner is Organization),
+))]
+pub fn personal_key(owner: KeyOwner) -> Option<bool> {
+    match owner {
+        KeyOwner::Person => Some(true),
+        KeyOwner::Organization => Some(false),
+        KeyOwner::Unknown => None,
+    }
+}
+
+pub enum Inventory {
+    Ignore,
+    Personal,
+    Conflict,
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(route => ensures
+    (route is Conflict) == ((!id && slug == Some(true)) || (id && personal && slug == Some(false))),
+    (route is Personal) == (id && personal && slug != Some(false)),
+    (route is Ignore) == ((!id && slug != Some(true)) || (id && !personal)),
+))]
+pub fn inventory_key(id: bool, slug: Option<bool>, personal: bool) -> Inventory {
+    if !id && matches!(slug, Some(true)) || id && personal && matches!(slug, Some(false)) {
+        Inventory::Conflict
+    } else if id && personal {
+        Inventory::Personal
+    } else {
+        Inventory::Ignore
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (!duplicate && length <= 4096),
+))]
+pub fn readable_cookie(duplicate: bool, length: usize) -> bool {
+    !duplicate && length <= 4096
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(count => ensures
+    count <= existing, existing - count <= 3, existing >= 3 ==> existing - count == 3,
+    existing <= 3 ==> count == 0,
+))]
+pub fn flows_to_clear(existing: usize) -> usize {
+    existing.saturating_sub(3)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(expiry => ensures
+    expiry <= session, expiry as int <= now as int + lifetime,
+    expiry == session || expiry as int == now as int + lifetime,
+))]
+pub fn grant_expiry(session: u64, now: u64, lifetime: u64) -> u64 {
+    session.min(now.saturating_add(lifetime))
+}
+
+pub enum LoginReply {
+    Exchange,
+    Cancelled,
+    Failed,
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    (r is Exchange) == (error.is_none() && code),
+    (r is Cancelled) == (error == Some(true)),
+    (r is Failed) == (error == Some(false) || (error.is_none() && !code)),
+))]
+pub fn login_reply(error: Option<bool>, code: bool) -> LoginReply {
+    match (error, code) {
+        (Some(true), _) => LoginReply::Cancelled,
+        (None, true) => LoginReply::Exchange,
+        _ => LoginReply::Failed,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (length > 0 && length <= 1024 && valid_id),
+))]
+pub fn org_row(length: usize, valid_id: bool) -> bool {
+    (1..=1024).contains(&length) && valid_id
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result == (if service && subject { Some(scoped) } else { None }),
+))]
+pub fn service_access(service: bool, subject: bool, scoped: bool) -> Option<bool> {
+    if service && subject {
+        Some(scoped)
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (subject && service_origin)))]
+pub fn service_delegation(subject: bool, service_origin: bool) -> bool {
+    subject && service_origin
+}
+
+pub enum Principal {
+    Organization,
+    Agent,
+    Service,
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(p => ensures
+    (p is Organization) == browser, (p is Agent) == (!browser && proxy),
+    (p is Service) == (!browser && !proxy),
+))]
+pub fn principal(browser: bool, proxy: bool) -> Principal {
+    if browser {
+        Principal::Organization
+    } else if proxy {
+        Principal::Agent
+    } else {
+        Principal::Service
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (admin || member || viewer)))]
+pub fn known_role(admin: bool, member: bool, viewer: bool) -> bool {
+    admin || member || viewer
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (id && active)))]
+pub fn active_subject(id: bool, active: bool) -> bool {
+    id && active
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+pub const PUBLIC_ISSUERS: [&str; 2] = ["https://auth.nyxid.ai", "https://nyx-api.chrono-ai.fun"];
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (issuer@ == PUBLIC_ISSUERS[0]@ || issuer@ == PUBLIC_ISSUERS[1]@),
+))]
+pub fn public_issuer(issuer: &str) -> bool {
+    issuer == PUBLIC_ISSUERS[0] || issuer == PUBLIC_ISSUERS[1]
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (left@ == right@ ||
+        ((left@ == PUBLIC_ISSUERS[0]@ || left@ == PUBLIC_ISSUERS[1]@)
+        && (right@ == PUBLIC_ISSUERS[0]@ || right@ == PUBLIC_ISSUERS[1]@))),
+))]
+pub fn same_issuer(left: &str, right: &str) -> bool {
+    left == right || (public_issuer(left) && public_issuer(right))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (same_origin && same_issuer)))]
+pub fn grant_provider(same_origin: bool, same_issuer: bool) -> bool {
+    same_origin && same_issuer
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (same_slug && same_origin)))]
+pub fn catalog_destination(same_slug: bool, same_origin: bool) -> bool {
+    same_slug && same_origin
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (same_origin && valid_secret)))]
+pub fn hosted_link(same_origin: bool, valid_secret: bool) -> bool {
+    same_origin && valid_secret
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (1 <= length <= 255)))]
+pub fn login_subject(length: usize) -> bool {
+    (1..=255).contains(&length)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (length <= 16384)))]
+pub fn identity_token(length: usize) -> bool {
+    length <= 16384
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(needs => ensures needs == (write && !actor)))]
+pub fn needs_login(write: bool, actor: bool) -> bool {
+    write && !actor
+}
+
+pub enum DeleteScope {
+    Registered,
+    BrowserOnly,
+    MissingCredential,
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    (r is BrowserOnly) == (delete && !registered),
+    (r is MissingCredential) == (delete && registered && !credential),
+    (r is Registered) == (!delete || (registered && credential)),
+))]
+pub fn proxy_delete(delete: bool, registered: bool, credential: bool) -> DeleteScope {
+    if delete && !registered {
+        DeleteScope::BrowserOnly
+    } else if delete && !credential {
+        DeleteScope::MissingCredential
+    } else {
+        DeleteScope::Registered
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (valid_length(Text::Organization, value.spec_bytes().len()) &&
+           forall|k:int| 0 <= k < value.spec_bytes().len() ==> valid_byte(Text::Organization, k, #[trigger] value.spec_bytes()[k])),
+))]
+pub(crate) fn org_id(value: &str) -> bool {
+    valid_text(Text::Organization, value.as_bytes())
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (valid_length(Text::State, value.spec_bytes().len()) &&
+           forall|k:int| 0 <= k < value.spec_bytes().len() ==> valid_byte(Text::State, k, #[trigger] value.spec_bytes()[k])),
+))]
+pub(crate) fn valid_state(value: &str) -> bool {
+    valid_text(Text::State, value.as_bytes())
+}
+
+pub struct CookieFlags {
+    pub prefix: &'static str,
+    pub secure: &'static str,
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(flags => ensures
+    flags.prefix@ == if tls {"__Host-chrono-"@} else {"chrono-"@},
+    flags.secure@ == if tls {"; Secure"@} else {""@},
+))]
+pub fn cookie_flags(tls: bool) -> CookieFlags {
+    if tls {
+        CookieFlags {
+            prefix: "__Host-chrono-",
+            secure: "; Secure",
+        }
+    } else {
+        CookieFlags {
+            prefix: "chrono-",
+            secure: "",
+        }
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(locale => ensures
+    registered ==> (requested matches Some(code) ==> locale == code),
+    !registered || requested.is_none() ==> locale == default,
+))]
+pub fn account_language<T>(requested: Option<T>, registered: bool, default: T) -> T {
+    match requested {
+        Some(code) if registered => code,
+        _ => default,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (length >= 12 + 16)))]
+pub fn sealed_cookie(length: usize) -> bool {
+    length >= 28
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (expiry > now)))]
+pub fn unexpired(expiry: u64, now: u64) -> bool {
+    expiry > now
+}
+
+/// Distinguish an absent optional header from multiple conflicting credentials.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result.is_none() == duplicate, !duplicate ==> result == Some(first),
+))]
+pub fn optional_header<T>(first: Option<T>, duplicate: bool) -> Option<Option<T>> {
+    if duplicate {
+        None
+    } else {
+        Some(first)
+    }
+}
+
+/// Both halves must be configured before an Origin or a session is consumed.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result.is_some() == (service.is_some() && browser.is_some() && hosted),
+    result matches Some((s, b)) ==> service == Some(s) && browser == Some(b),
+))]
+pub fn setup_binding<S, B>(service: Option<S>, browser: Option<B>, hosted: bool) -> Option<(S, B)> {
+    match (service, browser) {
+        (Some(service), Some(browser)) if hosted => Some((service, browser)),
+        _ => None,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (subject@ == requested@),
+))]
+pub fn setup_subject(subject: &String, requested: &String) -> bool {
+    String::eq(subject, requested)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(selected => ensures
+    selected.is_some() == same_origin, same_origin ==> selected == Some(issuer),
+))]
+pub fn registration_issuer(issuer: &str, same_origin: bool) -> Option<&str> {
+    if same_origin {
+        Some(issuer)
+    } else {
+        None
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result.is_some() == (candidate matches Some(lang) && lang.len() < 24),
+    result.is_some() ==> result == candidate,
+))]
+pub fn flow_language(candidate: Option<&str>) -> Option<&str> {
+    match candidate {
+        Some(lang) if lang.len() < 24 => Some(lang),
+        _ => None,
+    }
+}
+
+/// Return a prefix of at most 120 Unicode scalar values, even for multibyte names.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result@ == value@.take(if value@.len() <= 120 { value@.len() as int } else { 120 }),
+))]
+pub fn display_chars(value: &str) -> Vec<char> {
+    let mut chars = value.chars();
+    let mut output = Vec::new();
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant output@.len() <= 120, output@.len() <= value@.len(),
+            output@ == value@.take(output@.len() as int),
+            vstd::std_specs::iter::IteratorSpec::remaining(&chars) == value@.skip(output@.len() as int),
+        decreases 120 - output@.len(),
+    ))]
+    while output.len() < 120 {
+        match chars.next() {
+            Some(c) => output.push(c),
+            None => return output,
+        }
+    }
+    output
+}

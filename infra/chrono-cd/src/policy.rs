@@ -1,0 +1,120 @@
+//! Decisions shared by release and deployment commands.
+
+#[cfg(verus_keep_ghost)]
+use vstd::prelude::*;
+
+#[cfg_attr(verus_keep_ghost, verus_spec)]
+pub const JS_MAX: i64 = 9_007_199_254_740_991;
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (app && project && owner_kind && owner_present && (!organization || owner_matches)
+        && 1 <= generation <= JS_MAX),
+))]
+pub fn identity(
+    app: bool,
+    project: bool,
+    owner_kind: bool,
+    owner_present: bool,
+    organization: bool,
+    owner_matches: bool,
+    generation: i64,
+) -> bool {
+    app && project
+        && owner_kind
+        && owner_present
+        && (!organization || owner_matches)
+        && (1..=JS_MAX).contains(&generation)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (allow && status == 404 && app_missing)))]
+pub fn missing(allow: bool, status: u32, app_missing: bool) -> bool {
+    allow && status == 404 && app_missing
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (!present || !web_matches || !api_matches),
+))]
+pub fn apply(present: bool, web_matches: bool, api_matches: bool) -> bool {
+    !present || !web_matches || !api_matches
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (0 <= previous < JS_MAX && actual as int == previous as int + 1),
+))]
+pub fn next_generation(previous: i64, actual: i64) -> bool {
+    (0..JS_MAX).contains(&previous) && actual == previous + 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (expected == actual && owner)))]
+pub fn same_rollout(expected: i64, actual: i64, owner: bool) -> bool {
+    expected == actual && owner
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures
+    r == (service_ready && 1 <= replicas <= JS_MAX && enough_ready && enough_updated
+        && ready_pods >= replicas && all_digests),
+))]
+pub fn service_replicas(
+    service_ready: bool,
+    replicas: i64,
+    enough_ready: bool,
+    enough_updated: bool,
+    ready_pods: i64,
+    all_digests: bool,
+) -> bool {
+    service_ready
+        && (1..=JS_MAX).contains(&replicas)
+        && enough_ready
+        && enough_updated
+        && ready_pods >= replicas
+        && all_digests
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (exact || registry_digest || runtime_digest)))]
+pub fn pod_digest(exact: bool, registry_digest: bool, runtime_digest: bool) -> bool {
+    exact || registry_digest || runtime_digest
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (phase && serving)))]
+pub fn route_serving(phase: bool, serving: bool) -> bool {
+    phase && serving
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (reference && digest)))]
+pub fn live_image(reference: bool, digest: bool) -> bool {
+    reference && digest
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (count == 1 && registered)))]
+pub fn scoped_service(count: u32, registered: bool) -> bool {
+    count == 1 && registered
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(r => ensures r == (count == 1 && identified && !duplicate)))]
+pub fn scoped_operation(count: u32, identified: bool, duplicate: bool) -> bool {
+    count == 1 && identified && !duplicate
+}
+
+pub enum CreateHint {
+    CheckGrant,
+    CheckQuota,
+    Other,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(h => ensures
+    (h is CheckGrant) == (create && (status == 400 || status == 501)),
+    (h is CheckQuota) == (create && status == 409 && quota),
+    (h is Other) == (!create || (status != 400 && status != 501 && (status != 409 || !quota))),
+))]
+pub fn create_hint(create: bool, status: u16, quota: bool) -> CreateHint {
+    match (create, status, quota) {
+        (true, 400 | 501, _) => CreateHint::CheckGrant,
+        (true, 409, true) => CreateHint::CheckQuota,
+        _ => CreateHint::Other,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (!bound || ready)))]
+pub fn redis_available(bound: bool, ready: bool) -> bool {
+    !bound || ready
+}

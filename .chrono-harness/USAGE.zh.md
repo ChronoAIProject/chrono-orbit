@@ -1,0 +1,102 @@
+# 使用说明
+
+[English](USAGE.md) · **简体中文**
+
+在仓库根目录运行 `mise trust` 和 `mise run harness-setup`。每次安装和每个需要工具的干净 CI 作业都会为所需命令选择最新公开正式版，核对两个平台的摘要并验证本机二进制。Rust 和 Verus 使用 [mise 配方](../.config/mise/conf.d/chrono-harness.toml)中的配套版本。用 `mise current` 查看实际版本。两次安装之间如有新发行，版本可能不同。
+
+查询或校验失败时，安装停止并保留上次成功的选版。排除故障后重新运行安装。要恢复仓库固定版本，按下文用 Copier 将默认通道改为 `pinned`，再运行安装。Copier 模板本身单独升级。
+
+### 提交第一张配置 PR
+
+新仓只有一个无父提交时，在检出根目录完成设置，然后以远端默认分支为起点建立第一棵集成工作树。
+
+```sh
+mise exec -- chrono-worktree start --host-root . --config .chrono-harness/worktree.json --kind integration --name first-setup --path ../first-setup
+cd ../first-setup
+mise trust
+mise run harness-setup
+```
+
+将生成的宿主配置提交到这棵工作树，并向默认分支提出 PR。有了后继提交之后，创建工作树会使用登记的工作流目标。
+
+### 更新上游模板
+
+本应用通过 `template-answers.yml` 采用已发布的 Copier 版本。[Copier 正式发行](https://github.com/chrono-harness/chrono-harness-copier/releases)
+
+从应用的最新 `dev` 创建 integration 分支，将命令中的标签替换为本次选定的正式版本。用旧发行版、新发行版和宿主文件处理冲突，保留本仓的仓库绑定、已登记的 `check`、双语内容以及 npm 和 Cargo 依赖更新。
+
+```sh
+uvx --from copier==9.19.1 copier update --defaults --vcs-ref v0.2.10 \
+  --answers-file .chrono-harness/template-answers.yml
+mise run harness-setup
+```
+
+### 保存各工具的版本选择
+
+首次准备完成后，在干净的 Git 工作区运行 Copier 更新。下面的命令把仓库默认值设为最新测试版，让 `chrono-pr` 跟随最新正式版，并把 `chrono-diagnostics` 固定到 `v0.1.0`。其余已选工具跟随仓库默认值。
+
+```sh
+uvx --from copier==9.19.1 copier update --defaults --vcs-ref :current: \
+  --answers-file .chrono-harness/template-answers.yml \
+  -d tool_install_channels=preview \
+  -d 'tool_versions={"chrono-pr":"stable","chrono-diagnostics":"v0.1.0"}'
+mise run harness-setup
+```
+
+将答案和生成文件一并提交。干净 CI 使用相同的安装器和通道选择。`tool_versions` 的键是工具命令名，每个值都可以是 `stable`、`preview` 或精确的发行标签。`tool_install_channels` 还支持 `pinned`，用来读取仓库的固定配方。[固定配方](../.config/mise/conf.d/chrono-harness.toml)
+
+要临时让全部已选组织工具跟随最新测试版，在仓库根目录运行 `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`。下次运行普通的 `mise run harness-setup` 会再次采用保存的逐工具选择和仓库默认值。`CHRONO_TOOL_CHANNEL` 也接受 `stable` 或完整标签；每个已选工具都须提供对应发行。用 `mise current` 查看实际安装的版本。
+
+在 mise 配置的 `[settings]` 中设置 `disable_tools = ["http:chrono-cache"]` 可停用对应工具，再次运行安装即生效。
+
+首次准备宿主使用 Git、mise 和系统命令。模板会从 origin 识别 GitHub 仓库及其默认分支，再用本次核验过的 `chrono-host-bootstrap` 执行 `prepare-template`。若用户禁用该工具，首次准备仍会从随附配方临时安装一份，校验摘要并在用完后删除。
+
+本仓默认接纳全部上游规则，可在 `.chrono-harness/rules.json` 按 ID 选择。安装后即可从根 [CLAUDE.md](../CLAUDE.md) 阅读本仓选中的规则与追加说明；[英文规则](../CLAUDE.en.md)使用上游对应的译文。
+
+用 `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` 查询指定提交的 GitHub 状态。操作 PR 时，如果本仓还有其他本地待办，工具会在标准错误流中附带一行提醒。无需单独查询。
+
+chrono-pr 的仓库和目标分支来自 origin。平台提供的事件或 Git 远端 HEAD 决定默认分支。PR 查询的必需检查与时限可在 `.chrono-harness/pr-policy.json` 配置。
+
+新建 GitHub Issue 即可使用随仓路线图。默认的 Issue 和里程碑工作流跟随本仓默认分支；登记 `.chrono-harness/release.json` 的 `version` 后，路线图可按该版本归集事项。
+
+本地检查使用 runner 保管原件的仓库，可在首次 setup 并提交宿主配置后，从仓库根目录运行以下命令。选装后再次运行 `mise run harness-setup`，将生成的宿主保留策略提交到仓库。
+
+```sh
+uvx --from copier==9.19.1 copier update --defaults --vcs-ref :current: --answers-file .chrono-harness/template-answers.yml -d local_check_retention=true
+```
+
+若最后一次成功的本地完整检查报告也应到期，在同一条命令加上 `-d 'expire_local_check_slots=[".chrono-harness/state/collection/check.json"]'`，将示例路径换成本仓登记的实际报告路径。默认列表为空。需要长期使用的结果应在窗口内转入持久存储。
+
+<a id="rust-verus"></a>
+
+## Rust 业务验证
+
+每项 Rust 业务判断，先写明调用方在成功、拒绝及边界输入下可以观察到的结果，再在实际执行判断的生产函数上用 `ensures` 表达这些结果。例如分页契约约定页长为零时返回空页和空游标。需要 HTTP、数据库或外部服务时，把它们提供的事实传给已验证的判断函数，并用行为测试核对事实的取得和结果的使用。
+
+在 `.chrono-harness/FILEMAP.json` 将生产源码绑定到证明根及其测试计划，在 `.chrono-harness/projects.json` 登记带 `--no-cheating` 和 `--no-external-by-default` 的 Verus 操作，并在该生产项目或脚本的测试计划中调度它。已有证明根覆盖该函数时可复用同一操作。对已提交的候选运行 `mise exec -- chrono-harness check`。交付时给出变更的生产函数、它保证的业务结果、对应的操作及实际通过的验证结果。
+
+公共库 [chrono-app-runtime](https://github.com/ChronoAIProject/chrono-app-runtime/tree/52d947849e89f43cd702556e1184dd4afe92a28c) 在独立仓库维护源码、测试、编译失败反例，以及按需刷新、定时快照、命令、流程和 Summer 生命周期五项严格 Verus 验证。库仓维护[两套 Summer 应用](https://github.com/ChronoAIProject/chrono-app-runtime/blob/52d947849e89f43cd702556e1184dd4afe92a28c/summer.zh.md)和三组组合演练。模板验证[实际调用](../api/src/identity.rs)、共享连接和关停。升级时依据 [API 锁文件](../api/Cargo.lock) 核对库仓正式版提交及其验证结果，按[本地实验说明](../docs/reliability-lab.zh.md)复验同版发货程序。
+
+[实验发压工具](../docs/reliability-lab.zh.md)使用 `lab-load` 作用域。实验脚本的命令边界用 `mise run app-dev lab-selftest` 离线验证。真实服务的写入只在独立实验环境运行。
+
+API 和部署规范的测试计划分别用已安装的 `chrono-judge-registration rust-contracts .chrono-harness/config.json api` 和 `deploy-spec` 作用域检查生产函数。变更项目、测试计划或文件登记时，`validate.rust-contract-inventory` 会核对完整登记。新增 Rust 生产单元时，在其正常测试计划中登记该单元的契约检查，并为其生产源码登记相应的测试边。
+
+看到 `missing a production Verus ensures contract` 时，从诊断中的文件、行号和函数名找到判断。可以在生产函数上使用 `#[cfg_attr(verus_keep_ghost, verus_spec(...))]`，也可以在 `verus! { ... }` 中直接写 `ensures`。看到 `register the production source` 时，核对该函数所在源码、证明根、Verus 操作及测试计划之间的登记关系。
+
+在仅负责外部调用、协议转换或框架转发的函数声明旁，写一行 `// verus-boundary <sha256> <理由>`。摘要取自该函数的 CI 诊断；理由写明具体外部操作或所调用的已验证判断。例如 `Store::threads` 的注释说明它通过 MongoDB 驱动创建讨论索引。函数发生实质修改后，核对其中的业务判断与行为测试，再更新注释中的摘要。
+
+列表处理函数把已排序的记录和页长传给 `api/src/pagination.rs`。`verify.pagination` 证明函数按页长保留输入前缀，仅在前缀非空且还有记录时返回末项下标。页长为零时返回空页和空游标。讨论区话题和评论传入页长 20，从返回的下标取得记录 ID。MongoDB 查询顺序和 HTTP 响应由 API 行为测试验收。
+
+服务账号授权复用已登记的 `verify.proxy-condition` 操作和 `api/src/permissions/decision.rs` 中的生产函数。证明覆盖个人管理员判定、候选与版本要求、更新一项账号记录。证明以站点已验证 NyxID 签名、防重放与委托查询结果、按同一动作和主体查询策略、以及以 MongoDB 版本条件写入为前提。HTTP 测试覆盖这些边界。
+
+## 依赖更新
+
+模板每天检查 GitHub Actions、网页 npm 包（含 Assistant SDK 标签）和 API 的 Cargo 依赖，更新目标是仓库当前的默认分支。在 GitHub 仓库设置中开启 **Allow auto-merge**，并为该分支指定实际 PR 状态检查为必需，Dependabot PR 便会在检查通过后自动合并。
+
+在新仓运行首次 `mise run harness-setup`，提交生成的仓库和分支设置，再调整依赖更新。Copier 的 `dependabot_updates` 接受原生 v2 更新列表。每项使用 `package-ecosystem`、`directory` 或 `directories` 和 `schedule`；例如将现有 `schedule.interval` 从 `daily` 改为 `weekly`。将你要采用的完整列表写入一个 YAML 数据文件，顶层字段为 `dependabot_updates`，然后运行：
+
+```sh
+uvx --from copier==9.19.1 copier update --defaults --vcs-ref :current: --answers-file .chrono-harness/template-answers.yml --data-file updates.yml
+```
+
+要保留依赖更新 PR 并手动合并，在数据文件中设置 `dependabot_auto_merge: false`。要停用定期版本更新，设置 `dependabot_updates: []`。检查并提交生成的 `.github/dependabot.yml`、`.github/workflows/dependabot-auto-merge.yml` 和模板答案的变更。GitHub 的安全更新可在仓库设置中单独管理。
