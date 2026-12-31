@@ -310,6 +310,17 @@ pub fn public_issuer(issuer: &str) -> bool {
     issuer == PUBLIC_ISSUERS[0] || issuer == PUBLIC_ISSUERS[1]
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(canonical => ensures
+    canonical@ == if issuer@ == PUBLIC_ISSUERS[1]@ { PUBLIC_ISSUERS[0]@ } else { issuer@ },
+))]
+pub fn canonical_issuer(issuer: &str) -> &str {
+    if public_issuer(issuer) {
+        PUBLIC_ISSUERS[0]
+    } else {
+        issuer
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (left@ == right@ ||
         ((left@ == PUBLIC_ISSUERS[0]@ || left@ == PUBLIC_ISSUERS[1]@)

@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "repository": "ChronoAIProject/chrono-app-template",
+  "repository": "ChronoAIProject/chrono-orbit",
   "requirements": [
     {
       "id": "template/install-new-template-host",
@@ -93,6 +93,30 @@
         "A configured confidential OAuth client supports authorization code with PKCE, displays the verified subject and signs out. An unconfigured fork links to setup.",
         "NyxID discovers public and proxy-authorized operations from the registered OpenAPI URL. Browser-session-only operations remain in the full HTTP reference. An authorized agent can verify its subject and service ID and read the public discussion feed through its connection. A deployment may trust additional explicitly configured organization connections while retaining the connection shown on its account page."
       ]
+    },
+    {
+      "id": "orbit/company-binding",
+      "title": "Open a company for a selected NyxID organization",
+      "behavior": "A person may belong to several companies. Each company belongs to the verified issuer and one organization UUID. Current membership and roles come from NyxID on every request.",
+      "acceptance": [
+        "The localized companies page and listCompanies return the current person's active organizations, UUIDs, roles and existing bindings. Re-entering the account reloads the directory. Changes to names, slugs or the primary organization do not change bindings.",
+        "A browser session with a live personal grant or a trusted signed NyxID proxy identity with matching service-origin account:read delegation uses the same resource authorization. Only current personal administrators bind or manage. Members and viewers read their own companies. Missing and inaccessible organizations have the same response. Authority failure grants no access.",
+        "bindCompany commits the company and the administrator's request UUID together in one journaled majority MongoDB document. Concurrent independent bindings for one tenant have one winner. Replaying identical input returns its receipt. A different binding, payload or expected account conflicts. getCompanyBinding verifies only the original administrator's request, and an unconfirmed response never automatically issues another binding.",
+        "Each window opens an explicit organization UUID. Navigation cancels the previous request and discards late or mismatched data. Revoking one membership ends access to that company while other memberships and company records survive."
+      ]
+    },
+    {
+      "id": "orbit/monthly-budget",
+      "title": "Reserve and reconcile company spending",
+      "behavior": "A current personal administrator can use the company ledger or its NyxID operations getCompanyBudget and applyBudgetEntry. The first entry fixes the currency and monthly caps per company, department, project, employee and root task. All monetary amounts use integer minor units.",
+      "acceptance": [
+        "Issuer, bound organization UUID and YYYYMM select the journal. Two replicas competing for 70 of 100 can commit only one reservation. Settling 45 leaves 55 available. A new backend or a child task with the same root shares the cap.",
+        "The journal atomically appends one receipt with its expected revision. A replay by the original administrator with the original payload returns the same receipt. A different payload or administrator conflicts. Read the same month on an uncertain outcome.",
+        "Meter readings retain their individual units. A missing invoice does not release funds. Settlement records actual spend including overage. A zero invoice releases a hold. Refunds reference the settled invoice and cannot exceed the remaining charge.",
+        "The first implementation supports one currency per month, at most 2048 entries including a settlement slot for every pending reservation, and amounts representable exactly by both clients. It does not convert currencies, transfer charges across periods or infer payment from an external task."
+      ],
+      "requires": ["orbit/company-binding"],
+      "evidence": ["https://github.com/ChronoAIProject/chrono-orbit/issues/45"]
     },
     {
       "id": "app/discussions",

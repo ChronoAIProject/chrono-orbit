@@ -1,0 +1,396 @@
+//! One bounded, append-only book per issuer, organization and accounting month.
+//! Receipts are retained with the counters in the same atomic MongoDB write.
+use super::*;
+use crate::{budget_policy as policy, companies::CompanyAction};
+use axum::{
+    extract::{Path, Query},
+    http::Method,
+};
+use mongodb::{
+    bson::{doc, Document},
+    Collection,
+};
+use serde::{Deserialize, Serialize};
+use utoipa::{OpenApi, ToSchema};
+
+const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "budget_conflict");
+const FULL: ApiError = ApiError(StatusCode::CONFLICT, "budget_capacity");
+const LIMIT: ApiError = ApiError(StatusCode::CONFLICT, "budget_limit");
+const UNKNOWN: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "budget_unconfirmed");
+const BAD: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_budget");
+
+#[derive(OpenApi)]
+#[openapi(
+    paths(read, write),
+    components(schemas(
+        BudgetRequest,
+        BudgetEntry,
+        BudgetCommand,
+        BudgetLimits,
+        BudgetScope,
+        BudgetReceipt,
+        BudgetBook,
+        BudgetBalance
+    ))
+)]
+pub(crate) struct BudgetApi;
+
+// verus-boundary 2a1406d527d7dc5485cd3c6a4f971ea3a38bd83c11dc2ab24944526db873b0a3 Mounts both accounting operations and caps the HTTP body.
+pub fn routes() -> Router<App> {
+    Router::new()
+        .route(
+            "/api/v1/companies/{organization}/budget",
+            get(read).post(write),
+        )
+        .layer(axum::extract::DefaultBodyLimit::max(4096))
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct BudgetLimits {
+    company: i64,
+    department: i64,
+    project: i64,
+    employee: i64,
+    root: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct BudgetScope {
+    department: String,
+    project: String,
+    employee: String,
+    root: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, ToSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+enum BudgetCommand {
+    /// Caps apply per identifier at each layer, for the whole month.
+    Open {
+        currency: String,
+        limits: BudgetLimits,
+    },
+    /// Amounts are integer minor units, never floating point.
+    Reserve { scope: BudgetScope, amount: i64 },
+    /// The key is the original metering receipt. Unpriced usage leaves funds reserved.
+    Usage {
+        reservation: String,
+        unit: String,
+        quantity: i64,
+    },
+    /// The key is the original billing receipt. Zero closes an unused reservation.
+    Settle { reservation: String, amount: i64 },
+    /// The key is the refund receipt. Reference the original settlement, never the quote.
+    Refund { invoice: String, amount: i64 },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct BudgetEntry {
+    /// YYYYMM, scoped to this bound company.
+    period: u32,
+    /// Stable operation or source receipt identifier. Reuse it verbatim after uncertainty.
+    key: String,
+    command: BudgetCommand,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+struct BudgetRequest {
+    issuer: String,
+    subject: String,
+    entry: BudgetEntry,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, ToSchema)]
+struct BudgetBalance {
+    held: i64,
+    spent: i64,
+    available: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct BudgetReceipt {
+    revision: i64,
+    subject: String,
+    entry: BudgetEntry,
+    scope: Option<BudgetScope>,
+    hold_delta: i64,
+    cost_delta: i64,
+    balance: BudgetBalance,
+}
+
+#[derive(Default, Debug, Deserialize, Serialize, ToSchema)]
+struct BudgetBook {
+    revision: i64,
+    receipts: Vec<BudgetReceipt>,
+}
+
+#[derive(Deserialize)]
+struct Period {
+    period: u32,
+}
+
+// verus-boundary 1e53375f5b61262331d1fd4872365d67c5f1bbec483899174233b55d1f321d56 Decodes Unicode whitespace and control characters for reference.
+fn label(s: &str) -> bool {
+    policy::reference(s.len(), s.trim() == s && !s.chars().any(char::is_control))
+}
+
+impl BudgetBook {
+    // verus-boundary 08c712b6cce5f6f7356a171d6626d49d2d8c24c61ca22b875684a554e958b6c9 Looks up the referenced key in the MongoDB receipt sequence.
+    fn find(&self, key: &str) -> Option<&BudgetReceipt> {
+        self.receipts.iter().find(|r| r.entry.key == key)
+    }
+
+    // verus-boundary d6b97aaf7e9564b6a41be291c2e7ef5249370e9e494fabda19880ecb48a2701b Maps wire variants and linked BSON receipts into within_all, usage, settle and refund inputs.
+    fn deltas(&self, command: &BudgetCommand) -> Result<(BudgetScope, i64, i64)> {
+        use BudgetCommand::*;
+        match command {
+            Open { .. } => Err(CONFLICT),
+            Reserve { scope, amount } => {
+                if !policy::within_all(
+                    policy::positive(*amount),
+                    label(&scope.department),
+                    label(&scope.project),
+                    label(&scope.employee),
+                    label(&scope.root),
+                ) {
+                    return Err(BAD);
+                }
+                Ok((scope.clone(), *amount, 0))
+            }
+            Usage {
+                reservation,
+                unit,
+                quantity,
+            } => {
+                let hold = self.find(reservation).ok_or(CONFLICT)?;
+                if !policy::usage(hold.hold_delta, label(unit), *quantity) {
+                    return Err(BAD);
+                }
+                Ok((hold.scope.clone().ok_or(CONFLICT)?, 0, 0))
+            }
+            Settle {
+                reservation,
+                amount,
+            } => {
+                let hold = self.find(reservation).ok_or(CONFLICT)?;
+                let closed = self
+                    .receipts
+                    .iter()
+                    .any(|r| matches!(&r.entry.command,Settle{reservation:k,..} if k==reservation));
+                let (h, s) = policy::settle(hold.hold_delta, *amount, closed).ok_or(CONFLICT)?;
+                Ok((hold.scope.clone().ok_or(CONFLICT)?, h, s))
+            }
+            Refund { invoice, amount } => {
+                let bill = self.find(invoice).ok_or(CONFLICT)?;
+                let remaining = self
+                    .receipts
+                    .iter()
+                    .filter(|r| matches!(&r.entry.command,Refund{invoice:k,..} if k==invoice))
+                    .try_fold(bill.cost_delta, |sum, r| sum.checked_add(r.cost_delta))
+                    .ok_or(UNKNOWN)?;
+                let delta = policy::refund(remaining, *amount).ok_or(CONFLICT)?;
+                Ok((bill.scope.clone().ok_or(CONFLICT)?, 0, delta))
+            }
+        }
+    }
+
+    // verus-boundary 49d8525614a59093362fd0093ee9d372e35858b351b9ba7e8fd45e3bd35aae6e Decodes persisted dimensions into add_line and pending, calls limits, room, post and within_all, and encodes the receipt.
+    fn prepare(&self, subject: &str, entry: &BudgetEntry) -> Result<BudgetReceipt> {
+        use BudgetCommand::*;
+        let mut receipt = BudgetReceipt {
+            revision: self.revision.checked_add(1).ok_or(UNKNOWN)?,
+            subject: subject.to_owned(),
+            entry: entry.clone(),
+            scope: None,
+            hold_delta: 0,
+            cost_delta: 0,
+            balance: BudgetBalance::default(),
+        };
+        let Some(first) = self.receipts.first() else {
+            let Open {
+                currency,
+                limits: l,
+            } = &entry.command
+            else {
+                return Err(CONFLICT);
+            };
+            if !policy::limits(
+                currency.len() == 3 && currency.bytes().all(|b| b.is_ascii_uppercase()),
+                l.company,
+                l.department,
+                l.project,
+                l.employee,
+                l.root,
+            ) {
+                return Err(BAD);
+            }
+            receipt.balance.available = l.company;
+            return Ok(receipt);
+        };
+        let Open { limits, .. } = &first.entry.command else {
+            return Err(UNKNOWN);
+        };
+        let (scope, dh, ds) = self.deltas(&entry.command)?;
+        let mut totals = [(0i64, 0i64); 5];
+        let mut open = 0usize;
+        for r in &self.receipts {
+            let Some(s) = &r.scope else { continue };
+            open = policy::pending(open, r.hold_delta).ok_or(UNKNOWN)?;
+            let matched = [
+                true,
+                scope.department == s.department,
+                scope.project == s.project,
+                scope.employee == s.employee,
+                scope.root == s.root,
+            ];
+            for (same, (h, c)) in matched.into_iter().zip(&mut totals) {
+                (*h, *c) =
+                    policy::add_line(same, *h, *c, r.hold_delta, r.cost_delta).ok_or(UNKNOWN)?;
+            }
+        }
+        if !policy::room(self.receipts.len(), open, dh > 0, dh < 0) {
+            return Err(FULL);
+        }
+        let caps = [
+            limits.company,
+            limits.department,
+            limits.project,
+            limits.employee,
+            limits.root,
+        ];
+        let postings = std::array::from_fn::<_, 5, _>(|i| {
+            policy::post(caps[i], totals[i].0, totals[i].1, dh, ds)
+        });
+        let [a, b, c, d, e] = postings.map(|v| v.is_some());
+        if !policy::within_all(a, b, c, d, e) {
+            return Err(LIMIT);
+        }
+        let (held, spent, available) = postings[0].ok_or(LIMIT)?;
+        receipt.scope = Some(scope);
+        receipt.hold_delta = dh;
+        receipt.cost_delta = ds;
+        receipt.balance = BudgetBalance {
+            held,
+            spent,
+            available,
+        };
+        Ok(receipt)
+    }
+}
+
+// verus-boundary b1ff48963e261f11519f7fe89b4215aed6e64d3cbf6cca82af2b139396e3b204 Encodes the fixed BSON primary key using period and the verified tenant.
+fn key(issuer: &str, org: &str, period: u32) -> Result<Document> {
+    if !policy::period(period) {
+        return Err(BAD);
+    }
+    Ok(doc! {"issuer":issuer,"organizationId":org,"period":i64::from(period)})
+}
+
+// verus-boundary 762cc71bacaffc24303314b3c5971535a274b82ac35a42574f2fe0d340e5b730 Reads the scoped BSON book with majority read concern.
+async fn load(collection: &Collection<Document>, id: &Document) -> Result<BudgetBook> {
+    Ok(collection
+        .clone_with_type::<BudgetBook>()
+        .find_one(doc! {"_id":id})
+        .await?
+        .unwrap_or_default())
+}
+
+// verus-boundary 3fc9a6a3f6968db2ad728286cccb05afd81679b9e7f2cc42a236f382c1cde6bb Appends with an expected MongoDB revision and converts replay and write results to HTTP errors.
+async fn apply(
+    collection: &Collection<Document>,
+    id: &Document,
+    subject: &str,
+    entry: &BudgetEntry,
+) -> Result<BudgetReceipt> {
+    if !label(&entry.key) {
+        return Err(BAD);
+    }
+    let book = load(collection, id).await?;
+    if let Some(r) = book.find(&entry.key) {
+        if policy::replay(r.subject == subject, r.entry == *entry) {
+            return Ok(r.clone());
+        }
+        return Err(CONFLICT);
+    }
+    let next = book.prepare(subject, entry)?;
+    let update = doc! {"$inc":{"revision":1_i64},"$push":{"receipts":mongodb::bson::serialize_to_document(&next).map_err(|_|BAD)?}};
+    let written = collection
+        .update_one(doc! {"_id":id,"revision":book.revision}, update)
+        .upsert(book.revision == 0)
+        .await;
+    match written {
+        Ok(w) if w.modified_count == 1 || w.upserted_id.is_some() => return Ok(next),
+        Err(e) if !store::duplicate_key(&e) => return Err(UNKNOWN),
+        _ => {}
+    }
+    let current = load(collection, id).await?;
+    match current.find(&entry.key) {
+        Some(r) if policy::replay(r.subject == subject, r.entry == *entry) => Ok(r.clone()),
+        Some(_) => Err(CONFLICT),
+        None => Err(ApiError(StatusCode::CONFLICT, "budget_changed")),
+    }
+}
+
+/// Read an accounting month. Requires personal administrator access and current account:read delegation on the proxy.
+#[utoipa::path(get,path="/api/v1/companies/{organization}/budget",operation_id="getCompanyBudget",
+    security(("NyxIDProxy"=[]),("BrowserSession"=[])),
+    params(("organization"=String,Path),("period"=u32,Query,description="YYYYMM")),
+    responses((status=200,body=BudgetBook),(status=400,description="Invalid month"),(status=401,description="Sign in"),
+    (status=403,description="Administrator required"),(status=404,description="Company unavailable"),(status=409,description="Account changed"),(status=503,description="Unavailable")))]
+// verus-boundary 0776019fefe7d677ec33b8bc871c0a322772426102cdb1b65961b4cb01e33900 Resolves live company management access and serializes the majority read.
+async fn read(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+    Query(period): Query<Period>,
+) -> Result<Json<BudgetBook>> {
+    let member =
+        companies::authorize(&app, &headers, &Method::GET, &org, CompanyAction::Manage).await?;
+    let id = key(&member.issuer, &member.organization_id, period.period)?;
+    Ok(Json(
+        load(&app.store.durable_collection("companyBudgets"), &id).await?,
+    ))
+}
+
+/// Append a budget entry using a stable key. A lost response is recovered by reading the same month.
+#[utoipa::path(post,path="/api/v1/companies/{organization}/budget",operation_id="applyBudgetEntry",
+    security(("NyxIDProxy"=[]),("BrowserSession"=[])),
+    params(("organization"=String,Path)),request_body=BudgetRequest,
+    responses((status=200,body=BudgetReceipt),(status=400,description="Invalid entry"),(status=401,description="Sign in"),
+    (status=403,description="Administrator required"),(status=404,description="Company unavailable"),
+    (status=409,description="Limit, changed input, account or concurrent update"),(status=503,description="Unconfirmed. Read the same month before continuing.")))]
+// verus-boundary 63a5866a03b3c31d4853b838dc098d91d7e7fc6483faf39e70ce186c43d27c1e Resolves live company management access, checks same_account and forwards to the scoped MongoDB writer.
+async fn write(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path(org): Path<String>,
+    Json(input): Json<BudgetRequest>,
+) -> Result<Json<BudgetReceipt>> {
+    let member =
+        companies::authorize(&app, &headers, &Method::POST, &org, CompanyAction::Manage).await?;
+    if !company_policy::same_account(
+        input.issuer == member.issuer,
+        input.subject == member.subject,
+    ) {
+        return Err(CONFLICT);
+    }
+    let id = key(&member.issuer, &member.organization_id, input.entry.period)?;
+    Ok(Json(
+        apply(
+            &app.store.durable_collection("companyBudgets"),
+            &id,
+            &member.subject,
+            &input.entry,
+        )
+        .await?,
+    ))
+}
+
+#[cfg(test)]
+#[path = "../tests/budget.rs"]
+mod tests;

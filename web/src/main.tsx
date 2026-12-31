@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot } from 'react-dom/client'
-import { ArrowUpRight, BookOpen, CircleAlert, Command, MessagesSquare, PanelsTopLeft, SlidersHorizontal } from 'lucide-react'
+import { ArrowUpRight, BookOpen, Building2, CircleAlert, Command, MessagesSquare, PanelsTopLeft, SlidersHorizontal } from 'lucide-react'
 import '@fontsource-variable/mona-sans/wght.css'
 import '@fontsource-variable/geist/wght.css'
 import { AppPage } from './AppPage'
+import { CompaniesPage } from './CompaniesPage'
 import { LanguageSwitcher } from './LanguageSwitcher'
 import { Studio } from './Studio'
 import { useAccountShell } from './useAccountShell'
@@ -27,6 +28,7 @@ const draftKey = 'chrono-app:studio-draft'
 const languageKey = 'chrono-app:language'
 const pages = [
   { id: 'overview', icon: PanelsTopLeft },
+  { id: 'companies', icon: Building2 },
   { id: 'discussions', icon: MessagesSquare },
   { id: 'developers', icon: BookOpen },
   { id: 'studio', icon: SlidersHorizontal },
@@ -197,6 +199,7 @@ function Application() {
     </div></header>
     {shell.content ?? (page === 'discussions' ? <Discussions key={account.lastConfirmedSubject} locale={locale} pathname={location.pathname}
       sessionNotice={account.leaving ? 'signingOut' : account.session ? '' : account.error || 'checking'} />
+      : page === 'companies' ? <CompaniesPage locale={locale} account={account} />
       : section === 'developers' ? <DeveloperCenter locale={locale} topic={topic} onLanguage={selectLanguage} />
       : error !== null ? <main className="shell state-panel" role="alert"><CircleAlert size={25} /><h1>{t.unavailable}</h1>
         <p>{typeof error === 'number' ? t.http.replace('{status}', String(error)) : t[error]}</p>

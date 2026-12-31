@@ -1,0 +1,69 @@
+.companies {
+  flex: 1;
+  max-width: 960px;
+  padding-block: clamp(32px, 6vw, 76px);
+  overflow-wrap: anywhere;
+}
+.companies h1 {
+  font-size: clamp(30px, 4vw, 46px);
+  letter-spacing: -.045em;
+  line-height: 1.16;
+  font-weight: 590;
+  margin-bottom: 12px;
+}
+.companies p, .company-list span, .companies dt { color: var(--muted); }
+.companies code { color: var(--muted); font: 13px/1.6 var(--font-mono, monospace); }
+.company-toolbar, .company-actions { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+.company-toolbar { margin-bottom: 20px; }
+.company-toolbar > button { margin-inline-start: auto; }
+.company-link, .company-notice a {
+  background: none;
+  border: none;
+  color: var(--text-accent);
+  padding: 8px 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.company-link:hover, .company-notice a:hover { text-decoration: underline; }
+.company-list { margin: 32px 0; list-style: none; padding: 0; border-block-start: 1px solid var(--line); }
+.company-list li > :is(a, div) {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) minmax(110px, 15%) 180px;
+  gap: 14px;
+  align-items: center;
+  padding: 22px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.company-list a:hover { background: var(--panel); }
+.company-list strong { font-size: 19px; font-weight: 580; margin-inline-end: 10px; }
+.company-list code { display: block; margin-top: 4px; }
+.company-list .company-action { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.company-list a .company-action, .company-list li > * > svg { color: var(--text-accent); }
+.company-detail dl, .company-bind form, .company-bind [role="status"] { max-width: 660px; margin-top: 30px; }
+.company-detail dl > div { display: grid; grid-template-columns: 30% 1fr; padding-block: 16px; border-bottom: 1px solid var(--line); }
+.company-bind form, .company-bind [role="status"] { display: grid; gap: 14px; }
+.company-bind label { font-size: 16px; font-weight: 550; }
+.company-bind input {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--fg);
+}
+.company-bind input:read-only { color: var(--muted); }
+.company-notice { border-inline-start: 3px solid var(--text-accent); padding: 10px 16px; background: var(--panel); }
+.companies .primary-button { width: fit-content; margin-top: 15px; }
+.company-actions .primary-button { margin-top: 0; }
+.companies button:disabled { cursor: default; opacity: .65; }
+@media (max-width: 740px) {
+  .company-list li > :is(a, div) { grid-template-columns: 1fr auto; gap: 9px; padding: 18px 0; }
+  .company-list li > * > svg { display: none; }
+  .company-list li > * > div { grid-column: 1 / -1; }
+  .company-detail dl > div { grid-template-columns: 1fr; gap: 4px; }
+}
+@media (max-width: 600px) {
+  .portal-header .main-nav { overflow-x: auto; }
+  .portal-header .main-nav a { flex: none; }
+}
