@@ -38,7 +38,9 @@ fn proxy_until(expires: u64) -> HeaderMap {
 
 type Calls = Arc<Mutex<Vec<(M, String)>>>;
 type Writes = Arc<Mutex<Vec<String>>>;
-async fn bound() -> (
+async fn bound(
+    uri: String,
+) -> (
     App,
     MockServer,
     Arc<Mutex<&'static str>>,
@@ -97,10 +99,7 @@ async fn bound() -> (
         ("NYXID_JWT_ISSUER".into(), ISSUER.into()),
         ("NYXID_JWT_AUDIENCE".into(), ORIGIN.into()),
         ("NYXID_JWKS_URL".into(), format!("{ISSUER}/keys")),
-        (
-            "MONGODB_URI".into(),
-            std::env::var("TEST_MONGODB_URI").unwrap(),
-        ),
+        ("MONGODB_URI".into(), uri),
         (
             "MONGODB_DATABASE".into(),
             format!("blueprint_channels_{}", ObjectId::new()),
@@ -173,7 +172,7 @@ async fn bound() -> (
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn blueprint_company_authorization_and_receipts_match_across_both_channels() {
-    let (app, _provider, role, _, _, _) = bound().await;
+    let (app, _provider, role, _, _, _) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
     let config = app.browser.as_ref().unwrap();
     let browser_headers = || browser(&app, ACCOUNT, Some("g".into()));
     let root = format!("/api/v1/companies/{ORG}/blueprint");
@@ -339,7 +338,8 @@ async fn blueprint_company_authorization_and_receipts_match_across_both_channels
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn blueprint_replays_recorded_codex_turns_through_browser_and_proxy() {
-    let (app, _provider, _, calls, writes, _) = bound().await;
+    let (app, _provider, _, calls, writes, _) =
+        bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
     let admin = browser(&app, ACCOUNT, Some("g".into()));
     let root = format!("/api/v1/companies/{ORG}/blueprint");
     let stored = app.store.durable_collection("orbitBlueprints");
@@ -538,7 +538,10 @@ async fn blueprint_replays_recorded_codex_turns_through_browser_and_proxy() {
 #[ignore = "requires TEST_MONGODB_URI backed by a replica set"]
 async fn blueprint_one_wait_reads_the_committed_draft_and_rechecks_current_role() {
     use crate::blueprint::plan_tests::{answer, proposal};
-    let (app, _provider, role, _, _, subscribed) = bound().await;
+    let uri = std::env::var("TEST_MONGODB_STREAM_URI")
+        .or_else(|_| std::env::var("TEST_MONGODB_URI"))
+        .unwrap();
+    let (app, _provider, role, _, _, subscribed) = bound(uri).await;
     let admin = browser(&app, ACCOUNT, Some("g".into()));
     let root = format!("/api/v1/companies/{ORG}/blueprint");
     let commit = |revision: usize, change: Value| {
