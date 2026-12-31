@@ -1,0 +1,325 @@
+[
+  {
+    "input": {
+      "job": {
+        "request": {
+          "synthetic": true,
+          "mode": "blank",
+          "base": null,
+          "instruction": null,
+          "goal": {
+            "mission": "为三类客户提供咨询",
+            "product": "咨询报告",
+            "customers": [
+              "企业",
+              "学校",
+              "社区"
+            ],
+            "jurisdiction": "SG",
+            "timezone": "Asia/Singapore",
+            "resources": [
+              "研究员",
+              "复核员"
+            ],
+            "reserved": [
+              "签约"
+            ],
+            "currency": "SGD",
+            "budgetMinor": 5000,
+            "minMinor": 2000,
+            "maxMinor": 3000,
+            "reviewer": "合成复核人",
+            "qualification": true,
+            "allowedPermissions": [
+              "read"
+            ],
+            "requestedPermissions": [
+              "read"
+            ]
+          }
+        }
+      },
+      "baseline": null,
+      "objects": []
+    },
+    "outline": {
+      "assumptions": [
+        "待验证：2000至3000新分是单份报告的支出区间。"
+      ],
+      "charter": "在新加坡（SG）为企业、学校和社区交付咨询报告。月预算为5000新分（SGD）。签约为保留事项。",
+      "metric": "每月首次复核通过率至少90%，以当月首次送审报告为分母。",
+      "operator": "研究员负责澄清需求、整理资料和撰写报告，向合成复核人汇报。",
+      "reviewer": "合成复核人独立核对证据、建议和预算，决定是否最终验收。",
+      "sample": "虚构案例：社区委托评估活动时段，报告估算2500新分，复核通过后由复核人验收。",
+      "services": [
+        "资料查阅",
+        "咨询报告撰写",
+        "独立复核"
+      ],
+      "skills": [
+        "研究员：需求梳理、证据整理、报告写作",
+        "复核员：证据核验、预算核对、验收判断"
+      ],
+      "steps": [
+        "确认客户需求和报告范围。",
+        "查阅资料并记录来源。",
+        "起草报告并核对当月预算余额。",
+        "由复核人独立审查。",
+        "研究员处理复核意见。",
+        "由复核人最终验收。"
+      ],
+      "team": "咨询报告组，由研究员和复核员组成，按新加坡时区协作。"
+    },
+    "counts": {
+      "model": "gpt-6.2-sol",
+      "turns": 1,
+      "usage": [
+        {
+          "input_tokens": 9700,
+          "cached_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 354,
+          "reasoning_output_tokens": 0
+        }
+      ],
+      "tools": [],
+      "diagnostics": 2
+    }
+  },
+  {
+    "input": {
+      "job": {
+        "request": {
+          "synthetic": true,
+          "mode": "template",
+          "base": 3,
+          "instruction": null,
+          "goal": {
+            "mission": "为三类客户提供咨询",
+            "product": "咨询报告",
+            "customers": [
+              "企业",
+              "学校",
+              "社区"
+            ],
+            "jurisdiction": "SG",
+            "timezone": "Asia/Singapore",
+            "resources": [
+              "研究员",
+              "复核员"
+            ],
+            "reserved": [
+              "签约"
+            ],
+            "currency": "SGD",
+            "budgetMinor": 5000,
+            "minMinor": 2000,
+            "maxMinor": 3000,
+            "reviewer": "合成复核人",
+            "qualification": true,
+            "allowedPermissions": [
+              "read"
+            ],
+            "requestedPermissions": [
+              "read"
+            ]
+          }
+        }
+      },
+      "baseline": {
+        "assumptions": [
+          "待验证：2000至3000新分是单份报告的支出区间。"
+        ],
+        "charter": "在新加坡（SG）为企业、学校和社区交付咨询报告。月预算为5000新分（SGD）。签约为保留事项。",
+        "metric": "每月首次复核通过率至少90%，以当月首次送审报告为分母。",
+        "operator": "研究员负责澄清需求、整理资料和撰写报告，向合成复核人汇报。",
+        "reviewer": "合成复核人独立核对证据、建议和预算，决定是否最终验收。",
+        "sample": "虚构案例：社区委托评估活动时段，报告估算2500新分，复核通过后由复核人验收。",
+        "services": [
+          "资料查阅",
+          "咨询报告撰写",
+          "独立复核"
+        ],
+        "skills": [
+          "研究员：需求梳理、证据整理、报告写作",
+          "复核员：证据核验、预算核对、验收判断"
+        ],
+        "steps": [
+          "确认客户需求和报告范围。",
+          "查阅资料并记录来源。",
+          "起草报告并核对当月预算余额。",
+          "由复核人独立审查。",
+          "研究员处理复核意见。",
+          "由复核人最终验收。"
+        ],
+        "team": "咨询报告组，由研究员和复核员组成，按新加坡时区协作。"
+      },
+      "objects": [
+        "咨询报告"
+      ]
+    },
+    "outline": {
+      "assumptions": [
+        "待验证：2000至3000新分为单份报告的支出区间。"
+      ],
+      "charter": "在新加坡（SG）为企业、学校和社区交付咨询报告。月预算为5000新分（SGD）。签约为保留事项。",
+      "metric": "每月首次复核通过率至少90%，以当月首次送审的报告数为分母。",
+      "operator": "研究员澄清客户需求、查阅资料并撰写报告，向合成复核人汇报。",
+      "reviewer": "合成复核人独立核验报告证据、建议和预算，决定是否最终验收。",
+      "sample": "虚构案例中，社区请团队评估活动时段。报告估算2500新分，经独立复核后由复核人验收。",
+      "services": [
+        "只读资料查阅",
+        "咨询报告撰写",
+        "独立复核"
+      ],
+      "skills": [
+        "研究员具备需求梳理、证据整理和报告写作技能。",
+        "复核员具备证据核验、预算核对和验收判断技能。"
+      ],
+      "steps": [
+        "确认客户需求和报告范围。",
+        "查阅资料并记录来源。",
+        "起草报告并核对当月预算余额。",
+        "由复核人独立审查报告。",
+        "研究员处理复核意见。",
+        "由复核人决定是否最终验收。"
+      ],
+      "team": "咨询报告组由研究员和复核员组成，按新加坡时区协作。"
+    },
+    "counts": {
+      "model": "gpt-6.2-sol",
+      "turns": 1,
+      "usage": [
+        {
+          "input_tokens": 10066,
+          "cached_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 389,
+          "reasoning_output_tokens": 0
+        }
+      ],
+      "tools": [],
+      "diagnostics": 2
+    }
+  },
+  {
+    "input": {
+      "job": {
+        "request": {
+          "synthetic": true,
+          "mode": "dialogue",
+          "base": 6,
+          "instruction": "在独立复核前增加一次预算复查，并在交付后跟踪三类客户满意度。",
+          "goal": {
+            "mission": "为三类客户提供咨询",
+            "product": "咨询报告",
+            "customers": [
+              "企业",
+              "学校",
+              "社区"
+            ],
+            "jurisdiction": "SG",
+            "timezone": "Asia/Singapore",
+            "resources": [
+              "研究员",
+              "复核员"
+            ],
+            "reserved": [
+              "签约"
+            ],
+            "currency": "SGD",
+            "budgetMinor": 5000,
+            "minMinor": 2000,
+            "maxMinor": 3000,
+            "reviewer": "合成复核人",
+            "qualification": true,
+            "allowedPermissions": [
+              "read"
+            ],
+            "requestedPermissions": [
+              "read"
+            ]
+          }
+        }
+      },
+      "baseline": {
+        "assumptions": [
+          "待验证：2000至3000新分为单份报告的支出区间。"
+        ],
+        "charter": "在新加坡（SG）为企业、学校和社区交付咨询报告。月预算为5000新分（SGD）。签约为保留事项。",
+        "metric": "每月首次复核通过率至少90%，以当月首次送审的报告数为分母。",
+        "operator": "研究员澄清客户需求、查阅资料并撰写报告，向合成复核人汇报。",
+        "reviewer": "合成复核人独立核验报告证据、建议和预算，决定是否最终验收。",
+        "sample": "虚构案例中，社区请团队评估活动时段。报告估算2500新分，经独立复核后由复核人验收。",
+        "services": [
+          "只读资料查阅",
+          "咨询报告撰写",
+          "独立复核"
+        ],
+        "skills": [
+          "研究员具备需求梳理、证据整理和报告写作技能。",
+          "复核员具备证据核验、预算核对和验收判断技能。"
+        ],
+        "steps": [
+          "确认客户需求和报告范围。",
+          "查阅资料并记录来源。",
+          "起草报告并核对当月预算余额。",
+          "由复核人独立审查报告。",
+          "研究员处理复核意见。",
+          "由复核人决定是否最终验收。"
+        ],
+        "team": "咨询报告组由研究员和复核员组成，按新加坡时区协作。"
+      },
+      "objects": [
+        "咨询报告"
+      ]
+    },
+    "outline": {
+      "assumptions": [
+        "待验证：2000至3000新分可能是单份报告的支出区间。"
+      ],
+      "charter": "在新加坡（SG）为企业、学校和社区交付咨询报告。月预算为5000新分（SGD）。签约为保留事项。",
+      "metric": "每月首次复核通过率至少90%，分母为当月首次送审的报告数。",
+      "operator": "研究员澄清需求、只读查阅资料、撰写报告并跟踪满意度，向合成复核人汇报。",
+      "reviewer": "合成复核人独立核验报告证据、建议和预算，决定是否最终验收。",
+      "sample": "虚构社区报告估算2500新分，经预算复查、独立复核和验收后交付，随后记录社区满意度反馈。",
+      "services": [
+        "只读资料查阅",
+        "咨询报告撰写",
+        "预算复查",
+        "独立复核",
+        "满意度跟踪"
+      ],
+      "skills": [
+        "研究员具备需求梳理、证据整理、报告写作和反馈记录技能。",
+        "复核员具备证据核验、预算核对和验收判断技能。"
+      ],
+      "steps": [
+        "确认客户需求和报告范围。",
+        "只读查阅资料、记录来源并起草报告。",
+        "送审前复查预计支出与当月剩余预算。",
+        "由合成复核人独立审查报告。",
+        "研究员处理复核意见。",
+        "由合成复核人决定是否最终验收。",
+        "交付已验收的报告。",
+        "交付后分别跟踪企业、学校和社区满意度。"
+      ],
+      "team": "咨询报告组由研究员和复核员组成，按新加坡时区协作。"
+    },
+    "counts": {
+      "model": "gpt-6.2-sol",
+      "turns": 1,
+      "usage": [
+        {
+          "input_tokens": 10114,
+          "cached_input_tokens": 0,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 450,
+          "reasoning_output_tokens": 0
+        }
+      ],
+      "tools": [],
+      "diagnostics": 2
+    }
+  }
+]

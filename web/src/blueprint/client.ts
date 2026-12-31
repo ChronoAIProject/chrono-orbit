@@ -20,7 +20,27 @@ export type Definition = {
   edges: { key: string; from: string; to: string; maxTargets: number }[]
   views: { key: string; object: string; columns: string[]; countByState: boolean }[]
 }
-export type Version = { revision: number; namespace: string; author: string; source: string; draft: number | null; definition: Definition }
+export type Goal = {
+  mission: string; product: string; customers: string[]; jurisdiction: string; timezone: string
+  resources: string[]; reserved: string[]; currency: string; budgetMinor: number
+  minMinor: number | null; maxMinor: number | null; reviewer: string | null; qualification: boolean
+  requestedPermissions: string[]; allowedPermissions: string[]
+}
+export type Outline = {
+  charter: string; team: string; operator: string; reviewer: string; metric: string
+  skills: string[]; services: string[]; steps: string[]; sample: string; assumptions: string[]
+}
+export type PlanRequest = {
+  mode: 'blank' | 'template' | 'dialogue'; base: number | null; instruction: string | null; goal: Goal; synthetic: boolean
+}
+export type GeneratedPlan = {
+  requestId: number; generator: string; request: PlanRequest; model: string; outline: Outline; sample: RecordInput; object: string
+  usage: { turns: number; tools: number; inputTokens: number; outputTokens: number }
+}
+export type Version = {
+  revision: number; namespace: string; author: string; source: string; draft: number | null
+  definition: Definition; parent?: number | null; plan?: GeneratedPlan | null
+}
 export type RecordInput = { object: string; values: Record<string, unknown>; links: { edge: string; target: string }[] }
 export type Instance = {
   id: string
@@ -31,12 +51,16 @@ export type Instance = {
 }
 export type Workspace = {
   revision: number
+  pendingPlans: number[]
   published: number | null
   versions: Version[]
   instances: Instance[]
   views: { key: string; counts: Record<string, number>; rows: { id: string; state: string; values: Record<string, unknown> }[] }[]
 }
 export type Change =
+  | { kind: 'requestPlan'; request: PlanRequest }
+  | { kind: 'revisePlan'; base: number; outline: Outline }
+  | { kind: 'edit'; base: number; definition: Definition }
   | { kind: 'draft' | 'import'; definition: Definition }
   | { kind: 'publish'; draft: number }
   | { kind: 'advance'; id: string; transition: string }
@@ -83,7 +107,33 @@ export function blueprintClient(subject: string, organization: string, signal: A
     load: () => send<Workspace>(''),
     commit: (op: Pending) => send<Receipt>('', op.body, op.key),
     reconcile: (key: string) => send<Receipt>('/operations/' + encodeURIComponent(key)),
+    job: (id: number, wait = false) => send<{ job: { id: number; result: number | null } }>(
+      '/plans/' + id + (wait ? '?wait=true' : '')),
     preview: (input: unknown) => send<Preview>('/preview', input),
+  }
+}
+
+export function planScenario(plan: Pick<GeneratedPlan, 'request' | 'sample'>) {
+  const { budgetMinor, maxMinor, reviewer, qualification, allowedPermissions, requestedPermissions } = plan.request.goal
+  return { sample: plan.sample, budgetMinor, estimatedMinor: maxMinor, reviewer, qualification,
+    allowedPermissions, requestedPermissions, stepLimit: 8 }
+}
+
+export function planRequest(data: FormData, version?: Version): PlanRequest {
+  const text = (key: string) => String(data.get(key) ?? '').trim()
+  const list = (key: string) => text(key).split(/[,，\n]/).map(item => item.trim()).filter(Boolean)
+  const amount = (key: string) => text(key) === '' ? null : Number(text(key))
+  const mode = text('mode') as PlanRequest['mode']
+  return {
+    mode, synthetic: data.has('synthetic'), base: mode === 'blank' ? null : version?.revision ?? null,
+    instruction: mode === 'dialogue' ? text('instruction') : null,
+    goal: {
+      mission: text('mission'), product: text('product'), customers: list('customers'), jurisdiction: text('jurisdiction'),
+      timezone: text('timezone'), resources: list('resources'), reserved: list('reserved'), currency: text('currency'),
+      budgetMinor: Number(text('budgetMinor')), minMinor: amount('minMinor'), maxMinor: amount('maxMinor'),
+      reviewer: text('reviewer') || null, qualification: data.has('qualification'),
+      requestedPermissions: list('requestedPermissions'), allowedPermissions: list('allowedPermissions'),
+    },
   }
 }
 
@@ -132,6 +182,18 @@ export function recordInput(definition: Definition, type: ObjectType, data: Form
 
 export function portable(version: Version): string {
   return JSON.stringify(version.definition, null, 2)
+}
+
+export function assumptionSource(versions: Version[], version: Version, text: string) {
+  // Follow only immutable parent links. Another branch can independently make the same assumption.
+  let source = version
+  for (let i = versions.length - 1; i >= 0; --i) {
+    const parent = versions[i]
+    if (parent.revision !== source.parent) continue
+    if (source.source === 'codex' || !parent.plan?.outline.assumptions.includes(text)) break
+    source = parent
+  }
+  return source
 }
 
 // Compare data as JSON. Key order in an object does not change its meaning.

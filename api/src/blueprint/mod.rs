@@ -1,4 +1,5 @@
 mod model;
+mod planning;
 mod policy;
 mod preview;
 mod storage;
@@ -17,6 +18,7 @@ use axum::{
     Json, Router,
 };
 use model::*;
+use planning::*;
 use preview::{Preview, Scenario};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
@@ -67,7 +69,7 @@ impl IntoResponse for Failure {
     }
 }
 
-// verus-boundary 63fc17c2c6cf6364238fc50d381066ade732bb89489cb26a061a48c1141a446f mechanical: mounts the four Axum operations with their request body limit.
+// verus-boundary 32443cbef3b6aee5892444762ae1b1a3027fa6116b37ee047f5c31891b0d6479 mechanical: mounts the five Axum operations with their request body limit.
 pub fn routes() -> Router<App> {
     Router::new()
         .route(
@@ -81,6 +83,10 @@ pub fn routes() -> Router<App> {
         .route(
             "/api/v1/companies/{organization}/blueprint/operations/{key}",
             get(receipt),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/plans/{id}",
+            get(plan_work),
         )
         .layer(DefaultBodyLimit::max(128 * 1024))
 }
@@ -141,7 +147,7 @@ fn decode<T: DeserializeOwned>(data: &Value, prefix: &str) -> Outcome<T> {
     security(("NyxIDProxy"=[]), ("BrowserSession"=[])),
     responses((status=200,description="Versions, published revision, instances and derived views",body=BlueprintSnapshot),
         (status=401,description="Sign in required"),(status=403,description="Administrator required"),(status=404,description="Company unavailable")))]
-// verus-boundary 599ccc6670088681674e15df22749ba96c894352ec0160caa63fd5309078bce3 mechanical: requests live company authorization and renders the MongoDB workspace snapshot.
+// verus-boundary a200fd2a292cfbb6aacc9e2c5899803e0e07b17ce66169549aae1e447a7ab1f7 mechanical: requests live company authorization and renders the MongoDB workspace snapshot.
 async fn read(
     State(a): State<App>,
     Path(org): Path<String>,
@@ -151,7 +157,7 @@ async fn read(
         .await
         .map_err(Failure::Auth)?;
     let workspace = ledger(&a, &member).load().await?;
-    Ok(Json(workspace.snapshot()))
+    Ok(Json(workspace.snapshot(&member.subject)))
 }
 
 /// Commit one revision as administrator. Proxy calls require personal account:read delegation.
@@ -228,8 +234,50 @@ async fn preview(
     preview::simulate(parse(&h, &bytes)?).map(Json)
 }
 
+#[derive(serde::Deserialize)]
+struct PlanQuery {
+    wait: Option<bool>,
+}
+
+/// Read the requesting administrator's job. wait=true opens one bounded MongoDB change stream.
+#[utoipa::path(get,path="/api/v1/companies/{organization}/blueprint/plans/{id}",operation_id="getOrbitPlan",
+ params(("organization"=String, Path, description="Bound organization UUID"),("id"=i64,Path,description="requestPlan receipt revision"),("wait"=Option<bool>,Query,description="Wait once up to 90s for completion")),
+ security(("NyxIDProxy"=[]),("BrowserSession"=[])),
+ responses((status=200,body=PlanWork),(status=401,description="Personal sign-in required"),(status=403,description="Administrator required"),(status=404,description="No visible request"),(status=503,description="Wait unavailable. Keep the request number.")))]
+// verus-boundary edaf041811c28bac176f8579d57c8cd57dcda67b3ef187ebe4cdb71ce4e20f2b Performs company authorization before a scoped read and rechecks account identity after the stream wait permitted by policy::readable_job.
+async fn plan_work(
+    State(a): State<App>,
+    Path((org, id)): Path<(String, i64)>,
+    axum::extract::Query(query): axum::extract::Query<PlanQuery>,
+    h: HeaderMap,
+) -> Outcome<Json<PlanWork>> {
+    let member = companies::authorize(&a, &h, &Method::GET, &org, CompanyAction::Manage)
+        .await
+        .map_err(Failure::Auth)?;
+    let scope = ledger(&a, &member);
+    // A proxy assertion is single use. Its caller can fetch the same work without waiting.
+    let wait = query.wait == Some(true);
+    if !policy::readable_job(h.contains_key("x-nyxid-identity-token"), wait) {
+        return Err(Failure::Auth(crate::invalid("immediate_read_required")));
+    }
+    if wait {
+        scope.wait_once(id).await?;
+        let current = companies::authorize(&a, &h, &Method::GET, &org, CompanyAction::Manage)
+            .await
+            .map_err(Failure::Auth)?;
+        if !crate::company_policy::same_account(
+            current.issuer == member.issuer,
+            current.subject == member.subject,
+        ) {
+            return Err(Failure::Conflict("account_changed"));
+        }
+    }
+    scope.load().await?.work(&member.subject, id).map(Json)
+}
+
 #[derive(OpenApi)]
-#[openapi(paths(read, commit, receipt, preview), components(schemas(
+#[openapi(paths(read, commit, receipt, preview, plan_work), components(schemas(
+    PlanRequest, PlanMode, Goal, Outline, GeneratedPlan, PlanUsage, PlanJob, PlanWork,
     Command, Change, Definition, BlueprintObject, Field, FieldType, Edge, View, Node, Condition, Transition,
     RecordInput, Link, Version, Instance, Step, Receipt, Scenario, Preview, Problem, BlueprintSnapshot, BlueprintView, BlueprintRow
 )), servers((url="/")))]
@@ -238,3 +286,7 @@ pub(crate) struct BlueprintApi;
 #[cfg(test)]
 #[path = "../../tests/blueprint.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/blueprint_plans.rs"]
+pub(crate) mod plan_tests;

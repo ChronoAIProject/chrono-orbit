@@ -4,7 +4,8 @@ import { messages } from '../messages'
 import { pageHref } from '../locale'
 import { listCompanies } from '../companies'
 import type { Organization } from '../companies'
-import { BlueprintError, blueprintClient, changedPaths, formatField, portable, recordInput, sampleDefinition } from './client'
+import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, recordInput, sampleDefinition } from './client'
+import { Planner } from './Planner'
 import type { Change, Field, Instance, Pending, Preview, Problem, Receipt, Version, Workspace } from './client'
 import './blueprint.css'
 
@@ -56,16 +57,18 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   const [selected, setSelected] = useState<number>()
   const [definition, setDefinition] = useState('')
   const [importing, setImporting] = useState(false)
-  const [scenario, setScenario] = useState(JSON.stringify({
+  const initialScenario = JSON.stringify({
     sample: { object: 'brief', values: { title: t.synthetic } }, budgetMinor: 5000, estimatedMinor: 3600,
     reviewer: 'reviewer', qualification: true, allowedPermissions: ['read'], requestedPermissions: ['read'], stepLimit: 12,
-  }, null, 2))
+  }, null, 2)
+  const [scenario, setScenario] = useState(initialScenario)
   const [preview, setPreview] = useState<Preview>()
   const [busy, setBusy] = useState(false)
   const [problems, setProblems] = useState<Problem[]>([])
   const [receipt, setReceipt] = useState<Receipt>()
   const [pending, setPending] = useState<Pending>()
-  const [tab, setTab] = useState<'model' | 'records' | 'simulate'>('model')
+  const [tab, setTab] = useState<'model' | 'planner' | 'records' | 'simulate'>('model')
+  const [waiting, setWaiting] = useState<number>()
   const [retry, setRetry] = useState(0)
   const pendingKey = 'orbit:blueprint:' + JSON.stringify([subject, org])
   const [unresolved, setUnresolved] = useState(() => {
@@ -77,6 +80,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   function showVersion(version?: Version) {
     setSelected(version?.revision)
     setDefinition(version ? portable(version) : initial())
+    setScenario(version?.plan ? JSON.stringify(planScenario(version.plan), null, 2) : initialScenario)
     setPreview(undefined)
     setImporting(false)
   }
@@ -111,6 +115,28 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     return () => controller.abort()
   }, [subject, hosted, org, retry])
 
+  async function receive(id: number, wait: boolean) {
+    const session = client.current
+    if (!session) return
+    setWaiting(id)
+    setProblems([])
+    try {
+      const { job } = await session.job(id, wait)
+      if (job.result == null) return
+      const workspace = await session.load()
+      if (client.current !== session) return
+      const draft = workspace.versions.find(v => v.revision === job.result && v.plan?.requestId === id)
+      if (!draft) throw new BlueprintError('plan_changed', 409)
+      setData(workspace)
+      showVersion(draft)
+      setTab('planner')
+    } catch (error) {
+      if (client.current === session) report(error)
+    } finally {
+      setWaiting(undefined)
+    }
+  }
+
   async function submit(op: Pending | undefined, key: string) {
     const session = client.current
     if (!session || busy) return
@@ -131,7 +157,10 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       setPending(undefined)
       const workspace = await session.load()
       setData(workspace)
-      if (!op || ['draft', 'import', 'publish'].includes(op.body.change.kind)) {
+      if (op?.body.change.kind === 'requestPlan' || workspace.pendingPlans.includes(result.revision)) {
+        setTab('planner')
+        await receive(result.revision, true)
+      } else if (!op || ['draft', 'import', 'publish', 'edit', 'revisePlan'].includes(op.body.change.kind)) {
         showVersion(workspace.versions.find(v => v.revision === result.version))
       }
     } catch (error) {
@@ -149,7 +178,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   }
 
   function write(change: Change) {
-    if (!data || busy || unresolved) return
+    if (!data || busy || unresolved || waiting) return
     const key = crypto.randomUUID()
     void submit({ key, body: { expectedRevision: data.revision, change } }, key)
   }
@@ -171,15 +200,16 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   const version = data?.versions.find(v => v.revision === selected)
   const latest = data?.versions.at(-1)
   const published = data?.versions.find(v => v.revision === data.published)
-  const locked = busy || Boolean(unresolved)
+  const locked = busy || Boolean(unresolved) || Boolean(waiting)
   const pristine = version && portable(version) === definition && !importing
+  const unsaved = version ? !pristine : importing || definition !== initial()
   const changes = published && version && published !== version
     ? changedPaths(published.definition, version.definition) : null
   return <>
     <div className="bp-toolbar">
       <span>{t.company} <code>{org}</code></span>
       {data && <span>{t.published} <b>{data.published ? 'v' + data.published : t.none}</b></span>}
-      <button type="button" disabled={busy} onClick={() => setRetry(n => n + 1)}><RotateCw size={14} />{t.reload}</button>
+      <button type="button" disabled={busy || !!waiting} onClick={() => setRetry(n => n + 1)}><RotateCw size={14} />{t.reload}</button>
     </div>
     <Problems t={t} items={problems} />
     {receipt && <p role="status">{t.committed} #{receipt.revision} {receipt.instance}</p>}
@@ -190,8 +220,18 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     </div>}
     {busy && <progress aria-label={t.loading} />}
     {data && <>
-      <nav aria-label={t.title} className="bp-tabs">{(['model', 'simulate', 'records'] as const).map(key =>
-        <button key={key} aria-pressed={tab === key} onClick={() => setTab(key)}>{t[key]}</button>)}</nav>
+      {data.pendingPlans.map(id => <section className="bp-job" key={id} role="status">
+        <b>{waiting === id ? t.waiting : t.pendingPlan} #{id}</b>
+        <p>{t.handOff}</p>
+        {/^[a-f0-9-]{36}$/.test(org) && <code>sh infra/local/blueprint-plan.sh --job {org} {id}</code>}
+        <button disabled={locked || unsaved} onClick={() => void receive(id, false)}>{t.readPlan}</button>
+      </section>)}
+      <nav aria-label={t.title} className="bp-tabs">{(['model', 'planner', 'simulate', 'records'] as const).map(key =>
+        <button key={key} disabled={!!waiting} aria-pressed={tab === key} onClick={() => setTab(key)}>{t[key]}</button>)}</nav>
+      {tab === 'planner' && unsaved && <p>{t.unsaved}</p>}
+      <div hidden={tab !== 'planner'}><Planner key={version?.revision ?? 'blank'} t={t} version={version}
+        versions={data.versions} locked={locked || unsaved} write={write}
+        rehearse={() => { setTab('simulate'); void simulate() }} /></div>
       {tab === 'model' && <div className="bp-grid">
         <div>
           <div className="bp-toolbar">
@@ -213,14 +253,18 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
               href={'data:application/json;charset=utf-8,' + encodeURIComponent(portable(version))}><FileDown size={16} />{t.export} v{version.revision}</a>}
           </div>
           <label>{importing ? t.importDraft : t.definition}
-            <textarea className="bp-code" spellCheck={false} value={definition} readOnly={busy} onChange={event => {
+            <textarea className="bp-code" spellCheck={false} value={definition} readOnly={busy || !!waiting} onChange={event => {
               setDefinition(event.target.value)
               setPreview(undefined)
             }} />
           </label>
           <div className="bp-toolbar">
             <button disabled={locked} onClick={() => {
-              try { write({ kind: importing ? 'import' : 'draft', definition: JSON.parse(definition) }) }
+              try {
+                const graph = JSON.parse(definition)
+                write(version && !importing ? { kind: 'edit', base: version.revision, definition: graph }
+                  : { kind: importing ? 'import' : 'draft', definition: graph })
+              }
               catch (error) { report(error) }
             }}>{t.save}</button>
             <button className="primary-button" disabled={locked || !pristine || version !== latest || version.draft !== null}
@@ -235,6 +279,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
           </select>
           {version && <>
             <p>{t.author} <code>{version.author}</code></p>
+            {version.plan && <button onClick={() => setTab('planner')}>{t.proposal} · {version.plan.model}</button>}
             {version.draft && <p>{t.fromDraft} v{version.draft}</p>}
             {changes && <details><summary>{t.changes} · v{version.revision} / v{published?.revision} ({changes.length})</summary>
               {changes.map(path => <div key={path}><code>{path}</code></div>)}</details>}
@@ -256,7 +301,8 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
         <aside><h2>{t.trace}</h2><p>{t.simulated}</p>
           {preview && <div role="status"><h3>{t[preview.status]}</h3>
             <p>{t.cost} {preview.estimatedMinor ?? t.unknown}</p>
-            <ol>{preview.trace.map((state, i) => <li key={i}>{state}</li>)}</ol>
+            <ol>{preview.trace.map((state, i) => <li key={i}>{state} {pristine && version?.plan && state === 'stage_' + i &&
+              version.plan.outline.steps[i - 1]}</li>)}</ol>
             <Problems t={t} items={preview.problems} />
           </div>}</aside>
       </div>}

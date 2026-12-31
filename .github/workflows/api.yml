@@ -33,6 +33,7 @@ jobs:
         image: mongo:7.0.34
         ports:
           - 27017/tcp
+          - 27018/tcp
         options: >-
           --health-cmd "mongosh --quiet --eval 'db.adminCommand({ping:1}).ok'"
           --health-interval 5s --health-retries 12 --health-timeout 3s
@@ -50,6 +51,18 @@ jobs:
           workspaces: api
       - name: Enable Redis append-only persistence
         run: docker exec "${{ job.services.redis.id }}" redis-cli CONFIG SET appendonly yes appendfsync always
+      - name: Start a separate replica set for change streams alongside standalone MongoDB
+        shell: sh
+        env:
+          MONGO: ${{ job.services.mongodb.id }}
+        run: |
+          docker exec "$MONGO" mkdir /tmp/orbit-streams
+          docker exec "$MONGO" mongod --fork --bind_ip_all --port 27018 --replSet orbitCI \
+            --dbpath /tmp/orbit-streams --logpath /tmp/orbit-streams.log --wiredTigerCacheSizeGB 0.25
+          docker exec "$MONGO" mongosh --quiet --port 27018 --eval \
+            'rs.initiate({_id:"orbitCI",members:[{_id:0,host:"localhost:27018"}]})'
+          docker exec "$MONGO" mongosh --quiet 'mongodb://localhost:27018/?replicaSet=orbitCI&serverSelectionTimeoutMS=30000' \
+            --eval 'db.hello().isWritablePrimary' | grep -x true
       - name: Match the locked runtime to its verified release
         shell: sh
         env:
@@ -62,6 +75,7 @@ jobs:
         env:
           TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/
           TEST_MONGODB_URI: mongodb://127.0.0.1:${{ job.services.mongodb.ports['27017'] }}
+          TEST_MONGODB_STREAM_URI: mongodb://127.0.0.1:${{ job.services.mongodb.ports['27018'] }}/?replicaSet=orbitCI&directConnection=true
         run: |
           cargo fmt --check
           cargo clippy --all-targets --locked -- -D warnings

@@ -11,6 +11,32 @@ pub struct Ledger<'a> {
 }
 
 impl Ledger<'_> {
+    // verus-boundary 7fc7a4eb890fdaf6a9282a5df74f81206b75de3f99a9c298569a26c8920279c6 mechanical: subscribes to a tenant and author scoped MongoDB change stream before reading the job and waits for one completion within the deadline.
+    pub async fn wait_once(&self, id: i64) -> Outcome<()> {
+        use futures_util::TryStreamExt;
+        let collection = self.store.durable_collection("orbitBlueprints");
+        let mut events=collection.watch().pipeline(vec![doc!{"$match":{
+            "documentKey._id":self.tenant(),
+            "operationType":"replace",
+            "fullDocument.plans":{"$elemMatch":{"id":id,"author":self.author,"result":{"$gt":0_i64}}}
+        }}]).await?;
+        // Subscribe before reading to cover completion between the initial request and this GET.
+        if self
+            .load()
+            .await?
+            .work(self.author, id)?
+            .job
+            .result
+            .is_none()
+        {
+            if let Ok(event) =
+                tokio::time::timeout(std::time::Duration::from_secs(90), events.try_next()).await
+            {
+                event?;
+            }
+        }
+        Ok(())
+    }
     // verus-boundary a1193e2c043981756b7238aed6f09daabbc5aa69d6a24c1b08a210eda600895e mechanical: serializes the complete issuer and organization key into a BSON primary key.
     fn tenant(&self) -> Document {
         doc! { "issuer": self.issuer, "organization": self.organization }

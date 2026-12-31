@@ -169,8 +169,8 @@ fn keys<'a>(
     seen
 }
 
-// verus-boundary 266600ef3d17530ef0ba141a5248fee980a74ef3b8294c8aa7d70ce20ce43c75 Measures trimmed UTF-8 length for policy::valid_label.
-fn label(input: &str) -> bool {
+// verus-boundary cadab6b98f31751e42c53c97400809300eab3b6848d79323250314112e165ea3 Measures trimmed UTF-8 length for policy::valid_label.
+pub(super) fn label(input: &str) -> bool {
     policy::valid_label(input.trim().len())
 }
 
