@@ -14,6 +14,9 @@ use ring::digest;
 use std::sync::{LazyLock, Mutex};
 use tower::ServiceExt;
 
+#[path = "companies.rs"]
+mod company_tests;
+
 #[test]
 fn pagination_preserves_the_prefix_and_selects_its_continuation() {
     let check = |input: &[u8], limit, expected: &[u8], cursor| {
@@ -209,6 +212,20 @@ async fn mongo_app() -> App {
 }
 
 #[tokio::test]
+async fn company_budget_is_discoverable_from_both_clients() {
+    let app = Application::new(defaults(), &Settings::new())
+        .await
+        .unwrap();
+    for catalog in ["/api/openapi.json", "/api/nyxid/openapi.json"] {
+        let spec = expect(&app, M::GET, catalog, &HeaderMap::new(), Value::Null, 200).await;
+        let path = &spec["paths"]["/api/v1/companies/{organization}/budget"];
+        assert_eq!(path["get"]["operationId"], "getCompanyBudget", "{catalog}");
+        assert_eq!(path["post"]["operationId"], "applyBudgetEntry", "{catalog}");
+        assert!(path["post"]["requestBody"]["content"]["application/json"].is_object());
+    }
+}
+
+#[tokio::test]
 async fn nyxid_discovery_describes_proxy_calls() {
     let app = Application::new(defaults(), &Settings::new())
         .await
@@ -224,6 +241,18 @@ async fn nyxid_discovery_describes_proxy_calls() {
     )
     .await;
     let paths = &doc["paths"];
+    for (path, method) in [
+        ("/api/v1/companies", "get"),
+        ("/api/v1/companies/{organization}", "get"),
+        ("/api/v1/companies/{organization}/bindings/{request}", "put"),
+        ("/api/v1/companies/{organization}/bindings/{request}", "get"),
+    ] {
+        assert_eq!(
+            paths[path][method]["security"],
+            json!([{"NyxIDProxy": []}]),
+            "{method} {path}"
+        );
+    }
     let policy = "/api/v1/admin/permissions";
     assert!(paths.get(policy).is_none());
     let full = expect(

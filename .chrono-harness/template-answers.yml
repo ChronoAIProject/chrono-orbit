@@ -77,7 +77,7 @@ project_guide: |-
     使用 Codex、Claude Code 或 Antigravity 等支持插件的 Agent 基于本模板开发应用时，安装跨平台工程插件 [OpenChrono](https://github.com/ChronoAIProject/OpenChrono)，统一执行仓库接入、架构设计、挑刺评审、实现与严格 Verus 门禁验证、线上日志排障、本地多副本验收及 `chrono-worktree` / `chrono-pr` 协同交付。本仓内置的[应用框架技能](.agents/skills/app-frameworks/SKILL.md)负责模板内 `chrono-app-runtime` 示例与选型对照，两者配合使用。
 publisher_workflow: Release
 release_plan: {}
-repository: "ChronoAIProject/chrono-app-template"
+repository: "ChronoAIProject/chrono-orbit"
 required_check: check
 roadmap_actions_lock: false
 rust_contracts: false

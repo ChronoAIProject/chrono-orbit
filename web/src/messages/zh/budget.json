@@ -1,0 +1,14 @@
+{
+  "title": "月度预算", "month": "账期", "units": "金额按货币最小单位填写。用量单独记录，收到账单后再结算。",
+  "reload": "查账", "available": "可用", "held": "预占", "spent": "已支出", "newEntry": "登记一笔业务",
+  "action": "操作", "open": "设置本月限额", "reserve": "预占额度", "usage": "登记用量", "settle": "按账单结算", "refund": "登记退款",
+  "key": "操作或回执编号", "currency": "币种", "company": "公司", "department": "部门", "project": "项目",
+  "employee": "员工", "root": "根任务", "reservation": "预占编号", "choose": "选择预占记录", "unit": "计量单位",
+  "quantity": "用量", "amount": "金额", "invoice": "原结算编号", "revision": "序号", "history": "收支流水",
+  "working": "正在核对账本…", "confirmed": "已核对入账记录。", "denied": "当前账号无法访问此账本。请重新登录或核对管理员资格。",
+  "invalid_budget": "请检查编号、币种和整数金额。", "budget_limit": "超过可用限额，未新增预占。",
+  "budget_changed": "另一笔操作已入账。请查账后再提交。", "budget_conflict": "编号、原始凭据或账本状态有冲突。请查账核对。",
+  "budget_capacity": "本期记录已满，只能结算待核费用。", "unavailable": "暂时无法读取账本，请稍后查账。",
+  "budget_unconfirmed": "结果未确认。请用原编号查账，切勿换号重发。",
+  "missing": "账本尚未查到该编号。核对原始输入后只能用原编号续办。"
+}

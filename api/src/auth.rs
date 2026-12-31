@@ -758,12 +758,16 @@ fn membership<T>(
     }
 }
 
-// verus-boundary 426a22d4e4bd7fdf75d8d0b3db3e5495080c12ce0c5292e9dc60433a9c1b94a9 Checks the headers, signed assertion, provider and delegation using grant_provider and delegation, then supplies fresh HTTP profile and membership facts to grant_administrator.
-pub(crate) async fn grant_administrator<'a>(
-    a: &'a App,
-    h: &HeaderMap,
-    org: &str,
-) -> Result<&'a str> {
+struct DelegatedAccount<'a> {
+    issuer: &'a str,
+    subject: String,
+    api: nyxid_api::Client,
+    profile: Box<nyxid_api::UserProfileResponse>,
+    trusted_delegation: bool,
+}
+
+// verus-boundary babb21dbee75c9512f714c27650c9cb154350b3f2f8f830b5bb9cf89f44a2f76 Verifies the signed single-use identity and service delegation with grant_provider and delegation, then reads the caller's live account.
+async fn delegated_account<'a>(a: &'a App, h: &HeaderMap) -> Result<DelegatedAccount<'a>> {
     let browser = a.browser.as_ref().ok_or(ORG_DOWN)?;
     if h.contains_key("authorization") {
         return Err(BAD);
@@ -800,7 +804,29 @@ pub(crate) async fn grant_administrator<'a>(
     else {
         return Err(DENIED);
     };
-    let member = membership(api.get_member_authorization(org, subject).await)?.ok_or(DENIED)?;
+    Ok(DelegatedAccount {
+        issuer: &provider.issuer,
+        subject: assertion.subject,
+        api,
+        profile,
+        trusted_delegation,
+    })
+}
+
+// verus-boundary 8d2578f4d6904ac8d73b3077e36e96b654ee56f75b6b9726f1b2ef45399da75a Supplies the already checked delegation, profile and current membership to grant_administrator.
+pub(crate) async fn grant_administrator<'a>(
+    a: &'a App,
+    h: &HeaderMap,
+    org: &str,
+) -> Result<&'a str> {
+    let DelegatedAccount {
+        issuer,
+        subject,
+        api,
+        profile,
+        trusted_delegation,
+    } = delegated_account(a, h).await?;
+    let member = membership(api.get_member_authorization(org, &subject).await)?.ok_or(DENIED)?;
     // Organization keys can project admin at the organization endpoint itself.
     // Require a personal account and its exact, current membership instead.
     if permissions::decision::grant_administrator(
@@ -812,9 +838,71 @@ pub(crate) async fn grant_administrator<'a>(
         member.role == "admin",
         member.revoked_at.is_none(),
     ) {
-        Ok(&provider.issuer)
+        Ok(issuer)
     } else {
         Err(DENIED)
+    }
+}
+
+pub(crate) struct CompanyAccount {
+    pub issuer: String,
+    pub subject: String,
+    api: nyxid_api::Client,
+}
+
+impl CompanyAccount {
+    // verus-boundary 66c1155b4c14b7c0951f36cc2afd520e1f40533ed1ee1b1e5c1477d5beef458b Opens the signed browser grant or service delegation and checks personal_account and expected_subject against live identity data.
+    pub async fn authenticate(a: &App, h: &HeaderMap, method: &Method) -> Result<Self> {
+        let (issuer, subject, api) = if h.contains_key("x-nyxid-identity-token") {
+            let account = delegated_account(a, h).await?;
+            if !company_policy::personal_account(
+                account.profile.id == account.subject,
+                account.profile.user_type == "person",
+                account.profile.is_active,
+            ) {
+                return Err(DENIED);
+            }
+            (account.issuer, account.subject, account.api)
+        } else {
+            let actor = actor(a, h, method).await?.ok_or(LOGIN)?;
+            let issuer = Actor::verified_account_registration_issuer(a).await?;
+            let token = actor.verified_token(a).await?;
+            (
+                issuer,
+                actor.user.subject,
+                management(a, token.expose()).await?,
+            )
+        };
+        let expected = one(h, "x-orbit-subject")?;
+        if !company_policy::expected_subject(expected.is_some(), expected == Some(subject.as_str()))
+        {
+            return Err(ApiError(StatusCode::CONFLICT, "account_changed"));
+        }
+        // The two public aliases identify one authority, even across a discovery URL change.
+        let issuer = policy::canonical_issuer(issuer).to_owned();
+        Ok(Self {
+            issuer,
+            subject,
+            api,
+        })
+    }
+
+    // verus-boundary 70d3ae90485c2229a05484b190b88a810cf377028aa42e90ed18d4485c4d1f34 Reads the caller's active memberships from the typed NyxID organization list.
+    pub async fn organizations(&self) -> Result<Vec<nyxid_api::OrgListItem>> {
+        Ok(membership(self.api.list_orgs().await)?.ok_or(DENIED)?.orgs)
+    }
+
+    // verus-boundary d094b0fb61c1855e06c2562bfd95c20b2ed0e0f513a1b07fcf758d07057d4353 Looks up exactly the selected organization's current membership and checks subject, revocation and known_role.
+    pub async fn role(&self, org: &str) -> Result<String> {
+        let member = membership(self.api.get_member_authorization(org, &self.subject).await)?
+            .ok_or(MISSING)?;
+        if !company_policy::current_membership(
+            member.user_id == self.subject,
+            member.revoked_at.is_some(),
+        ) {
+            return Err(MISSING);
+        }
+        role(member.role)
     }
 }
 

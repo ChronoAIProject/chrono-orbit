@@ -185,6 +185,28 @@
             "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
           }
         },
+        "verify_budget": {
+          "operation": "verify.budget",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/api/verify.budget.rlib,dep-info=.chrono-harness/state/api/verify.budget.rlib.d",
+            "api/src/budget_policy.rs",
+            "-o",
+            ".chrono-harness/state/api/verify.budget.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
         "verify_runtime": {
           "operation": "verify.runtime-policy",
           "tool": "verus",
@@ -222,6 +244,28 @@
             "api/src/auth_policy.rs",
             "-o",
             ".chrono-harness/state/api/verify.authentication.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "verify_company": {
+          "operation": "verify.company",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/api/verify.company.rlib,dep-info=.chrono-harness/state/api/verify.company.rlib.d",
+            "api/src/company_policy.rs",
+            "-o",
+            ".chrono-harness/state/api/verify.company.rlib",
             "-Zchecksum-hash-algorithm=sha256"
           ],
           "output_contract": {

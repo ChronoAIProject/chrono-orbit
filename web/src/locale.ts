@@ -5,7 +5,7 @@ export type Locale = string
 export const { defaultLocale, locales } = registry
 export const developerTopics = ['quickstart', 'identity', 'architecture', 'deployment'] as const
 export type DeveloperTopic = typeof developerTopics[number]
-export const portalPages = ['overview', 'discussions', 'developers', 'studio', 'account', 'admin', 'permission-guide', ...developerTopics] as const
+export const portalPages = ['overview', 'companies', 'discussions', 'developers', 'studio', 'account', 'admin', 'permission-guide', ...developerTopics] as const
 export type Page = typeof portalPages[number]
 
 export function isDeveloperTopic(value: string): value is DeveloperTopic {
@@ -22,6 +22,7 @@ export function pageHref(locale: Locale, page: Page): string {
 }
 
 function pageAt(path: string) {
+  if (/^companies\/[^/]+$/.test(path)) return 'companies'
   if (path.startsWith('discussions/')) return 'discussions'
   return portalPages.find(page => pageSegment(page) === path)
 }
