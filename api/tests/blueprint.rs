@@ -7,7 +7,7 @@ use axum::{
 use tower::ServiceExt;
 
 fn snapshot(workspace: &Workspace) -> Value {
-    serde_json::to_value(workspace.clone().snapshot()).unwrap()
+    serde_json::to_value(workspace.clone().snapshot("a")).unwrap()
 }
 
 pub(crate) fn graph() -> Value {
@@ -405,11 +405,13 @@ async fn nyxid_catalog_and_router_expose_the_same_protected_blueprint_operations
         ("", "post", "commitOrbitBlueprint"),
         ("/preview", "post", "previewOrbitBlueprint"),
         ("/operations/{key}", "get", "getOrbitBlueprintReceipt"),
+        ("/plans/{id}", "get", "getOrbitPlan"),
     ] {
         let path = format!("{root}{tail}");
         assert_eq!(spec["paths"][&path][method]["operationId"], operation);
         let uri = path
             .replace("{organization}", "10000000-0000-4000-8000-000000000001")
+            .replace("{id}", "1")
             .replace("{key}", "test-key");
         let req = Request::builder()
             .method(method.to_ascii_uppercase().as_str())

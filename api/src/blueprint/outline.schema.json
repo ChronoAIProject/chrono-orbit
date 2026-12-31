@@ -1,0 +1,60 @@
+{
+  "type": "object",
+  "properties": {
+    "charter": {
+      "type": "string"
+    },
+    "team": {
+      "type": "string"
+    },
+    "operator": {
+      "type": "string"
+    },
+    "reviewer": {
+      "type": "string"
+    },
+    "metric": {
+      "type": "string"
+    },
+    "sample": {
+      "type": "string"
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "services": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "charter",
+    "team",
+    "operator",
+    "reviewer",
+    "metric",
+    "sample",
+    "skills",
+    "services",
+    "steps",
+    "assumptions"
+  ],
+  "additionalProperties": false
+}

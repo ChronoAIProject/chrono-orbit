@@ -207,3 +207,76 @@ pub fn key_problem(valid: bool, unique: bool) -> u8 {
         0
     }
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == ((!derived && !dialogue && !parent && !instruction)
+        || (derived && !dialogue && parent && !instruction)
+        || (derived && dialogue && parent && instruction))))]
+pub fn origin(derived: bool, dialogue: bool, parent: bool, instruction: bool) -> bool {
+    derived == parent && dialogue == instruction && (!dialogue || parent)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (budget <= 9007199254740991int && low_set == high_set
+        && (!low_set || (low <= high && high <= 9007199254740991int)))))]
+pub fn cost_range(budget: u64, low_set: bool, low: u64, high_set: bool, high: u64) -> bool {
+    safe_minor(budget) && low_set == high_set && (!low_set || low <= high && safe_minor(high))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (steps >= 2 && steps <= 8 && valid_labels && skills && services && assumption)))]
+pub fn suggestion(
+    steps: usize,
+    valid_labels: bool,
+    skills: bool,
+    services: bool,
+    assumption: bool,
+) -> bool {
+    (2..=8).contains(&steps) && valid_labels && skills && services && assumption
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (count <= 16 && (empty_allowed || count > 0) && valid)))]
+pub fn plan_items(count: usize, empty_allowed: bool, valid: bool) -> bool {
+    count <= 16 && (empty_allowed || count > 0) && valid
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (vacant && pending && valid_id)))]
+pub fn claim_plan(vacant: bool, pending: bool, valid_id: bool) -> bool {
+    vacant && pending && valid_id
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (same_claim && pending && unchanged)))]
+pub fn complete_plan(same_claim: bool, pending: bool, unchanged: bool) -> bool {
+    same_claim && pending && unchanged
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (turns == 1 && tools == 0 && input > 0 && output > 0)))]
+pub fn generation(turns: u32, tools: u32, input: u32, output: u32) -> bool {
+    turns == 1 && tools == 0 && input > 0 && output > 0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (!proxy || !wait)))]
+pub fn readable_job(proxy: bool, wait: bool) -> bool {
+    !(wait && proxy)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (synthetic && instruction_valid && (!dialogue || generated_base))))]
+pub fn plan_source(
+    synthetic: bool,
+    instruction_valid: bool,
+    dialogue: bool,
+    generated_base: bool,
+) -> bool {
+    synthetic && instruction_valid && (!dialogue || generated_base)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (current && owner && pending)))]
+pub fn open_plan(current: bool, owner: bool, pending: bool) -> bool {
+    owner && current && pending
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (!managed || same_steps)))]
+pub fn graph_edit(managed: bool, same_steps: bool) -> bool {
+    !managed || same_steps
+}

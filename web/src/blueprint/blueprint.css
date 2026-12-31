@@ -42,3 +42,15 @@
   .bp-tabs { gap: 4px; }
   .blueprint .bp-tabs button { padding-inline: 7px; }
 }
+.bp-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 0 16px; }
+.bp-fields label { min-width: 0; }
+.bp-grid .bp-fields label { margin-block: 6px; }
+.bp-grid label.bp-check { display: flex; align-items: flex-start; gap: 10px; }
+.bp-check input[type=checkbox] { flex: 0 0 16px; width: 16px; height: 16px; margin-top: 2px; }
+.bp-grid form, .bp-grid aside { min-width: 0; }
+.bp-plan li, .bp-plan dl div { margin-block: 8px; }
+.bp-plan pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.bp-plan blockquote { margin: 12px 0; border-left: 2px solid var(--text-accent); padding-inline: 12px; }
+.bp-job, .bp-team { display: grid; gap: 8px; justify-items: start; padding: 16px; background: var(--panel); border-left: 3px solid var(--text-accent); }
+.bp-team { justify-items: center; text-align: center; padding-block: 20px; }
+.bp-job p { margin: 0; }

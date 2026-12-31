@@ -26,6 +26,7 @@ Summer 提供已有 App 和 Store。Axum 路由和两份 OpenAPI 文档共用同
 | GET 根路径 | 选定的组织 | 单次读取持久文档，返回 revision、published、versions、instances 和即时生成的 views。只返回业务数据，省略操作指纹 |
 | POST 根路径 | Idempotency-Key、expectedRevision 和 change | draft 或 import 新建草稿，publish 发布最新草稿，create 录入当前发布版，advance 让实例按原版转移。回执给出 revision、version 和可选 instance |
 | GET /operations/{key} | 原作者、原组织和原键 | 返回已确认的原回执。404 表示未能读到回执，不能据此认定未提交 |
+| GET /plans/{id} | 发起管理员、原组织和请求修订号 | 返回需求、模板摘要、领取状态和草稿版本。代理用新断言直接读，浏览器可加 `?wait=true` 等待一次 |
 | POST /preview | definition、sample、模拟资源和 stepLimit | completed、rejected 或 timeout，带确定的状态序列及问题位置。不生成正式命令 |
 
 同一公司的一份 BSON 文档以签发方与组织 UUID 为联合主键。首次写入创建文档，之后按 revision 比较并替换。写入要求多数确认及日志落盘，读取要求多数确认。相同作者、键、规范化命令可重复取得原回执。复用原键更改命令或基于过期修订写入返回 409。竞争失败后按原键复查，传输中断又查不到回执时保留未知，返回 503。网页只在会话存储中保留未决键，原请求留在内存。刷新后若未查到回执，须以原键和原命令核对，不能换键盲发。
@@ -43,6 +44,37 @@ Summer 提供已有 App 和 Store。Axum 路由和两份 OpenAPI 文档共用同
 
 对象、关系和视图分别上限 32、64、32。单一对象最多 32 个字段、32 个状态、64 条转移。每个状态在结构上须可达终态。条件只接受 always 和 fieldPresent。未知脚本、重复标识和悬空引用返回 422 与 JSON 指针。定义和实例的约束指针相对编辑框内容，序列化结构错误按请求正文定位。单请求上限 128 KiB，单公司文档上限 8 MiB，满额拒绝新写入，历史不会自动清除。每次写入重编码整个公司文档，容量、写放大与并发吞吐仍需在实际规模验证。回退应用时保留集合，用兼容版本读回文档和原键，不删除版本和历史。
 
+## 由本机 Codex 生成合成草稿
+
+创办人在“模板规划”填入使命、客户、产品、辖区、时区、资源、预算与保留事项。模板取选中版本，对话还要说明本次修改。确认需求、源提案和对象名称均为合成内容后提交。浏览器和代理都可以发起。组织与用户只交给 Orbit 验权。模型看到需求、原提案和对象标签，不接收实例、作者、领取标识、账号或登录头。合成声明由操作者负责，系统不能判定任意自由文本是否真的没有个人信息。
+
+```text
+网页或个人代理 ── requestPlan ──> 公司蓝图 ── 返回请求修订号
+                                   │
+本机执行人 ── 个人 Orbit 登录头 ──> 读取并 claimPlan，只有发起人可领取
+     │                             └── 已领取、已换版或失权 ──> 拒绝
+     └── 合成输入 ──> 本机 codex exec ──> 结构化提案、模型与用量
+                                          │
+         completePlan <───────────────────┘
+             ├── 定义或样例无效 ──> 拒绝，原发布版和实例不变
+             └── 通过 ──> 版本化草稿 ──> 两端可查，网页显示差异
+                                └── 调整、预演 ──> 管理员确认后 publish
+```
+
+在仓库根目录使用已登录的 Codex CLI、本机 Orbit 地址和受控的个人请求头文件。设置 `ORBIT_ORIGIN` 为明确的 `http://localhost:端口` 或 `http://127.0.0.1:端口`，`ORBIT_HEADER_FILE` 指向私有目录中的个人浏览器会话请求头文件。不要把文件放进仓库或镜像。执行端需要 sh、curl、jq、uuidgen 和 shasum。按页面显示的组织和请求号单次执行。
+
+```sh
+sh infra/local/blueprint-plan.sh --job "$organization" "$request_id"
+```
+
+执行端只将该头文件交给本机 Orbit 请求。模型凭据由本机 Codex 自行使用。默认请求 `gpt-6.2-sol`，可以用 `ORBIT_CODEX_MODEL` 选择本机账户可用的模型。无工具、只读、临时会话，没有长驻管理员。输出只允许章程、团队、执行和验收岗位、技能、服务标签、指标、流程、假设与样例。服务标签不触发采购，岗位不创建账号或授予权限。假设逐条沿父版本查明来自模型还是人工修订。用量是执行人提交的 CLI 报告，服务端验证形状和一次完成、零工具的约束，不为模型来源或账单背书。
+
+发起、领取和交稿均经根路径 POST、预期修订与原键去重。领取键绑定发起人和本次本机执行。正常结束自动读回并核对草稿，输出版本和用量，退出 0。参数或本地身份不符退出 2。进程中断后再次运行原命令，若交稿已完成则直接读回，若模型已被调用而结果不确定则退出 3，不会再次派发。其他非零退出保留原件。网络错误后只允许用原键和原正文恢复。若期间已有新版本则保留原稿，检查新版本后重新决定。留存位置为本树忽略的 `.chrono-harness/state/blueprint/requests/`，不要发布该目录。
+
+`--synthetic FILE` 支持仅含合成需求的离线 PlanWork 输入，返回本机原件目录。若先生成后联调，可将该目录最后一段 64 位摘要作为 `ORBIT_PLAN_RESUME` 交给同一执行端，仅在需求、原提案和对象标签完全相等时续交。不要改写旧输出去适配另一份需求。
+
+网页版提交后，服务端用 MongoDB 副本集的变更流等待一次，最多 90 秒，醒来再次检查账号和当前角色。无副本集或等待结束后，用原号取回即可。刷新后只列本人的未决请求。NyxID 的签名断言为一次性，代理调用方直接 GET 读取同一结果。每次生成都会写入一个未发布版本。直接修改提案用 `revisePlan`，调整其他定义用 `edit`。保留原规划稿、上版、生成者、修改人和原约束。生成对象的步骤通过提案修改，避免名称与实际状态机不一致。
+
 ## 预演的范围
 
 预演沿定义顺序取第一条满足条件的转移，抵达终态即完成，步数上限在 1 至 64 之间。没有可用转移时返回拒绝。预估支出和预算共用样例约定的最小单位，范围为 0 到 9007199254740991。未知成本保留 null 并提示，拒绝预算不足、无人验收、资质缺失或请求权限超过模拟授权的方案。解释器只接收定义和单个样例，没有正式实例、凭据、存储或外部服务句柄。含外部引用的样例报告缺失模拟目标。外层真实验权仍要读取身份和公司绑定。预演结果不产生发布授权。
@@ -56,10 +88,10 @@ Summer 提供已有 App 和 Store。Axum 路由和两份 OpenAPI 文档共用同
 | #16 第 3 项 | openchrono:interrogate、openchrono:verify | 目标命名空间改变，定义相等，目标零实例，仅保留目标作者与新操作。还检查夹带身份、历史及额外字段的导入拒绝 |
 | #16 第 4 项 | openchrono:interrogate、openchrono:implement | 非法图和脚本的精确路径，拒绝后版本不变。覆盖未知参数及无参数变体 |
 | #16 第 5 项 | openchrono:verify、openchrono:ship-change | `api/tests/blueprint_channels.rs` 用模拟身份服务、真实路由、真实 MongoDB 验证双通道。一台 MongoDB 的两个连接不覆盖三副本、真实 NyxID、浏览器全程和生产回执 |
-| #17 第 1 项 | prd-development、openchrono:architect | 手工、导入、版本差异、修改人及再编辑。未接入对话生成、自动生成章程与假设溯源 |
-| #17 第 2 项 | app-frameworks、openchrono:interrogate | 双通道分别检查四类资源缺口，核对 MongoDB 文档未变。实际外部业务效果计数仍待环境验收 |
-| #17 第 3 项 | openchrono:implement、openchrono:verify | 固定合成定义和样例重复计算完成、拒绝、步数超时和未知成本。未验收模型生成稿 |
-| #17 第 4 项 | openchrono:verify | 先发布并录入实例，再提交非法修改和预演，逐字段比对原持久文档和两端快照 |
-| #17 第 5 项 | openchrono:ship-change | 三份合成需求对应的生成稿、差异、真实调用计数与 #1 环境验收尚缺 |
+| #17 第 1 项 | prd-development、openchrono:architect、frontend-design | `blueprint_plans.json` 保存同一目标的空白、模板及对话三份合成输入、真实提案和用量。Rust 同名测试核对再编辑、父版本、生成者和修改人。Web 测试核对假设沿原分支溯源 |
+| #17 第 2 项 | app-frameworks、openchrono:interrogate | `blueprint_channels.rs` 捕获身份服务请求与 MongoDB 驱动写命令，逐一拒绝预算不足、无人验收、缺资质、越权。每版 14 次预演，28 次身份读取，观测范围内其他请求和业务写命令均为 0 |
+| #17 第 3 项 | openchrono:implement、openchrono:verify | 同一测试从输入重建 v3、v6、v9，按成本上限 3000、预算 5000 预演 6、6、8 步。两端逐项比对完成、拒绝、一步超时与未知成本。日志输出 generation、trace 和 counts |
+| #17 第 4 项 | openchrono:interrogate、openchrono:verify | 两端核对已有实例的非法修改、过期回写、同键异参、他人领取和步骤不符，检查原发布版、实例与原回执。等待期间撤掉模拟管理员角色后返回 403 |
+| #17 第 5 项 | openchrono:deploy-local、openchrono:ship-change | 三份本机 Codex 结果分别记录 1 次完成、0 次工具调用，输出词元 354、389、450。热修复候选的真实 NyxID 与 Chrome 只验到 #16 和原预演。新生成操作仍须集成环境及 #1 发布回执 |
 
-`verify.blueprint` 严格检查 `api/src/blueprint/policy.rs` 的生产判断。输入解析、图索引构造、BSON 转换、HTTP 和存储由行为测试补证。Web 端的 `web/src/blueprint.test.ts` 核对公司路径、回执、表单、定义导出、版本差异和拒绝响应。两项数据库测试使用独立的 TEST_MONGODB_URI，显式启用受环境限制的用例。
+`verify.blueprint` 严格检查 `api/src/blueprint/policy.rs` 的生产判断。生成来源与约束由 `origin`、`plan_source`、`plan_items`、`cost_range`、`suggestion`、`generation` 约束。领取、完成、查询、公开范围与修改分别由 `claim_plan`、`complete_plan`、`readable_job`、`open_plan`、`graph_edit` 检查。去掉完成时的领取号匹配会使后置条件失败。输入解析、图索引构造、BSON 转换、HTTP 和存储由行为测试补证。Web 端的 `web/src/blueprint.test.ts` 核对公司路径、回执、表单、定义导出、版本差异和拒绝响应。数据库测试使用独立的 TEST_MONGODB_URI，显式启用受环境限制的用例，等待用例需副本集。登记的 `test.blueprint-executor` 使用模拟的 Codex 和 HTTP 边界核对调用参数、重复领取、响应丢失及中断。CLI 轮次不等于供应商内部传输次数，测试连接计数不代表生产全网观测。

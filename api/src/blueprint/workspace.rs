@@ -1,4 +1,4 @@
-use super::{model::*, policy, Failure, Outcome};
+use super::{model::*, planning::*, policy, Failure, Outcome};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -14,16 +14,54 @@ pub struct Command {
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 #[serde(tag = "kind", deny_unknown_fields, rename_all = "camelCase")]
 pub enum Change {
-    Draft { definition: Definition },
-    Import { definition: Definition },
-    Publish { draft: i64 },
-    Create { version: i64, record: RecordInput },
-    Advance { id: String, transition: String },
+    RequestPlan {
+        request: PlanRequest,
+    },
+    ClaimPlan {
+        id: i64,
+        claim: String,
+    },
+    CompletePlan {
+        id: i64,
+        claim: String,
+        model: String,
+        usage: PlanUsage,
+        outline: Outline,
+    },
+    RevisePlan {
+        base: i64,
+        outline: Outline,
+    },
+    Edit {
+        base: i64,
+        definition: Definition,
+    },
+    Draft {
+        definition: Definition,
+    },
+    Import {
+        definition: Definition,
+    },
+    Publish {
+        draft: i64,
+    },
+    Create {
+        version: i64,
+        record: RecordInput,
+    },
+    Advance {
+        id: String,
+        transition: String,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Version {
+    #[serde(default)]
+    pub plan: Option<GeneratedPlan>,
+    #[serde(default)]
+    pub parent: Option<i64>,
     pub revision: i64,
     pub author: String,
     pub source: String,
@@ -67,6 +105,8 @@ pub struct Operation {
 
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 pub struct Workspace {
+    #[serde(default)]
+    pub plans: Vec<PlanJob>,
     pub revision: i64,
     pub versions: Vec<Version>,
     pub instances: Vec<Instance>,
@@ -74,8 +114,10 @@ pub struct Workspace {
 }
 
 #[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 pub struct BlueprintSnapshot {
     revision: i64,
+    pending_plans: Vec<i64>,
     published: Option<i64>,
     versions: Vec<Version>,
     instances: Vec<Instance>,
@@ -138,7 +180,7 @@ impl Workspace {
         }
     }
 
-    // verus-boundary 1f8c609366fd14d4fbe46e8ff8fd975ed201870bb66c46c004040f9344d2fa38 Maps the stored version and command to policy::next_revision, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
+    // verus-boundary eb2faa6904d0f165c9d5802bd8439c6e376e9ab5ceff6648557a49db3eb24a0a Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
     pub fn apply(&mut self, author: &str, command: Command) -> Outcome<Receipt> {
         let revision = policy::next_revision(self.revision, command.expected_revision)
             .ok_or(Failure::Conflict("revision_conflict"))?;
@@ -149,12 +191,126 @@ impl Workspace {
         };
         let imported = matches!(command.change, Change::Import { .. });
         match command.change {
-            Change::Draft { definition } | Change::Import { definition } => {
+            Change::RequestPlan { request } => {
+                request.check(self)?;
+                self.plans.push(PlanJob {
+                    id: revision,
+                    author: author.into(),
+                    request,
+                    claim: None,
+                    result: None,
+                });
+            }
+            Change::ClaimPlan { id, claim } => {
+                let current = self.work(author, id)?;
+                if !policy::claim_plan(
+                    current.job.claim.is_none(),
+                    current.job.result.is_none()
+                        && self.versions.last().is_none_or(|v| v.revision < id),
+                    object_id(&claim),
+                ) {
+                    return Err(Failure::Conflict("plan_claimed"));
+                }
+                self.plans
+                    .iter_mut()
+                    .find(|job| job.id == id)
+                    .ok_or(Failure::Missing)?
+                    .claim = Some(claim);
+                receipt.version = id;
+            }
+            Change::CompletePlan {
+                id,
+                claim,
+                model,
+                usage,
+                outline,
+            } => {
+                let job = self.work(author, id)?.job;
+                if !policy::complete_plan(
+                    job.claim.as_deref() == Some(&claim),
+                    job.result.is_none(),
+                    self.versions.last().is_none_or(|v| v.revision < id),
+                ) {
+                    return Err(Failure::Conflict("plan_changed"));
+                }
+                let base = job.request.base.map(|n| self.version(n)).transpose()?;
+                let (definition, plan) = outline.compile(&job, &model, usage, base)?;
                 let problems = validate(&definition);
                 if !problems.is_empty() {
                     return Err(Failure::Invalid(problems));
                 }
+                record(&definition, &plan.sample).map_err(Failure::Invalid)?;
+                self.plans
+                    .iter_mut()
+                    .find(|j| j.id == id)
+                    .ok_or(Failure::Missing)?
+                    .result = Some(revision);
                 self.versions.push(Version {
+                    revision,
+                    author: author.into(),
+                    source: "codex".into(),
+                    draft: None,
+                    namespace: instance_id(),
+                    definition,
+                    parent: job.request.base,
+                    plan: Some(plan),
+                });
+            }
+            change @ (Change::Draft { .. }
+            | Change::Import { .. }
+            | Change::Edit { .. }
+            | Change::RevisePlan { .. }) => {
+                let (definition, parent, plan) = match change {
+                    Change::RevisePlan { base, outline } => {
+                        let prior = self.version(base)?;
+                        let generated = prior
+                            .plan
+                            .as_ref()
+                            .ok_or(Failure::Conflict("not_generated"))?;
+                        let job = self.work(&generated.generator, generated.request_id)?.job;
+                        let (definition, plan) = outline.compile(
+                            &job,
+                            &generated.model,
+                            generated.usage.clone(),
+                            Some(prior),
+                        )?;
+                        (definition, Some(base), Some(plan))
+                    }
+                    Change::Edit { base, definition } => {
+                        let prior = self.version(base)?;
+                        let managed = |object: &BlueprintObject| {
+                            prior
+                                .plan
+                                .as_ref()
+                                .is_some_and(|plan| object.key == plan.object)
+                        };
+                        let current = prior.definition.objects.iter().find(|o| managed(o));
+                        let next = definition.objects.iter().find(|o| managed(o));
+                        let same_steps = current.zip(next).is_some_and(|(a, b)| {
+                            a.initial == b.initial
+                                && a.states == b.states
+                                && a.transitions == b.transitions
+                        });
+                        if !policy::graph_edit(prior.plan.is_some(), same_steps) {
+                            return Err(Failure::Conflict("plan_object_changed"));
+                        }
+                        (definition, Some(base), prior.plan.clone())
+                    }
+                    Change::Draft { definition } | Change::Import { definition } => {
+                        (definition, None, None)
+                    }
+                    _ => unreachable!(),
+                };
+                let problems = validate(&definition);
+                if !problems.is_empty() {
+                    return Err(Failure::Invalid(problems));
+                }
+                if let Some(p) = &plan {
+                    record(&definition, &p.sample).map_err(Failure::Invalid)?;
+                }
+                self.versions.push(Version {
+                    plan,
+                    parent,
                     revision,
                     author: author.into(),
                     source: if imported { "import" } else { "manual" }.into(),
@@ -172,6 +328,8 @@ impl Workspace {
                     return Err(Failure::Conflict("draft_changed"));
                 }
                 self.versions.push(Version {
+                    plan: source.plan.clone(),
+                    parent: Some(draft),
                     revision,
                     author: author.into(),
                     source: "published".into(),
@@ -255,8 +413,8 @@ impl Workspace {
         Ok(receipt)
     }
 
-    // verus-boundary 6fa1e7840017a3c8e9719715ebbd3f4ebddce2a1f8e03cad8ca41cc852fe88af Builds the JSON view rows and state counts from records selected by policy::view_member.
-    pub fn snapshot(self) -> BlueprintSnapshot {
+    // verus-boundary b957e74c5844a131daa6acec1f2920b498f7faabfe34ebe3616a7517323b2a99 Maps policy::open_plan to owned pending request ids, and policy::view_member to the rows and state counts.
+    pub fn snapshot(self, author: &str) -> BlueprintSnapshot {
         let published = self.published();
         let mut views = Vec::new();
         if let Some(version) = published {
@@ -294,6 +452,18 @@ impl Workspace {
         }
         BlueprintSnapshot {
             revision: self.revision,
+            pending_plans: self
+                .plans
+                .iter()
+                .filter(|p| {
+                    policy::open_plan(
+                        self.versions.last().is_none_or(|v| v.revision < p.id),
+                        p.author == author,
+                        p.result.is_none(),
+                    )
+                })
+                .map(|p| p.id)
+                .collect(),
             published: published.map(|v| v.revision),
             versions: self.versions,
             instances: self.instances,

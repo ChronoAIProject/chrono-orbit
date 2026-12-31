@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition } from './blueprint/client.ts'
+import { blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
 import type { Pending, Version } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
 
@@ -88,4 +88,54 @@ test('the Axum body limit returns a definite rejection even for a non-JSON respo
     new Response('Failed to buffer the request body', { status: 413 }))
   await assert.rejects(client.commit({ key: 'oversize', body: { expectedRevision: 1, change: { kind: 'publish', draft: 1 } } }),
     (e: unknown) => e instanceof BlueprintError && e.status === 413 && e.message === 'blueprint_capacity')
+})
+
+test('blank, template and dialogue preserve the goal, source, constraints and unknown estimates', () => {
+  const data = new FormData()
+  for (const [name, value] of Object.entries({ mode: 'blank', mission: 'Consult', product: 'Report',
+    customers: '企业，学校, 社区', currency: 'SGD', jurisdiction: 'SG', timezone: 'Asia/Singapore', budgetMinor: '5000',
+    reserved: 'Sign', requestedPermissions: 'read,write', allowedPermissions: 'read', instruction: 'Add review' })) {
+    data.set(name, value)
+  }
+  const version: Version = { revision: 3, namespace: 'a', draft: null, author: 'creator', source: 'codex', definition: sampleDefinition(false) }
+  assert.equal(planRequest(data, version).synthetic, false)
+  data.set('synthetic', 'on')
+  const blank = planRequest(data, version)
+  assert.equal(blank.base, null)
+  assert.equal(blank.instruction, null)
+  assert.deepEqual(blank.goal.customers, ['企业','学校','社区'])
+  data.set('mode', 'template')
+  assert.deepEqual(planRequest(data, version), { ...blank, mode: 'template', base: 3 })
+  data.set('mode', 'dialogue')
+  const dialogue = planRequest(data, version)
+  assert.deepEqual(dialogue, { ...blank, mode: 'dialogue', base: 3, instruction: 'Add review' })
+  const sample = { object: 'plan_order', values: { title: 'Synthetic' }, links: [] }
+  assert.deepEqual(planScenario({ request: dialogue, sample }), { sample, estimatedMinor: null, budgetMinor: 5000,
+    reviewer: null, qualification: false, requestedPermissions: ['read','write'], allowedPermissions: ['read'], stepLimit: 8 })
+  data.set('minMinor', '1000')
+  data.set('maxMinor', '3000')
+  assert.equal(planScenario({ request: planRequest(data, version), sample }).estimatedMinor, 3000)
+})
+
+test('one bounded wait for the exact plan returns a draft without publishing or polling', async () => {
+  const paths: string[] = []
+  const client = blueprintClient('author', 'org', new AbortController().signal, async (path, init) => {
+    assert.equal(init?.method, 'GET')
+    assert.equal(new Headers(init.headers).get('X-Orbit-Subject'), 'author')
+    paths.push(String(path))
+    return Response.json({ job: { id: 1, result: 3 } })
+  })
+  assert.equal((await client.job(1, true)).job.result, 3)
+  assert.deepEqual(paths, ['/api/v1/companies/org/blueprint/plans/1?wait=true'])
+})
+
+test('assumptions follow the selected lineage, even if a different branch adds the same words', () => {
+  const create = (revision: number, parent: number | null, source: string, assumptions: string[]) =>
+    ({ revision, parent, source, plan: { requestId: 1, outline: { assumptions } } }) as Version
+  const versions = [
+    create(3, null, 'codex', ['A']), create(4, 3, 'manual', ['A', 'B']),
+    create(5, 3, 'manual', ['B']), create(6, 4, 'published', ['A', 'B']),
+  ]
+  assert.equal(assumptionSource(versions, versions[3], 'B').revision, 4)
+  assert.equal(assumptionSource(versions, versions[3], 'A').revision, 3)
 })

@@ -314,6 +314,13 @@
       "language": "rust",
       "tests_for": "api",
       "actions": {
+        "planner_selftest": {
+          "operation": "test.blueprint-executor",
+          "tool": "sh",
+          "argv": [
+            "infra/local/blueprint-plan.test.sh"
+          ]
+        },
         "execute": {
           "operation": "test.api",
           "tool": "rustup",
