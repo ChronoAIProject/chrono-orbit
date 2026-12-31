@@ -40,6 +40,14 @@ Protect `.chrono-harness/state/app-dev/$APP_DEV_PORT_BASE`, including any dispos
 
 Template maintainers can interrupt a service under load, inspect the responses and read back writes after a restart, all on one candidate revision. This guide describes the procedure and acceptance criteria. See [roadmap #293](https://github.com/ChronoAIProject/chrono-app-template/issues/293) and the evidence index below for individual run results.
 
+### Exercise company operations on the isolated project
+
+For a compatible web-only change, set a new full `APP_DEV_REVISION` and run `mise run app-dev web-only`. This recreates just Web while preserving API containers, identity and volumes. Record both revisions. A mixed deployment cannot establish single-release acceptance.
+
+By default only Board proves a person is present. Before opting in on a fresh, dedicated installation, verify the [interactive client contract](https://github.com/ChronoAIProject/chrono-guild/blob/v1.0.0/spec/security.md#what-proves-that-a-person-is-there). Orbit must use the person's authorization code grant only on their current request, with a separate callback and S256 PKCE. Never retain or use a refresh credential, even if issued. Exclude offline, proxy and background use. Keep the default if any of this is unknown.
+
+Set `ORBIT_GUILD_ORIGIN=http://localhost:8080` only in the project's protected `api.env` for its shared network namespace. Run `APP_DEV_GUILD_PEOPLE=orbit mise run app-dev guild-up` and `mise run app-dev up`. On first provisioning, the private service registers Board, Runner and the verified Orbit client. For an existing service the synthetic administrator must ensure all three are in its NyxID `developer_app_ids`. The entry point checks live client registration, callback, scopes, service URL and membership. Only Board and Orbit are marked for people. Repeat the opt-in on each Guild deployment. Sign in to Orbit independently and verify the Guild subject, `person_present` and organization owner. Proxy confirmation must be refused. Never copy a Board session. Retire this test project as above.
+
 ## First run
 
 For everyday development, keep using `mise run app-dev`, `mise run app-dev check` and `mise run app-dev down`. The lab requires an explicit `lab-` action. Updating the template or starting the API does not create a lab cluster, provision test accounts or start traffic.
@@ -64,6 +72,24 @@ When you finish the selected exercises, stop the dedicated Colima instance. Its 
 mise run app-dev lab-down
 ```
 
+## Verify Guild in the lab
+
+To launch a company from Orbit, use a candidate with company launch support and verify the interactive client conditions above. In a fresh lab set `export APP_DEV_GUILD_PEOPLE=orbit` before the first `lab-guild` below and keep that selection on redeploy. The only accepted callback is `https://app.test:28443/api/auth/nyxid/callback`. All three API replicas use Traefik and the lab CA to reach `https://guild.test:28443`. Compare the Orbit launch result and Guild workspace owner for the same organization and check that proxy confirmation is refused. Keep the default for Board-only dispatch. Preserve the installation if existing secret material differs.
+
+Run `lab-up` as above on a fresh, dedicated installation. The lab uses a local bootstrap secret for NyxID 0.81.0 and stops on incomplete identity material. In both terminals set `GUILD_RUNNER` to the verified absolute path from the Compose exercise. Reserve loopback ports 25444 and 25445. Run these commands in terminal one.
+
+```sh
+mise run app-dev lab-guild
+mise run app-dev lab-guild-connect
+mise run app-dev lab-guild-runner
+```
+
+Deployment verifies three API and two Web replicas against the candidate and executes the pinned amd64 Guild release as UID 65532 on a worker. The lab namespace caps requests at 15 CPUs, 36 GiB memory and 40 GiB storage. Guild uses its own 2 GiB MongoDB 8 volume and TLS-only Valkey 8. Traefik routes `guild.test:28443` to two or three Guild pods. A proxy in each pod verifies the lab CA and NyxID hostname. Readiness checks the response body and release, keeping degraded HTTP 200 responses out of rotation. Connect and the foreground host Runner temporarily forward Guild and NyxID over loopback.
+
+After the connected message run `mise run app-dev lab-guild-order` in terminal two. On completion run `mise run app-dev lab-guild-result`. It checks the single submission, result 42 and full item equality through a direct read from the NyxID pod to each Guild pod. For an offline exercise stop the Runner, export `GUILD_ORDER=stopped`, then use `lab-guild-order` and `lab-guild-offline`. Restart the same Runner and read the result on completion. Stop the Runner before `lab-down`.
+
+Use `mise run app-dev lab-guild-check` for a separate read of images, readiness, 64 background shards, HPA, quota, anonymous 401 and allowed and refused connections. Protect the printed `guild-readback.*` directory, both terminal exit statuses and the item, run and history receipts under `guild/`. Share only redacted results. The single-node exercise covered two Guild replicas, loss of readiness on certificate failure and synthetic execution. Four-node coexistence, dispatch from an Orbit company, tenant isolation and production recovery still require separate evidence.
+
 ## Isolation and credentials
 
 ```text
@@ -76,7 +102,7 @@ Host Rust client -> 127.0.0.1:28443 -> Traefik
 Lab kubeconfig -> 127.0.0.1:26443 -> one control plane and three workers
 ```
 
-- Worktrees of the same repository share `chrono-app/reliability/` in the Git common directory. Every lab action except the offline self-test takes an exclusive `run.lock`. Leave the active run in place on contention. Daily Compose uses separate state.
+- Worktrees share `chrono-app/reliability/` in the Git common directory. The offline self-test takes no locks. The foreground Runner takes `runner.lock`. Guild checks, orders and readbacks take `run.lock` and can run alongside it. Other actions require both locks. Leave active runs in place on contention. Compose uses separate state. For a separate browser context use `APP_DEV_BROWSER_ACCOUNT=second mise run app-dev browser` to write `second-browser.json`.
 - The [cluster entrypoint](../infra/local/lab/lab.sh) checks SHA-256 digests for k3d 5.9.0 and kubectl 1.35.0. It checks ownership, selects the dedicated Docker socket and verifies the `k3d-chrono-app-lab` context, namespace UID and `lab=chrono-app` label. Colima profile, cluster and namespace all use `chrono-app-lab`. The script leaves default Docker and Kubernetes contexts intact and mounts no host directories.
 - HTTPS clients pin `app.test` and `nyxid.test` to loopback and trust only the lab CA. The lab API image uses `lab-ca`. Leave the system keychain and hosts file unchanged. Initial setup requires an empty lab identity database and no existing identity material. Provision both synthetic users only in the new isolated service. Never import credentials from another environment.
 - The CA private key stays on the host under `identity/`. Site certificates last seven days. Rotate with `lab-identity`, then run `lab-identity-check` and `lab-session`. Renewal requires the same account and a new cookie. Keep `session.json`, private keys, account files, environment configuration, kubeconfig, database backups and unredacted logs out of console output and uploads.

@@ -1,0 +1,29 @@
+apiVersion: batch/v1
+kind: Job
+metadata: {name: guild-version}
+spec:
+  activeDeadlineSeconds: 90
+  backoffLimit: 0
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: guild-version}
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      nodeSelector: {lab-role: worker}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: guild
+          image: ghcr.io/chronoaiproject/chrono-guild:1.0.0@sha256:6c114519f9f2b6681e289ac6cf85fb93e7e38d82fed56a04528b4158e972ddb9
+          args: ["--version"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 100m, memory: 64Mi}
+            limits: {cpu: "1", memory: 256Mi}

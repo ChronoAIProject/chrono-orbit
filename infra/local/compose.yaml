@@ -86,6 +86,8 @@ services:
   guild-mongo:
     profiles: [guild]
     image: &guild-mongo mongo:8.0.26@sha256:3ce3de7f40e914034b03b7dec654005ab54f7dc8306937e44ec6760d9e9409a1
+    ulimits:
+      nofile: {soft: 64000, hard: 64000}
     environment:
       MONGO_INITDB_ROOT_USERNAME: bootstrap
       MONGO_INITDB_ROOT_PASSWORD_FILE: /tmp/root

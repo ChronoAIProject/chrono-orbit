@@ -5,7 +5,7 @@ guild_api() {
     route=$3
     shift 3
     key="orbit-local-$output"
-    code=$(curl -q --noproxy '*' -sS --max-time 20 -b "$guild/cookie" \
+    code=$(guild_http -sS --max-time 20 -b "$guild/cookie" \
         -H "Origin: $board_url" -H "Idempotency-Key: $key" \
         -H 'Content-Type: application/json' -X "$method" "$board_url/v1/$route" \
         -w '%{http_code}' -o "$work/body" "$@") || return
@@ -39,13 +39,13 @@ guild_connect() {
     fi
     jq -e --arg wid "$wid" --arg rid "$rid" '.workspace_id==$wid and .runtime_id==$rid and
         (.scopes | sort)==["agents_manage","work_perform"]' "$guild/connection.json" >/dev/null
-    jq -er --arg url "$board_url" --arg folder "$guild/state" --arg issuer "$nyx" \
+    jq -er --arg url "$runner_url" --arg folder "$guild/state" --arg issuer "$nyx" --arg login "$runner_login" \
         --arg rid "$rid" --arg wid "$wid" --arg program "$PWD/infra/local/synthetic.sh" '
         "url = \($url|@json)",
         "folder = \($folder|@json)",
         "runtime = \($rid|@json)",
         "[nyxid]",
-        "issuer = \($issuer|@json)",
+        "issuer = \((if $issuer==$login then $issuer else [$login,$issuer] end)|@json)",
         "client = \(.id|@json)",
         "[programs]",
         "claude = \($program|@json)",
@@ -60,7 +60,9 @@ access = "read"
 personal_settings = false
 EOF
     mv "$work/config" "$guild/runner.toml"
-    if [ ! -f "$guild/state/sign-in.json" ]; then runner_consent; fi
+    if [ ! -f "$guild/state/sign-in.json" ]; then
+        (nyx=$runner_login; runner_consent)
+    fi
     "$gr" --settings "$guild/runner.toml" --check
 }
 

@@ -64,3 +64,49 @@ for pair in 201:0 403:0 409:0 503:0 000:28; do
     esac
 done
 echo 'Guild request, status, timeout and receipt checks passed.'
+
+# A failed browser-client lookup must not change the existing Guild settings.
+(
+    guild_browser_client() {
+        [ "$1" = "$expected_callback" ] || return 98
+        printf '%s' "$candidate"
+        return "$lookup"
+    }
+    guild_clients() { registered=${1:-board}; }
+    guild_service_client() {
+        [ "$1" = interactive ] || return 97
+        return "$registration"
+    }
+    guild_settings() { selected=${1:-board}; }
+    clients=/mock
+    unset APP_DEV_GUILD_PEOPLE
+    guild_configure "http://localhost:$SITE_PORT"
+    [ "$registered:$selected" = board:board ]
+    APP_DEV_GUILD_PEOPLE=orbit
+    expected_callback=https://app.test:28443/api/auth/nyxid/callback
+    selected=unchanged
+    lookup=28
+    candidate=partial
+    rc=0
+    guild_configure https://app.test:28443 || rc=$?
+    [ "$rc:$registered:$selected" = 28:board:unchanged ]
+    lookup=0
+    candidate=
+    if guild_configure https://app.test:28443; then exit 1; fi
+    [ "$selected" = unchanged ]
+    candidate=interactive
+    registration=1
+    if guild_configure https://app.test:28443; then exit 1; fi
+    [ "$registered:$selected" = interactive:unchanged ]
+    registration=0
+    guild_configure https://app.test:28443
+    [ "$selected" = interactive ]
+    expected_callback="http://localhost:$SITE_PORT/api/auth/nyxid/callback"
+    selected=unchanged
+    guild_configure "http://localhost:$SITE_PORT"
+    [ "$selected" = interactive ]
+    APP_DEV_GUILD_PEOPLE=runner
+    if guild_configure https://app.test:28443 2>/dev/null; then exit 1; fi
+    [ "$selected" = interactive ]
+    echo 'Board default, interactive opt-in and client rejection checks passed.'
+)

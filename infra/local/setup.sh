@@ -44,11 +44,11 @@ account() {
     if [ "$1" = account ]; then
         if [ "$mode" = compose ]; then
             sed -n 's/^NYXID_ADMIN_SETUP_SECRET=/Authorization: Bearer /p' nyxid.env >"$work/operator"
-            [ -s "$work/operator" ] || { echo 'Missing local NyxID setup credential' >&2; exit 2; }
-            post auth/setup -H "@$work/operator" --data-binary @keys/account.json -o /dev/null
         else
-            post auth/setup --data-binary @keys/account.json -o /dev/null
+            sed 's/^/Authorization: Bearer /' operator >"$work/operator"
         fi
+        [ -s "$work/operator" ] || { echo 'Missing local NyxID setup credential' >&2; exit 2; }
+        post auth/setup -H "@$work/operator" --data-binary @keys/account.json -o /dev/null
     else
         post admin/invite-codes -H "@$work/header" --data '{"max_uses":1}' -o "$work/invite"
         jq --slurpfile invite "$work/invite" '.invite_code = $invite[0].code' keys/second.json >"$work/register"

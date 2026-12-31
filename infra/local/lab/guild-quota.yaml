@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: lab-resources}
+spec:
+  hard:
+    pods: "100"
+    requests.memory: 36Gi
+    requests.cpu: "15"
+    requests.storage: 40Gi
