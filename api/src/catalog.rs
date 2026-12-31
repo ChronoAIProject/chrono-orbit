@@ -137,11 +137,12 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
 #[derive(OpenApi)]
 #[openapi(paths(health,app_config,me, permissions::read, permissions::update, permissions::options, permissions::read_service_account_grant, permissions::update_service_account_grant),components(schemas(Health,AppConfig,Identity,permissions::OrganizationPermissions,permissions::ActionPermissions,permissions::Edit,permissions::ClaimOptions,permissions::ServiceAccountGrant,permissions::ServiceAccountGrantUpdate)),servers((url="/")))]
 struct Catalog;
-// verus-boundary 58e193a4c38bf9ec4365077dff35a163936412637e3b7e69e19369d431ad7511 Merges the generated utoipa schema and embedded discussion JSON into an OpenAPI document and installs the delegation header schema.
+// verus-boundary 62038d24294319a6f5752d8edcb9f3517eb76a5d2626a388fca9b863256643b5 Merges the generated utoipa schema and embedded discussion JSON into an OpenAPI document and installs the delegation header schema.
 pub fn document(config: &AppConfig) -> Value {
     let mut catalog = Catalog::openapi();
     catalog.merge(companies::CompanyApi::openapi());
     catalog.merge(budget::BudgetApi::openapi());
+    catalog.merge(blueprint::BlueprintApi::openapi());
     let mut spec = serde_json::to_value(catalog).unwrap();
     spec["info"] = json!({"title":config.name,"version":"1.0.0"});
     let mut discussions: Value =

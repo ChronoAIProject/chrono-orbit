@@ -14,6 +14,8 @@ use ring::digest;
 use std::sync::{LazyLock, Mutex};
 use tower::ServiceExt;
 
+#[path = "blueprint_channels.rs"]
+mod blueprint_channels;
 #[path = "companies.rs"]
 mod company_tests;
 
@@ -243,7 +245,11 @@ async fn nyxid_discovery_describes_proxy_calls() {
     let paths = &doc["paths"];
     for (path, method) in [
         ("/api/v1/companies", "get"),
+        ("/api/v1/company-openings/{request}", "put"),
+        ("/api/v1/company-openings/{request}", "get"),
+        ("/api/v1/company-openings/{request}/confirmation", "put"),
         ("/api/v1/companies/{organization}", "get"),
+        ("/api/v1/companies/{organization}/services/{service}", "get"),
         ("/api/v1/companies/{organization}/bindings/{request}", "put"),
         ("/api/v1/companies/{organization}/bindings/{request}", "get"),
     ] {

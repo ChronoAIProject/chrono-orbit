@@ -12,29 +12,56 @@ use permissions::decision::service_account_bytes as canonical_uuid;
 use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
 
+mod openings;
+use openings::{Opening, OpeningState};
+
 const UNKNOWN: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "binding_unconfirmed");
 const INVALID_ORG: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "organization_unavailable");
 const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound");
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(list, detail, bind, lookup),
+    paths(
+        list,
+        detail,
+        service,
+        bind,
+        lookup,
+        openings::draft,
+        openings::confirm,
+        openings::check
+    ),
     components(schemas(
         CompanyDirectory,
         Organization,
         Company,
         CompanyDetail,
+        CompanyService,
         BindCompany,
+        Opening,
+        OpeningState,
         BindingReceipt
     ))
 )]
 pub(crate) struct CompanyApi;
 
-// verus-boundary 454ae674f4c97145081e8c82ea4db05eeecd4bfcc22618bd1597121576ea9008 Registers the directory, scoped company and idempotent binding resources on Axum.
+// verus-boundary c6456b30b3a747b9f22037b5438bed3e4ad1462634f781792e8aa2cdba4275ea Registers the directory, scoped company and idempotent binding resources on Axum.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/companies", get(list))
+        .route(
+            "/api/v1/company-openings/{request}",
+            get(openings::check).put(openings::draft),
+        )
+        .route(
+            "/api/v1/company-openings/{request}/confirmation",
+            axum::routing::put(openings::confirm),
+        )
         .route("/api/v1/companies/{organization}", get(detail))
+        .route(
+            "/api/v1/companies/{organization}/services/{service}",
+            get(service),
+        )
         .route(
             "/api/v1/companies/{organization}/bindings/{request}",
             get(lookup).put(bind),
@@ -47,6 +74,7 @@ struct CompanyDirectory {
     issuer: String,
     subject: String,
     organizations: Vec<Organization>,
+    openings: Vec<Opening>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -155,7 +183,7 @@ async fn read(app: &App, id: &Document) -> Result<Option<StoredBinding>> {
     responses((status=200, body=CompanyDirectory), (status=401, description="Sign in again"),
         (status=403, description="Personal access required"), (status=409, description="Account changed"),
         (status=503, description="Could not establish current memberships or bindings")))]
-// verus-boundary 61b9d58ae03185d8596e67d5c97053050b09953705ca159a0e8e87543d4873b4 Reads live memberships, validates UUIDs and roles, and queries only authorized primary keys with MongoDB $in.
+// verus-boundary 9ac0d08693c32609c42ccd9f9ae12f6e741c97d499b7243a6370d8a645c30ccf Reads live memberships, validates UUIDs and roles, and queries only authorized primary keys with MongoDB $in.
 async fn list(State(app): State<App>, headers: HeaderMap) -> Result<Json<CompanyDirectory>> {
     let account = CompanyAccount::authenticate(&app, &headers, &Method::GET).await?;
     let memberships = account.organizations().await?;
@@ -197,7 +225,9 @@ async fn list(State(app): State<App>, headers: HeaderMap) -> Result<Json<Company
             org.company = visible.remove(&org.organization_id);
         }
     }
+    let openings = openings::outstanding(&app, &account, &organizations).await?;
     Ok(Json(CompanyDirectory {
+        openings,
         issuer: account.issuer,
         subject: account.subject,
         organizations,
@@ -231,8 +261,23 @@ async fn membership(
     Ok((account, role))
 }
 
+// verus-boundary 8278cb687fc81cc929e60535b541e2a4e480ead72ae61c4ed59baaf13be578ce Combines current authorization with the durable binding at this issuer and organization, retaining the live account for scoped service lookups.
+async fn bound(
+    app: &App,
+    headers: &HeaderMap,
+    method: &Method,
+    organization: &str,
+    action: CompanyAction,
+) -> Result<(CompanyAccount, String, Company)> {
+    let (account, role) = membership(app, headers, method, organization, action).await?;
+    let record = read(app, &tenant(&account.issuer, organization))
+        .await?
+        .ok_or(MISSING)?;
+    Ok((account, role, record.company()))
+}
+
 /// Every child resource must use the returned issuer and organization in its own database filter.
-// verus-boundary cc9e9d44f72d9844825969f1913a788573bc6886b69b6eb09934eb3965cdf5fb Authorizes the requested member action and requires a durable binding for the exact tenant.
+// verus-boundary 3b634c9c91fc073e94d3afbfc94fe4d88f366355e06e715fd938834894532fb2 Authorizes the requested member action and requires a durable binding for the exact tenant.
 pub(crate) async fn authorize(
     app: &App,
     headers: &HeaderMap,
@@ -240,16 +285,13 @@ pub(crate) async fn authorize(
     organization: &str,
     action: CompanyAction,
 ) -> Result<CompanyMember> {
-    let (account, role) = membership(app, headers, method, organization, action).await?;
-    let record = read(app, &tenant(&account.issuer, organization))
-        .await?
-        .ok_or(MISSING)?;
+    let (account, role, company) = bound(app, headers, method, organization, action).await?;
     Ok(CompanyMember {
         issuer: account.issuer,
         organization_id: organization.to_owned(),
         subject: account.subject,
         role,
-        company: record.company(),
+        company,
     })
 }
 
@@ -273,6 +315,46 @@ async fn detail(
         organization_id: member.organization_id,
         role: member.role,
         company: member.company,
+    }))
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct CompanyService {
+    issuer: String,
+    subject: String,
+    organization_id: String,
+    service_id: String,
+    /// Display only. Never use this value to choose a connection.
+    slug: String,
+}
+
+/// Check current organization ownership and access by exact service UUID. Requires matching account:read proxy delegation.
+/// This receipt does not authorize a later action. Missing, personal and inaccessible connections all return 404.
+#[utoipa::path(get, path="/api/v1/companies/{organization}/services/{service}", operation_id="getCompanyService",
+    security(("NyxIDProxy"=[]), ("BrowserSession"=[])),
+    params(("organization"=String, Path, description="NyxID organization UUID"),
+        ("service"=String, Path, description="NyxID user service UUID, never a slug")),
+    responses((status=200, body=CompanyService), (status=401, description="Sign in again"),
+        (status=403, description="Personal access required"), (status=404, description="Service unavailable"),
+        (status=409, description="Account changed"), (status=503, description="Verification unavailable")))]
+// verus-boundary 176dc028ca5b6e039a0cf96a4f412d7edf924df761538a3c1761c11e43b91605 Checks a canonical service UUID under the bound organization and returns only the current subject, exact identities and label.
+async fn service(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((org, id)): Path<(String, String)>,
+) -> Result<Json<CompanyService>> {
+    if !canonical_uuid(id.as_bytes()) {
+        return Err(MISSING);
+    }
+    let (account, role, _) = bound(&app, &headers, &Method::GET, &org, CompanyAction::Read).await?;
+    let slug = account.service(&org, &role, &id).await?;
+    Ok(Json(CompanyService {
+        issuer: account.issuer,
+        subject: account.subject,
+        organization_id: org,
+        service_id: id,
+        slug,
     }))
 }
 

@@ -1,6 +1,7 @@
 mod access_policy;
 mod auth;
 mod auth_policy;
+mod blueprint;
 mod budget;
 mod budget_policy;
 mod catalog;
@@ -202,7 +203,7 @@ async fn request_latency(request: Request, next: Next) -> Response {
     response
 }
 
-// verus-boundary 08fc0575bf0c075ea348653d109edadb5514392d9501fa9420fd2285964bf105 Registers Axum routes, middleware and fixed response headers before handing the application to Summer.
+// verus-boundary 5aba0126fedc6ccff91b569ca169530b95f078a7dafe2f5091d3dcbdd87363ed Registers Axum routes, middleware and fixed response headers before handing the application to Summer.
 async fn router(app: App) -> std::result::Result<Router, Box<dyn Error>> {
     // Login and logout must remain reachable even when the old session is invalid.
     let browser = Router::new()
@@ -216,6 +217,7 @@ async fn router(app: App) -> std::result::Result<Router, Box<dyn Error>> {
         .merge(budget::routes())
         .merge(companies::routes())
         .merge(discussions::routes())
+        .merge(blueprint::routes())
         .merge(permissions::routes());
     let routes = catalog::routes()
         .route("/api/v1/live/connections", get(presence::upgrade))

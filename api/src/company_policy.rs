@@ -2,6 +2,62 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures
+    valid == (0 < bytes && bytes <= 256 && !control && 0 < characters && characters <= 128),
+))]
+pub fn opening_name(bytes: usize, control: bool, characters: usize) -> bool {
+    valid_name(bytes, control) && 0 < characters && characters <= 128
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(send => ensures
+    send == (personal_grant && draft && reserved == 1),
+))]
+pub fn create_once(personal_grant: bool, draft: bool, reserved: u64) -> bool {
+    personal_grant && draft && reserved == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(accepted => ensures
+    accepted == (status == 201 && canonical && administrator),
+))]
+pub fn created_organization(status: u16, canonical: bool, administrator: bool) -> bool {
+    status == 201 && canonical && administrator
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(denied => ensures
+    denied == (status == 401 || status == 403),
+))]
+pub fn creation_denied(status: u16) -> bool {
+    status == 401 || status == 403
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(show => ensures
+    show == (!created || (current_admin && !bound)),
+))]
+pub fn outstanding_opening(created: bool, current_admin: bool, bound: bool) -> bool {
+    !created || (current_admin && !bound)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (admin || (member && !admin_only)),
+))]
+pub fn service_role(admin: bool, member: bool, admin_only: bool) -> bool {
+    admin || (member && !admin_only)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (unique && active && owner && same_role && granted && role_allowed),
+))]
+pub fn service_access(
+    unique: bool,
+    active: bool,
+    owner: bool,
+    same_role: bool,
+    granted: bool,
+    role_allowed: bool,
+) -> bool {
+    unique && active && owner && same_role && granted && role_allowed
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CompanyAction {
     Read,

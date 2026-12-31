@@ -8,7 +8,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/build/api/target,sharing=locked \
     touch src/main.rs && \
-    CARGO_PROFILE_DEV_DEBUG=0 cargo build --locked --features local-cluster && \
+    CARGO_PROFILE_DEV_DEBUG=0 cargo build --jobs 4 --locked --features local-cluster && \
     cp target/debug/chrono-app-api /out-api
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0

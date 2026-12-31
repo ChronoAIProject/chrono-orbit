@@ -2,6 +2,62 @@
 
 [English](reliability-lab.md) · **简体中文** · [产品验收标准](../spec/catalog.zh.md)
 
+## 隔离 Compose 与正式 Guild 首单
+
+开发者可在专用本机 Docker 引擎上复建两次。下例适用于 Apple Silicon、Linux 容器和可信的本地开发环境。需要 Docker Compose（支持可选 env_file）、Buildx、openssl 3 以上、jq、curl、lsof、shasum、timeout、Git 和 tar。镜像完整摘要见 [Compose](../infra/local/compose.yaml) 和 [API 构建文件](../infra/local/api.Dockerfile)。NyxID 0.81.0 和 Orbit 共用 MongoDB 7 的不同数据库，Orbit 另用 Redis。Guild 1.0.0 使用自己的 MongoDB 8.0.26 副本集、加密主密钥和只开放 TLS 的 Valkey 8.0.6。正式服务镜像只有 amd64，ARM 主机必须已具备兼容执行能力。Runner 在宿主运行。
+
+```text
+合成创办人 -> 本机 NyxID -> Board 会话 -> 组织工作区与私有 stream runtime
+                                  |             |
+                                  | 两项授权     v
+                                  +-------> 官方 Runner -> 本地合成加法
+                                                  |
+                    工作历史及结果 <--- Guild <--- 提交
+```
+
+先按 [官方发行](https://github.com/ChronoAIProject/chrono-guild/releases/tag/v1.0.0) 取得对应平台的 Runner，核对其 SHA256SUMS 后解压。macos-arm64 包的 SHA-256 为 `9377095a4fb7d03d6cb48a4c9113d38e454aef6f61539affcd7763cd64cf953f`。服务和 Runner 版本必须同为 `1.0.0 e9af3b3cdb0a13f0f712f9ae825063ab39544f9d`。在仓库根目录、两个终端使用同一组环境变量。将示例换成专属引擎、七个连续空闲端口和受控程序的绝对路径。
+
+```sh
+umask 077
+export DOCKER_CONTEXT=your-dedicated-local-engine APP_DEV_PORT_BASE=23200
+export GUILD_RUNNER=/absolute/path/to/guild-runner
+export APP_DEV_REVISION="$(git rev-parse HEAD)"
+mise run app-dev check
+mise run app-dev guild-up
+mise run app-dev guild-connect
+mise run app-dev guild-runner
+```
+
+端口依次为 NyxID 前端、API A/B/C、Orbit 网页、NyxID 后端、Guild，均只绑定 127.0.0.1。浏览器用 localhost。端口、项目或引擎冲突时停下，改用新的独立范围。项目名来自工作树状态路径的摘要。固定版本模式只取该 Git 提交的应用构建输入，部署脚本取当前工作树。日常开发可省略 APP_DEV_REVISION。仅隔离范围允许本机合成服务经 NyxID 代理访问同一网络命名空间的回环地址。切勿接入不受信任的用户、服务或共享凭据。
+
+`check` 验证两人跨三个副本登录和退出，私有讨论拒绝错误前提并向第二人返回 404，并发 12 的 120 次读取全部成功且 p95 低于 1000 ms。它会停掉 B，验证 HTTP 和 WebSocket 后恢复。单做身份检查用 `mise run app-dev login`。需要网页联调时，`mise run app-dev browser` 写入仅供隔离浏览器上下文导入的 browser.json。关闭上下文后清除文件。不要在该上下文访问其他本机服务。
+
+`guild-up` 首次在本机登记独立的内省、看板与 Runner 客户端和私有服务，等待本次启动的组织目录确认，检查版本、ready 与匿名 401。单查服务用 `mise run app-dev guild-check`。创建失败的 NyxID 请求保留 pending，先核实有无生效。Guild 的拒绝也会按原键重放，保留失败原件并核对[重放规则](https://github.com/ChronoAIProject/chrono-guild/blob/v1.0.0/spec/http.md#repeat-a-request-safely)。`guild-connect` 首次按合成管理员授权创建一个组织、工作区和连接。Runner 客户端自行持有和续签登录，过期或撤权时保留现场，核实原因后再授权。它只允许本地的只读合成加法程序使用流式消息协议，不运行外部模型。
+
+在第二个终端等待第一终端报告 connected 后派工。每次只在收到 Runner 的 `the run ended` 完成消息后读结果。
+
+```sh
+mise run app-dev guild-order
+mise run app-dev guild-result
+```
+
+在第一终端按 Ctrl-C 或给核实过身份的 Runner 发 SIGTERM，等待进程退出。第二终端执行以下步骤，确认无执行记录，再复建。
+
+```sh
+export GUILD_ORDER=stopped
+mise run app-dev guild-order
+mise run app-dev guild-offline
+mise run app-dev down
+mise run app-dev check
+mise run app-dev guild-up
+mise run app-dev guild-connect
+mise run app-dev guild-offline
+```
+
+在第一终端用原命令启动 Runner。收到完成消息后在第二终端运行 `mise run app-dev guild-result`。两张单均须只执行一次，同一执行者的历史为 queued → working → completed，运行记录为 submitted，结果为 `ORBIT_LOCAL_SUM=42`。spend_source 未知时用量保持未知。重复订单名只回读原单。命令非零、信号或缺少回执均保留缺口。该路径验证正式 Guild 和合成任务，不证明 Orbit 业务编排、真实费用、生产或 Kubernetes 已验收。
+
+本机材料位于 `.chrono-harness/state/app-dev/$APP_DEV_PORT_BASE`。保留受限访问的 stdout、stderr、退出码、版本、时间线和 guild 目录的三个回执（final、executions、trail）。公开仅摘录镜像摘要、状态、时延、合成结果和去标识化的变化。不要上传登录、环境文件、请求头、数据库、原始 Compose 配置或密钥。停机保留材料用 `mise run app-dev down`。所有参与者完成且 Runner 已退出后，先保全脱敏证据，再用 `mise run app-dev purge` 销毁该隔离项目的容器、卷和状态目录。专属虚拟机由创建者按归属回收。
+
 模板维护者可以在同一候选版本上复现服务中断，检查请求实际得到了什么响应，以及重启后能否读回原来的写入。这里列的是实验步骤和判据。各次运行的结论见[路线图 #293](https://github.com/ChronoAIProject/chrono-app-template/issues/293) 及下方证据索引。
 
 ## 第一次运行

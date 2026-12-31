@@ -28,10 +28,10 @@ cleanup() {
 }
 
 restore=0
-work=$(mktemp -d)
+work=$(mktemp -d "${APP_DEV_STATE:?missing local state}/accept.XXXXXX")
 trap cleanup EXIT
 trap 'exit 130' HUP INT TERM
-origin=http://127.0.0.1:5173
+origin=http://127.0.0.1:${SITE_PORT:-5173}
 
 read_replica() {
     compose exec -T "$1" curl --noproxy '*' -fsS --max-time 5 "http://127.0.0.1:$2/api/app" >"$work/$1"
@@ -47,7 +47,7 @@ check_proxy() {
 }
 
 curl --noproxy '*' -fsS --max-time 5 "$origin/api/app" >"$work/reference"
-jq -e --slurpfile config app.config.json 'contains($config[0])' "$work/reference" >/dev/null
+jq -e --slurpfile config "${APP_DEV_SOURCE:?}/app.config.json" 'contains($config[0])' "$work/reference" >/dev/null
 read_replica api-a 3001
 read_replica api-b 3002
 read_replica api-c 3003

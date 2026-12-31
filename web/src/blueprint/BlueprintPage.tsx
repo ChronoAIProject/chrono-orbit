@@ -1,0 +1,331 @@
+import { useEffect, useRef, useState } from 'react'
+import { FileDown, FileUp, GitBranch, Play, RotateCw } from 'lucide-react'
+import { messages } from '../messages'
+import { pageHref } from '../locale'
+import { listCompanies } from '../companies'
+import type { Organization } from '../companies'
+import { BlueprintError, blueprintClient, changedPaths, formatField, portable, recordInput, sampleDefinition } from './client'
+import type { Change, Field, Instance, Pending, Preview, Problem, Receipt, Version, Workspace } from './client'
+import './blueprint.css'
+
+type Copy = Record<string, string>
+type Props = { locale: string; subject: string | null }
+
+export function BlueprintPage({ locale, subject }: Props) {
+  const t = messages(locale, 'blueprint')
+  const organization = new URLSearchParams(location.search).get('organization')
+  if (!subject) return <main className="shell blueprint"><h1>{t.title}</h1>
+    <a className="primary-button" href={pageHref(locale, 'account')}>{t.signIn}</a></main>
+  return <main className="shell blueprint">
+    <div className="bp-title"><h1>{t.title}</h1>{organization &&
+      <a href={pageHref(locale, 'blueprint')}>{t.companies}</a>}</div>
+    {organization
+      ? <Editor key={JSON.stringify([subject, organization])} subject={subject} org={organization} locale={locale} t={t} />
+      : <ChooseCompany key={subject} subject={subject} locale={locale} t={t} />}
+  </main>
+}
+
+function ChooseCompany({ subject, locale, t }: { subject: string; locale: string; t: Copy }) {
+  const [companies, setCompanies] = useState<Organization[] | null>()
+  useEffect(() => {
+    const controller = new AbortController()
+    listCompanies(subject, controller.signal).then(directory => {
+      if (!controller.signal.aborted) setCompanies(directory.organizations.filter(org => org.company && org.role === 'admin'))
+    }).catch(() => { if (!controller.signal.aborted) setCompanies(null) })
+    return () => controller.abort()
+  }, [subject])
+  return <>
+    <p role="status">{companies === undefined ? t.loading : companies === null ? t.network : t.choose}</p>
+    <ul>{companies?.map(org => <li key={org.organizationId}>
+      <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId)}>
+        {org.company?.name} · {org.organizationId}</a>
+    </li>)}</ul>
+    <a className="company-link" href={pageHref(locale, 'companies')}>{messages(locale, 'companies').title}</a>
+  </>
+}
+
+function Problems({ items, t }: { items: Problem[]; t: Copy }) {
+  if (!items.length) return null
+  return <ul className="bp-problems" role="alert">{items.map(({ path, code }, i) =>
+    <li key={i}><code>{path || '/'}</code> {t[code] ?? code}</li>)}</ul>
+}
+
+function Editor({ subject, org, locale, t }: { subject: string; org: string; locale: string; t: Copy }) {
+  const client = useRef<ReturnType<typeof blueprintClient> | null>(null)
+  const [data, setData] = useState<Workspace>()
+  const [selected, setSelected] = useState<number>()
+  const [definition, setDefinition] = useState('')
+  const [importing, setImporting] = useState(false)
+  const [scenario, setScenario] = useState(JSON.stringify({
+    sample: { object: 'brief', values: { title: t.synthetic } }, budgetMinor: 5000, estimatedMinor: 3600,
+    reviewer: 'reviewer', qualification: true, allowedPermissions: ['read'], requestedPermissions: ['read'], stepLimit: 12,
+  }, null, 2))
+  const [preview, setPreview] = useState<Preview>()
+  const [busy, setBusy] = useState(false)
+  const [problems, setProblems] = useState<Problem[]>([])
+  const [receipt, setReceipt] = useState<Receipt>()
+  const [pending, setPending] = useState<Pending>()
+  const [tab, setTab] = useState<'model' | 'records' | 'simulate'>('model')
+  const [retry, setRetry] = useState(0)
+  const pendingKey = 'orbit:blueprint:' + JSON.stringify([subject, org])
+  const [unresolved, setUnresolved] = useState(() => {
+    try { return sessionStorage.getItem(pendingKey) }
+    catch { return null }
+  })
+  const initial = () => JSON.stringify(sampleDefinition(locale === 'zh'), null, 2)
+
+  function showVersion(version?: Version) {
+    setSelected(version?.revision)
+    setDefinition(version ? portable(version) : initial())
+    setPreview(undefined)
+    setImporting(false)
+  }
+
+  function report(error: unknown) {
+    if (error instanceof BlueprintError) {
+      if ([401, 403, 404].includes(error.status) || error.message === 'account_changed') {
+        setData(undefined)
+        setDefinition('')
+        setPreview(undefined)
+        setReceipt(undefined)
+        setPending(undefined)
+      }
+      setProblems(error.problems.length ? error.problems : [{ path: '', code: error.message }])
+    } else {
+      setProblems([{ path: '', code: error instanceof SyntaxError ? 'invalid_json' : 'network' }])
+    }
+  }
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const session = blueprintClient(subject, org, controller.signal)
+    client.current = session
+    setBusy(true)
+    setProblems([])
+    session.load().then(workspace => {
+      if (controller.signal.aborted) return
+      setData(workspace)
+      showVersion(workspace.versions.at(-1))
+    }).catch(error => { if (!controller.signal.aborted) report(error) })
+      .finally(() => { if (!controller.signal.aborted) setBusy(false) })
+    return () => controller.abort()
+  }, [subject, org, retry])
+
+  async function submit(op: Pending | undefined, key: string) {
+    const session = client.current
+    if (!session || busy) return
+    setBusy(true)
+    setProblems([])
+    setReceipt(undefined)
+    let committed = false
+    try {
+      try { sessionStorage.setItem(pendingKey, key) }
+      catch { throw new BlueprintError('storage_disabled', 400) }
+      setUnresolved(key)
+      setPending(op ?? pending)
+      const result = op ? await session.commit(op) : await session.reconcile(key)
+      committed = true
+      setReceipt(result)
+      try { sessionStorage.removeItem(pendingKey) } catch { /* The receipt is already confirmed. */ }
+      setUnresolved(null)
+      setPending(undefined)
+      const workspace = await session.load()
+      setData(workspace)
+      if (!op || ['draft', 'import', 'publish'].includes(op.body.change.kind)) {
+        showVersion(workspace.versions.find(v => v.revision === result.version))
+      }
+    } catch (error) {
+      if (!committed && op && error instanceof BlueprintError && [400, 401, 403, 404, 409, 413, 415, 422].includes(error.status)) {
+        try { sessionStorage.removeItem(pendingKey) } catch { /* Nothing new was submitted if storage was disabled. */ }
+        setUnresolved(null)
+        setPending(undefined)
+      }
+      if (!op && error instanceof BlueprintError && error.status === 404) {
+        setProblems([{ path: '', code: 'receipt_pending' }])
+      } else report(error)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function write(change: Change) {
+    if (!data || busy || unresolved) return
+    const key = crypto.randomUUID()
+    void submit({ key, body: { expectedRevision: data.revision, change } }, key)
+  }
+
+  async function simulate() {
+    if (!client.current || busy) return
+    setBusy(true)
+    setPreview(undefined)
+    setProblems([])
+    try {
+      setPreview(await client.current.preview({ ...JSON.parse(scenario), definition: JSON.parse(definition) }))
+    } catch (error) {
+      report(error)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const version = data?.versions.find(v => v.revision === selected)
+  const latest = data?.versions.at(-1)
+  const published = data?.versions.find(v => v.revision === data.published)
+  const locked = busy || Boolean(unresolved)
+  const pristine = version && portable(version) === definition && !importing
+  const changes = published && version && published !== version
+    ? changedPaths(published.definition, version.definition) : null
+  return <>
+    <div className="bp-toolbar">
+      <span>{t.company} <code>{org}</code></span>
+      {data && <span>{t.published} <b>{data.published ? 'v' + data.published : t.none}</b></span>}
+      <button type="button" disabled={busy} onClick={() => setRetry(n => n + 1)}><RotateCw size={14} />{t.reload}</button>
+    </div>
+    <Problems t={t} items={problems} />
+    {receipt && <p role="status">{t.committed} #{receipt.revision} {receipt.instance}</p>}
+    {unresolved && <div className="bp-toolbar" role="status">
+      <span>{t.unresolved} <code>{unresolved}</code></span>
+      <button disabled={busy} onClick={() => void submit(undefined, unresolved)}>{t.lookup}</button>
+      {pending && <button disabled={busy} onClick={() => void submit(pending, pending.key)}>{t.retry}</button>}
+    </div>}
+    {busy && <progress aria-label={t.loading} />}
+    {data && <>
+      <nav aria-label={t.title} className="bp-tabs">{(['model', 'simulate', 'records'] as const).map(key =>
+        <button key={key} aria-pressed={tab === key} onClick={() => setTab(key)}>{t[key]}</button>)}</nav>
+      {tab === 'model' && <div className="bp-grid">
+        <div>
+          <div className="bp-toolbar">
+            <label className="bp-file"><FileUp size={16} />{t.import}
+              <input type="file" accept="application/json,.json" disabled={locked} onChange={async event => {
+                const file = event.target.files?.[0]
+                if (!file) return
+                event.target.value = ''
+                try {
+                  if (file.size > 128 * 1024) throw new BlueprintError('blueprint_capacity', 413)
+                  const graph = JSON.parse(await file.text())
+                  setDefinition(JSON.stringify(graph, null, 2))
+                  setImporting(true)
+                  setPreview(undefined)
+                } catch (error) { report(error) }
+              }} />
+            </label>
+            {version && <a download={'definition-v' + version.revision + '.json'}
+              href={'data:application/json;charset=utf-8,' + encodeURIComponent(portable(version))}><FileDown size={16} />{t.export} v{version.revision}</a>}
+          </div>
+          <label>{importing ? t.importDraft : t.definition}
+            <textarea className="bp-code" spellCheck={false} value={definition} readOnly={busy} onChange={event => {
+              setDefinition(event.target.value)
+              setPreview(undefined)
+            }} />
+          </label>
+          <div className="bp-toolbar">
+            <button disabled={locked} onClick={() => {
+              try { write({ kind: importing ? 'import' : 'draft', definition: JSON.parse(definition) }) }
+              catch (error) { report(error) }
+            }}>{t.save}</button>
+            <button className="primary-button" disabled={locked || !pristine || version !== latest || version.draft !== null}
+              onClick={() => version && write({ kind: 'publish', draft: version.revision })}>{t.publish}</button>
+          </div>
+        </div>
+        <aside>
+          <h2>{t.versions}</h2>
+          <select disabled={busy} aria-label={t.versions} value={selected ?? ''} onChange={event => showVersion(data.versions.find(v => v.revision === Number(event.target.value)))}>
+            <option value="">{t.example}</option>
+            {[...data.versions].reverse().map(v => <option key={v.revision} value={v.revision}>v{v.revision} · {t[v.source] ?? v.source}</option>)}
+          </select>
+          {version && <>
+            <p>{t.author} <code>{version.author}</code></p>
+            {version.draft && <p>{t.fromDraft} v{version.draft}</p>}
+            {changes && <details><summary>{t.changes} · v{version.revision} / v{published?.revision} ({changes.length})</summary>
+              {changes.map(path => <div key={path}><code>{path}</code></div>)}</details>}
+            {version.definition.objects.map(object => <section key={object.key}>
+              <h3><GitBranch size={16} /> {object.label}</h3>
+              <p>{object.fields.map(f => f.label + (f.required ? ' *' : '')).join(' · ')}</p>
+              {object.transitions.map(step => <div className="bp-transition" key={step.key}>
+                <span>{step.from}</span><small>{step.key} →</small><b>{step.to}</b>
+              </div>)}
+            </section>)}
+          </>}
+          {!version && <p>{t.start}</p>}
+        </aside>
+      </div>}
+      {tab === 'simulate' && <div className="bp-grid">
+        <div><label>{t.scenario}<textarea className="bp-code" value={scenario} spellCheck={false} readOnly={busy}
+          onChange={event => { setScenario(event.target.value); setPreview(undefined) }} /></label>
+          <button className="primary-button" disabled={busy} onClick={simulate}><Play size={15} />{t.run}</button></div>
+        <aside><h2>{t.trace}</h2><p>{t.simulated}</p>
+          {preview && <div role="status"><h3>{t[preview.status]}</h3>
+            <p>{t.cost} {preview.estimatedMinor ?? t.unknown}</p>
+            <ol>{preview.trace.map((state, i) => <li key={i}>{state}</li>)}</ol>
+            <Problems t={t} items={preview.problems} />
+          </div>}</aside>
+      </div>}
+      {tab === 'records' && (published
+        ? <Records key={published.revision} version={published} data={data} locked={locked} write={write} t={t} />
+        : <p>{t.publishFirst}</p>)}
+    </>}
+  </>
+}
+
+function control(field: Field, instances: Instance[], t: Copy) {
+  const { fieldType: type, key: name, required } = field
+  switch (type.kind) {
+    case 'choice': return <select name={name} required={required}>
+      <option value="">—</option>{type.options.map(o => <option key={o}>{o}</option>)}</select>
+    case 'localized': return type.languages.map(lang =>
+      <input key={lang} name={name + ':' + lang} required={required} aria-label={field.label + ' ' + lang} placeholder={lang} />)
+    case 'reference': return <select name={name} required={required}>
+      <option value="">—</option>{instances.filter(item => item.record.object === type.object).map(item => <option key={item.id}>{item.id}</option>)}</select>
+    case 'attachment': return <textarea name={name} required={required} placeholder={'text/plain · ' + type.maxBytes + ' B'} />
+    case 'dateTime': return <input name={name} required={required} placeholder="2027-01-01T09:00:00+08:00" />
+    case 'money': return <input name={name} inputMode="numeric" required={required} placeholder={type.currency + ' · ' + t.minor} />
+    default: return <input name={name} required={required} />
+  }
+}
+
+function Records({ version, data, locked, write, t }: {
+  version: Version; data: Workspace; locked: boolean; write: (change: Change) => void; t: Copy
+}) {
+  const { objects, edges } = version.definition
+  const [key, setKey] = useState(objects[0].key)
+  const object = objects.find(o => o.key === key)!
+  const instances = data.instances.filter(item => item.version === version.revision)
+  return <div className="bp-grid bp-records">
+    <form key={key + ':' + data.revision} onSubmit={event => {
+      event.preventDefault()
+      write({ kind: 'create', version: version.revision, record: recordInput(version.definition, object, new FormData(event.currentTarget)) })
+    }}>
+      <h2>{t.newRecord} · v{version.revision}</h2>
+      <label>{t.type}<select value={key} onChange={event => setKey(event.target.value)}>
+        {objects.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}</select></label>
+      {object.fields.map(field => <label key={field.key}>{field.label}{field.required && ' *'}{control(field, instances, t)}</label>)}
+      {edges.filter(edge => edge.from === key).map(edge => <label key={edge.key}>{edge.key} (≤ {edge.maxTargets})
+        <select name={'edge:' + edge.key} multiple={edge.maxTargets > 1}>
+          <option value="">—</option>{instances.filter(item => item.record.object === edge.to).map(item => <option key={item.id}>{item.id}</option>)}
+        </select></label>)}
+      <button className="primary-button" disabled={locked}>{t.create}</button>
+    </form>
+    <aside>
+      {data.views.map(view => <section key={view.key}>
+        <h2>{view.key}</h2>
+        <div className="bp-toolbar">{Object.entries(view.counts).map(([state, count]) =>
+          <span key={state}>{state} <b>{count}</b></span>)}</div>
+        {view.rows.map(row => <p key={row.id}>{row.state} · {Object.values(row.values).map(formatField).join(' · ')}</p>)}
+      </section>)}
+      <h2>{t.details}</h2>
+      {data.instances.map(item => {
+        const model = data.versions.find(v => v.revision === item.version)?.definition.objects.find(o => o.key === item.record.object)
+        return <details key={item.id}>
+          <summary>{model?.label} · v{item.version} · {item.state} · {item.id.slice(-6)}</summary>
+          <code>{item.id}</code>
+          <dl>{model?.fields.map(field => <div key={field.key}><dt>{field.label}</dt><dd>{formatField(item.record.values[field.key])}</dd></div>)}</dl>
+          {item.record.links.map(link => <p key={link.edge + link.target}>{link.edge} · {link.target}</p>)}
+          {item.history.map(step => <p key={step.revision}>#{step.revision} {step.author} · {step.transition} → {step.state}</p>)}
+          {model?.transitions.filter(step => step.from === item.state).map(step =>
+            <button key={step.key} disabled={locked} onClick={() => write({ kind: 'advance', id: item.id, transition: step.key })}>
+              {step.key} → {step.to}</button>)}
+        </details>
+      })}
+    </aside>
+  </div>
+}

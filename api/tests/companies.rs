@@ -53,6 +53,25 @@ fn company_permissions_and_replays_use_exact_evidence() {
 }
 
 #[tokio::test]
+async fn company_discovery_outage_is_unknown_not_expired() {
+    let server = MockServer::start(Router::new().route(
+        "/discovery",
+        get(|| async { StatusCode::SERVICE_UNAVAILABLE }),
+    ))
+    .await;
+    let mut app = Application::new(defaults(), &settings()).await.unwrap();
+    Arc::get_mut(&mut app)
+        .unwrap()
+        .browser
+        .as_mut()
+        .unwrap()
+        .discovery = server.url.join("discovery").unwrap();
+    let founder = browser(&app, FOUNDER, Some(ObjectId::new().to_string()));
+    let error = expect(&app, M::GET, DIRECTORY, &founder, Value::Null, 503).await;
+    assert_eq!(error, json!({"error":"organization_unavailable"}));
+}
+
+#[tokio::test]
 async fn company_routes_require_identity_and_never_resolve_slugs() {
     let app = Application::new(defaults(), &settings()).await.unwrap();
     use_provider(&app, &app.org_base);
@@ -79,6 +98,9 @@ fn input() -> Value {
 
 #[derive(Default)]
 struct Authority {
+    ambiguous_service: bool,
+    creation: Option<StatusCode>,
+    posts: usize,
     revoked: bool,
     unavailable: bool,
     renamed: bool,
@@ -94,6 +116,8 @@ fn subject(h: &HeaderMap) -> &'static str {
 }
 
 async fn authority(state: Arc<Mutex<Authority>>) -> MockServer {
+    let inventory = state.clone();
+    let creation = state.clone();
     let directory = state.clone();
     let membership = state.clone();
     let profile = state.clone();
@@ -115,7 +139,44 @@ async fn authority(state: Arc<Mutex<Authority>>) -> MockServer {
                         "security":{"skip_mfa_for_approved_sign_ins":false}}}))
             }
         }))
-        .route("/api/v1/orgs", get(move |h: HeaderMap| {
+        .route("/api/v1/user-services", get(move || {
+            let ambiguous = inventory.lock().unwrap().ambiguous_service;
+            async move {
+                let service = |id: &str, source: Value| json!({
+                    "id":id, "slug":"same", "auth_method":"none","auth_key_name":"", "admin_only":false,
+                    "is_active":true, "credential_source":source, "state_version":1,
+                    "created_at":"then","updated_at":"now", "endpoint_id":"private", "node_priority":0,
+                    "forward_access_token":false,"identity_include_email":false,"identity_include_name":false,
+                    "identity_include_user_id":false,"identity_propagation_mode":"none",
+                    "inject_delegation_token":false,"delegation_token_scope":"", "resource_uri":"private",
+                    "ssh_auth_mode":"none","ssh_node_keys_stale":false,"ws_frame_injections":[]
+                });
+                let org = |id: &str, allowed:bool| json!({"type":"org","org_id":id,"role":"admin",
+                    "allowed":allowed,"org_name":"private","avatar_url":null});
+                let mut rows = vec![
+                    service(OUTSIDE,json!({"type":"personal"})),
+                    service(OTHER,org(B,true)),
+                    service(REQUEST,org(A,true)),
+                    service(C,org(A,false)),
+                ];
+                if ambiguous { rows.push(service(REQUEST,org(B,true))); }
+                Json(json!({"services":rows}))
+            }
+        }))
+        .route("/api/v1/orgs", post(move |h: HeaderMap, Json(input): Json<Value>| {
+            let creation = creation.clone();
+            async move {
+                assert_eq!(h["authorization"], format!("Bearer {}", grant(ISSUER, FOUNDER)));
+                assert_eq!(input, json!({"display_name":"Northwind"}));
+                let mut state = creation.lock().unwrap();
+                state.posts += 1;
+                let Some(status) = state.creation else {
+                    // NyxID committed but the response body was lost.
+                    return StatusCode::CREATED.into_response();
+                };
+                (status, Json(json!({"id":A, "your_role":"admin"}))).into_response()
+            }
+        }).get(move |h: HeaderMap| {
             let directory = directory.clone();
             async move {
                 let state = directory.lock().unwrap();
@@ -227,6 +288,309 @@ fn proxy(user: &str, scope: &str) -> HeaderMap {
         .unwrap(),
     );
     h
+}
+
+#[test]
+fn company_service_rejects_ambiguous_inactive_foreign_and_denied_rows() {
+    let access = policy::service_access;
+    assert!(access(
+        true,
+        true,
+        true,
+        true,
+        true,
+        policy::service_role(true, false, true)
+    ));
+    assert!(access(
+        true,
+        true,
+        true,
+        true,
+        true,
+        policy::service_role(false, true, false)
+    ));
+    assert!(!access(
+        false,
+        true,
+        true,
+        true,
+        true,
+        policy::service_role(true, false, false)
+    ));
+    assert!(!access(
+        true,
+        false,
+        true,
+        true,
+        true,
+        policy::service_role(true, false, false)
+    ));
+    assert!(!access(
+        true,
+        true,
+        false,
+        true,
+        true,
+        policy::service_role(true, false, false)
+    ));
+    assert!(!access(
+        true,
+        true,
+        true,
+        false,
+        true,
+        policy::service_role(true, false, false)
+    ));
+    assert!(!access(
+        true,
+        true,
+        true,
+        true,
+        false,
+        policy::service_role(true, false, false)
+    ));
+    assert!(!access(
+        true,
+        true,
+        true,
+        true,
+        true,
+        policy::service_role(false, true, true)
+    ));
+    assert!(!access(
+        true,
+        true,
+        true,
+        true,
+        true,
+        policy::service_role(false, false, false)
+    ));
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn service_ownership_checks_the_bound_tenant_even_with_identical_slugs() {
+    let state = Arc::new(Mutex::new(Authority::default()));
+    let server = authority(state.clone()).await;
+    let db = format!("service_test_{}", ObjectId::new());
+    let app = replica(&server, &db).await;
+    let founder = login(&app, FOUNDER).await;
+    let guest = login(&app, GUEST).await;
+    let delegated = || proxy(FOUNDER, "account:read");
+    let path = |org: &str, service: &str| format!("{DIRECTORY}/{org}/services/{service}");
+    expect(&app, M::GET, &path(A, REQUEST), &founder, Value::Null, 404).await;
+    for org in [A, B] {
+        expect(
+            &app,
+            M::PUT,
+            &format!("{DIRECTORY}/{org}/bindings/{REQUEST}"),
+            &founder,
+            input(),
+            200,
+        )
+        .await;
+    }
+    for (org, id) in [
+        (A, OTHER),
+        (B, REQUEST),
+        (A, OUTSIDE),
+        (A, C),
+        (A, "same"),
+        (OUTSIDE, REQUEST),
+    ] {
+        let denied = expect(&app, M::GET, &path(org, id), &delegated(), Value::Null, 404).await;
+        assert_eq!(denied, json!({"error":"not_found"}));
+        assert_eq!(
+            denied,
+            expect(&app, M::GET, &path(org, id), &founder, Value::Null, 404).await
+        );
+    }
+    expect(&app, M::GET, &path(A, REQUEST), &guest, Value::Null, 404).await;
+    for (org, id) in [(A, REQUEST), (B, OTHER)] {
+        let evidence = expect(&app, M::GET, &path(org, id), &founder, Value::Null, 200).await;
+        assert_eq!(
+            evidence,
+            json!({"issuer":ISSUER,"organizationId":org,"subject":FOUNDER,"serviceId":id,"slug":"same"})
+        );
+        assert_eq!(
+            evidence,
+            expect(&app, M::GET, &path(org, id), &delegated(), Value::Null, 200).await
+        );
+    }
+    state.lock().unwrap().ambiguous_service = true;
+    expect(&app, M::GET, &path(A, REQUEST), &founder, Value::Null, 404).await;
+    state.lock().unwrap().ambiguous_service = false;
+    state.lock().unwrap().revoked = true;
+    expect(
+        &app,
+        M::GET,
+        &path(A, REQUEST),
+        &delegated(),
+        Value::Null,
+        404,
+    )
+    .await;
+    expect(
+        &app,
+        M::GET,
+        &path(B, OTHER),
+        &delegated(),
+        Value::Null,
+        200,
+    )
+    .await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[test]
+fn opening_requires_a_confirmed_person_and_exact_organization_evidence() {
+    assert!(policy::opening_name(256, false, 128));
+    assert!(!policy::opening_name(129, false, 129));
+    assert!(!policy::opening_name(257, false, 120));
+    assert!(policy::create_once(true, true, 1));
+    assert!(!policy::create_once(false, true, 1));
+    assert!(!policy::create_once(true, false, 1));
+    assert!(!policy::create_once(true, true, 0));
+    assert!(!policy::created_organization(200, true, true));
+    assert!(!policy::created_organization(201, true, false));
+    assert!(!policy::created_organization(201, false, true));
+    assert!(policy::created_organization(201, true, true));
+    assert!(policy::creation_denied(401));
+    assert!(policy::creation_denied(403));
+    assert!(!policy::creation_denied(503));
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn opening_keeps_unknown_after_a_lost_nyxid_receipt_and_blocks_a_new_key() {
+    let state = Arc::new(Mutex::new(Authority::default()));
+    let server = authority(state.clone()).await;
+    let db = format!("opening_test_{}", ObjectId::new());
+    let first = replica(&server, &db).await;
+    let second = replica(&server, &db).await;
+    let founder = login(&first, FOUNDER).await;
+    let guest = login(&second, GUEST).await;
+    let path = format!("/api/v1/company-openings/{REQUEST}");
+    let confirm = format!("{path}/confirmation");
+    let delegated = || proxy(FOUNDER, "account:read");
+    expect(
+        &first,
+        M::PUT,
+        &path,
+        &proxy(A, "account:read"),
+        input(),
+        403,
+    )
+    .await;
+    expect(&first, M::PUT, &confirm, &founder, input(), 404).await;
+    let draft = expect(&first, M::PUT, &path, &delegated(), input(), 200).await;
+    assert_eq!(draft["state"], "draft");
+    assert_eq!(
+        draft,
+        expect(&second, M::PUT, &confirm, &delegated(), input(), 200).await
+    );
+    assert_eq!(
+        draft,
+        expect(&second, M::PUT, &path, &founder, input(), 200).await
+    );
+    assert_eq!(state.lock().unwrap().posts, 0);
+    expect(&first, M::GET, &path, &guest, Value::Null, 404).await;
+    let mut changed = input();
+    changed["name"] = json!("Southwind");
+    expect(&first, M::PUT, &path, &founder, changed.clone(), 409).await;
+    expect(&second, M::PUT, &confirm, &founder, changed, 409).await;
+    state.lock().unwrap().creation = Some(StatusCode::FORBIDDEN);
+    expect(&first, M::PUT, &confirm, &founder, input(), 403).await;
+    assert_eq!(
+        draft,
+        expect(&second, M::GET, &path, &founder, Value::Null, 200).await
+    );
+    state.lock().unwrap().creation = None;
+    let lost = expect(&second, M::PUT, &confirm, &founder, input(), 200).await;
+    assert_eq!(lost["state"], "pending");
+    assert!(lost["organizationId"].is_null());
+    let reentered = login(&first, FOUNDER).await;
+    assert_eq!(
+        lost,
+        expect(&first, M::GET, &path, &delegated(), Value::Null, 200).await
+    );
+    assert_eq!(
+        lost,
+        expect(&first, M::PUT, &confirm, &reentered, input(), 200).await
+    );
+    let directory = expect(&first, M::GET, DIRECTORY, &reentered, Value::Null, 200).await;
+    assert_eq!(directory["openings"], json!([lost]));
+    let another = format!("/api/v1/company-openings/{OTHER}");
+    expect(&second, M::PUT, &another, &reentered, input(), 200).await;
+    expect(
+        &first,
+        M::PUT,
+        &format!("{another}/confirmation"),
+        &reentered,
+        input(),
+        409,
+    )
+    .await;
+    assert_eq!(state.lock().unwrap().posts, 2);
+    assert_eq!(
+        first
+            .store
+            .durable_collection("companyBindings")
+            .count_documents(doc! {})
+            .await
+            .unwrap(),
+        0
+    );
+    first.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn opening_concurrently_confirms_once_and_recovers_the_exact_uuid() {
+    let state = Arc::new(Mutex::new(Authority {
+        creation: Some(StatusCode::CREATED),
+        ..Default::default()
+    }));
+    let server = authority(state.clone()).await;
+    let db = format!("opening_test_{}", ObjectId::new());
+    let first = replica(&server, &db).await;
+    let second = replica(&server, &db).await;
+    let founder = login(&first, FOUNDER).await;
+    let path = format!("/api/v1/company-openings/{REQUEST}");
+    let confirm = format!("{path}/confirmation");
+    expect(&first, M::PUT, &path, &founder, input(), 200).await;
+    let (one, two) = tokio::join!(
+        expect(&first, M::PUT, &confirm, &founder, input(), 200),
+        expect(&second, M::PUT, &confirm, &founder, input(), 200),
+    );
+    for receipt in [one, two] {
+        assert!(receipt["state"] == "created" || receipt["state"] == "pending");
+    }
+    let created = expect(
+        &first,
+        M::GET,
+        &path,
+        &proxy(FOUNDER, "account:read"),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(created["state"], "created");
+    assert_eq!(created["organizationId"], A);
+    assert_eq!(
+        created,
+        expect(&second, M::PUT, &confirm, &founder, input(), 200).await
+    );
+    assert_eq!(state.lock().unwrap().posts, 1);
+    let directory = expect(&first, M::GET, DIRECTORY, &founder, Value::Null, 200).await;
+    assert_eq!(directory["openings"], json!([created]));
+    let binding = format!("{DIRECTORY}/{A}/bindings/{REQUEST}");
+    expect(&second, M::PUT, &binding, &founder, input(), 200).await;
+    let directory = expect(&first, M::GET, DIRECTORY, &founder, Value::Null, 200).await;
+    assert_eq!(directory["openings"], json!([]));
+    state.lock().unwrap().revoked = true;
+    expect(&first, M::GET, &path, &founder, Value::Null, 404).await;
+    first.store.db.drop().await.unwrap();
 }
 
 #[tokio::test]

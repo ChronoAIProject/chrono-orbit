@@ -2,6 +2,42 @@
 
 **English** · [简体中文](reliability-lab.zh.md) · [Acceptance criteria](../spec/catalog.json)
 
+## Reproduce a local Guild work item
+
+Use a dedicated local Docker context with seven free contiguous ports, loopback only. Use a Docker Compose version with optional env files, Buildx, openssl 3+, curl, jq, Git, tar, shasum, lsof and timeout. The [Compose manifest](../infra/local/compose.yaml) pins NyxID 0.81.0 and Guild 1.0.0. Guild needs linux/amd64 support, its own MongoDB 8 replica set and Valkey 8 with TLS. The isolated NyxID development proxy can reach services in its loopback namespace. Use synthetic accounts only.
+
+Download the [official runner](https://github.com/ChronoAIProject/chrono-guild/releases/tag/v1.0.0), verify its archive against SHA256SUMS and extract it. Both binaries must report `1.0.0 e9af3b3cdb0a13f0f712f9ae825063ab39544f9d`. Use the same settings in two terminals. Replace the example context, base port and executable path.
+
+```sh
+umask 077
+export DOCKER_CONTEXT=your-dedicated-local-engine APP_DEV_PORT_BASE=23200
+export GUILD_RUNNER=/absolute/path/to/guild-runner
+export APP_DEV_REVISION="$(git rev-parse HEAD)"
+mise run app-dev check
+mise run app-dev guild-up
+mise run app-dev guild-connect
+mise run app-dev guild-runner
+```
+
+Ports in order serve NyxID web, API A/B/C, Orbit web, NyxID backend and Guild. The optional full revision selects archived app inputs. Scripts run from the checkout. `check` covers two accounts, private discussion isolation, 120 reads with concurrency 12, and loss and recovery of B. `guild-up` creates local OAuth clients and a private service, checks directory confirmation, release, readiness and anonymous denial. `guild-connect` prepares a synthetic organization, workspace and stream runtime. The host runner owns its login and uses a deterministic local arithmetic program without a model. Reconcile pending identity requests before retrying. Guild may also [replay a denial](https://github.com/ChronoAIProject/chrono-guild/blob/v1.0.0/spec/http.md#repeat-a-request-safely).
+
+In terminal two, run `mise run app-dev guild-order` after the runner reports connected. On its completion message, run `mise run app-dev guild-result`. Stop only this Runner with Ctrl-C or SIGTERM and wait for exit. Then run the following in terminal two.
+
+```sh
+export GUILD_ORDER=stopped
+mise run app-dev guild-order
+mise run app-dev guild-offline
+mise run app-dev down
+mise run app-dev check
+mise run app-dev guild-up
+mise run app-dev guild-connect
+mise run app-dev guild-offline
+```
+
+The order must remain queued with no runs. Restart the original Runner. On completion use `mise run app-dev guild-result` again in terminal two. Each order must have exactly one submitted run and a queued → working → completed history with `ORBIT_LOCAL_SUM=42`. Usage remains unknown. Orders replay by name. This exercise does not establish production, Orbit workflow or Kubernetes acceptance.
+
+Protect `.chrono-harness/state/app-dev/$APP_DEV_PORT_BASE`, including any disposable browser state from `mise run app-dev browser`. Keep original stdout, stderr, exit statuses and the three work receipts locally. Publish only redacted versions, status, timing and synthetic results. After all participants finish and the Runner exits, preserve redacted evidence. Use `mise run app-dev down` to keep data or `mise run app-dev purge` to remove this isolated project's containers, volumes and state. The creator retires the dedicated VM.
+
 Template maintainers can interrupt a service under load, inspect the responses and read back writes after a restart, all on one candidate revision. This guide describes the procedure and acceptance criteria. See [roadmap #293](https://github.com/ChronoAIProject/chrono-app-template/issues/293) and the evidence index below for individual run results.
 
 ## First run
