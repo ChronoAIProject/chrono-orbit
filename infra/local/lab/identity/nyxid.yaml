@@ -42,7 +42,7 @@ spec:
           persistentVolumeClaim: {claimName: nyxid-signing}
       containers:
         - name: backend
-          image: ghcr.io/chronoaiproject/nyxid/backend:0.78.0@sha256:f0da22703b64eab0be6f3297c62f89fb8bf1eb8b50179522f6b133c0f95d397f
+          image: ghcr.io/chronoaiproject/nyxid/backend:0.81.0@sha256:767e819f54b4d2e184eb3b81bd98b742bbb697dc0c8ad3b4599537ae9f274c4e
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: {drop: [ALL]}
@@ -50,6 +50,8 @@ spec:
           env:
             - name: ENCRYPTION_KEY
               valueFrom: {secretKeyRef: {name: nyxid-config, key: ENCRYPTION_KEY}}
+            - name: NYXID_ADMIN_SETUP_SECRET
+              valueFrom: {secretKeyRef: {name: nyxid-config, key: NYXID_ADMIN_SETUP_SECRET}}
             - {name: ENVIRONMENT, value: development}
             - {name: EMAIL_AUTH_ENABLED, value: "true"}
             - {name: AUTO_VERIFY_EMAIL, value: "true"}
@@ -73,7 +75,7 @@ spec:
           livenessProbe:
             tcpSocket: {port: backend}
         - name: frontend
-          image: ghcr.io/chronoaiproject/nyxid/frontend:0.78.0@sha256:df329c1293fa847160ce3e57f67c8f1b91e320d3e0e0ba0cd1146b4db821a118
+          image: ghcr.io/chronoaiproject/nyxid/frontend:0.81.0@sha256:ab1dfee8b933f486441bb6cb2725e65a999c9fd679abd1927a40fac88ae7b3ea
           securityContext:
             runAsNonRoot: true
             allowPrivilegeEscalation: false

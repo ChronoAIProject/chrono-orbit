@@ -12,10 +12,20 @@ common=$(git rev-parse --path-format=absolute --git-common-dir)
 case ${1:-up} in
     lab-*)
         mkdir -p "$common/chrono-app/reliability"
-        exec lockf -t 0 "$common/chrono-app/reliability/run.lock" sh infra/local/lab/lab.sh "${1#lab-}" ;;
+        locks=$common/chrono-app/reliability
+        action=${1#lab-}
+        set -- sh infra/local/lab/lab.sh "$action"
+        case $action in
+            guild-runner) exec lockf -t 0 "$locks/runner.lock" "$@" ;;
+            guild-check|guild-order|guild-offline|guild-result) ;;
+            *) set -- lockf -t 0 "$locks/runner.lock" "$@" ;;
+        esac
+        exec lockf -t 0 "$locks/run.lock" "$@" ;;
 esac
 case ${1:-up} in
     up|check|identity|down|purge|browser|login|guild-up|guild-check|guild-connect|guild-runner|guild-order|guild-result|guild-offline) ;;
+    web-only)
+        : "${APP_DEV_PORT_BASE:?web-only requires isolated ports}" "${APP_DEV_REVISION:?specify a fixed revision}" ;;
     *) echo 'Expected up, check, identity, down or a guild action' >&2; exit 2 ;;
 esac
 . infra/local/ports.sh
@@ -82,6 +92,10 @@ if [ -n "${APP_DEV_REVISION:-}" ]; then
 fi
 # The read-only web bind needs a mount point for the container-owned modules.
 mkdir -p "$APP_DEV_SOURCE/web/node_modules"
+if [ "${1:-up}" = web-only ]; then
+    compose up -d --no-deps --wait --wait-timeout 180 web
+    exit
+fi
 if [ ! -s "$APP_DEV_STATE/nyxid.env" ]; then
     key=$(openssl rand -hex 32)
     printf 'ENCRYPTION_KEY=%s\n' "$key" >"$APP_DEV_STATE/nyxid.env"

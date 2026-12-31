@@ -60,6 +60,14 @@ mise run app-dev guild-offline
 
 模板维护者可以在同一候选版本上复现服务中断，检查请求实际得到了什么响应，以及重启后能否读回原来的写入。这里列的是实验步骤和判据。各次运行的结论见[路线图 #293](https://github.com/ChronoAIProject/chrono-app-template/issues/293) 及下方证据索引。
 
+### 在同一隔离项目联调公司
+
+仅改网页且已核对后端兼容时，设置新的完整 `APP_DEV_REVISION` 后执行 `mise run app-dev web-only`。它只复建 Web，保留运行中的 API、身份服务和卷。记录两端实际版本，不能把混合版本计作同版验收。
+
+默认只有 Board 能向 Guild 证明本人在场。联调开办时只在新建的专属实例按[官方条件](https://github.com/ChronoAIProject/chrono-guild/blob/v1.0.0/spec/security.md#what-proves-that-a-person-is-there)追加 Orbit。先核对候选仅在用户当前请求中使用本人授权码登录，独立回调、PKCE S256、无自动续签、离线使用、代理代办或后台用令牌。即使提供方返回刷新凭据，应用也不得保存或使用它。未证实这些条件时保持默认。
+
+只在该项目受控的 `api.env` 中配置 `ORBIT_GUILD_ORIGIN=http://localhost:8080`，这个地址位于项目网络命名空间内。执行 `APP_DEV_GUILD_PEOPLE=orbit mise run app-dev guild-up` 和 `mise run app-dev up`。首次创建私有服务时入口会登记 Board、Runner 和通过检查的 Orbit 网页客户端。已有服务不会自动追加客户端，需该实例合成管理员在 NyxID 核对并补齐 `developer_app_ids`。入口比对实时客户端、独立回调、授权范围、服务地址与登记，仅将 Board、Orbit 列作人员客户端。再次部署 Guild 时也要明确选择该模式。用网页独立登录，让 Orbit 核对 Guild 返回的主体、`person_present` 和组织归属。代理确认应被拒绝。不得复制 Board 会话。完成后按上文回收整个测试项目。
+
 ## 第一次运行
 
 日常开发继续用 `mise run app-dev`、`mise run app-dev check` 和 `mise run app-dev down`。只有显式选择 `lab-` 动作才会进入实验流程。模板更新和正常 API 启动不会创建实验集群、身份或负载。
@@ -84,6 +92,32 @@ mise run app-dev lab-steady
 mise run app-dev lab-down
 ```
 
+## 在实验集群验证 Guild
+
+要从 Orbit 开办公司，使用包含开办功能的候选，在新实验环境按前述人员客户端条件核对本人登录。在首次执行下方 `lab-guild` 前设置 `export APP_DEV_GUILD_PEOPLE=orbit`，重部署时沿用同一选择。此时入口只接受 `https://app.test:28443/api/auth/nyxid/callback`。三个 API 副本通过集群 Traefik 访问 `https://guild.test:28443`，使用实验根证书。检查同一组织的 Orbit 开办结果、Guild 工作区归属及代理确认拒绝。若只验证 Board 派工就保持默认。已有集群的密钥材料不匹配时停止并保留现场。
+
+从专属空环境执行上文的 `lab-up`，不要复用别人的集群或身份库。新环境使用 NyxID 0.81.0 的独立初始化凭据，旧材料不全时入口会停止。两个终端都设置前文核验过的 `GUILD_RUNNER` 绝对路径，留出 25444、25445 两个本机回环端口。第一终端运行以下命令。
+
+```sh
+mise run app-dev lab-guild
+mise run app-dev lab-guild-connect
+mise run app-dev lab-guild-runner
+```
+
+```text
+本机 Board 会话 -> guild.test:28443 -> Traefik -> Guild 服务 -> 两个或三个 Pod
+宿主 Runner -> 127.0.0.1:25444 -> 临时转发 -------------------> |  |  |
+           -> 127.0.0.1:25445 -> 实验 NyxID <--- 校验证书的代理 -+  |  |
+独立 MongoDB 8 副本集 <-----------------------------------------+  |
+只开放 TLS 的 Valkey 8 <-------------------------------------------+
+```
+
+部署前核对同一候选的三个 API 和两个 Web 副本，在工作节点以 UID 65532 执行正式 Guild 版本检查。集群需要支持 amd64。实验命名空间限制请求总量为 15 CPU、36 GiB 内存和 40 GiB 存储。Guild 新增 2 GiB 持久卷。入口用实验 CA 校验主机名，Pod 内代理独立验证 NyxID 证书。就绪探针要求响应体为 ready 且版本正确，HTTP 200 的 degraded 不能接流量。只有 `lab-guild-connect` 和前台 Runner 会临时转发两个端口。
+
+等到 Runner 报告 connected，在第二终端执行 `mise run app-dev lab-guild-order`。收到完成消息后执行 `mise run app-dev lab-guild-result`。它会核对首单唯一提交和结果 42，并从 NyxID Pod 逐个直读 Guild 副本，比对工单全字段。要演练离线，先退出 Runner，再以 `GUILD_ORDER=stopped` 依次执行 `lab-guild-order` 和 `lab-guild-offline`。重新启动原 Runner，完成后按同一变量读结果。再次停掉 Runner 后才能 `lab-down`。
+
+`mise run app-dev lab-guild-check` 可单独回读镜像、就绪状态、64 个后台分片、HPA、配额、匿名 401、允许和拒绝的服务连接。保全打印出的 `guild-readback.*`、两终端退出码和 `guild/` 中的原始工单、运行与历史。目录含敏感材料，公开时仅留脱敏摘要。单节点实测过双 Guild 副本、证书失败摘流和合成执行。四节点同场、从 Orbit 公司业务发起、跨租户隔离及生产恢复仍需各自原件。
+
 ## 隔离边界和凭据
 
 ```text
@@ -96,7 +130,7 @@ mise run app-dev lab-down
 专用 kubeconfig -> 127.0.0.1:26443 -> 控制节点和三个工作节点
 ```
 
-- 运行锁和状态位于 Git 公共目录下的 `chrono-app/reliability/`，同一仓库的工作树共享它。除离线自检外，每个动作都尝试独占 `run.lock`。锁被占用时保留正在执行的任务。日常 Compose 使用独立状态。
+- 运行锁和状态位于 Git 公共目录下的 `chrono-app/reliability/`，同一仓库的工作树共享它。离线自检免锁。前台 Runner 独占 `runner.lock`，可与只占 `run.lock` 的 Guild 检查、派工和回读并行。其他操作占用两把锁。锁被占用时保留正在执行的任务。日常 Compose 使用独立状态。需要第二人的网页上下文时，用 `APP_DEV_BROWSER_ACCOUNT=second mise run app-dev browser` 生成独立的 `second-browser.json`。
 - [集群入口](../infra/local/lab/lab.sh) 校验 k3d 5.9.0、kubectl 1.35.0 的 SHA-256，并核对状态目录归属、专用 Docker 套接字、上下文 `k3d-chrono-app-lab`、命名空间 UID 和 `lab=chrono-app` 标签。Colima 配置、集群和命名空间均名为 `chrono-app-lab`。不切换默认 Docker 或 Kubernetes 上下文，不挂载宿主目录。
 - HTTPS 客户端将 `app.test` 和 `nyxid.test` 固定解析到回环地址，只信任实验 CA。API 实验镜像使用 `lab-ca`。无需修改系统钥匙串或 hosts。首次初始化要求实验身份库为空且没有旧材料。仅在新建的隔离服务中创建两个合成账号，禁止导入其他环境的凭据。
 - CA 私钥保留在宿主的 `identity/`。站点证书有效期 7 天。运行 `lab-identity` 更换站点证书后，再运行 `lab-identity-check` 和 `lab-session`。会话更新要求同一账号和新 Cookie。不要打印或上传 `session.json`、私钥、账号文件、环境配置、kubeconfig、数据库备份或原始日志。

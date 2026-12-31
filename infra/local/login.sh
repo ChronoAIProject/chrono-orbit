@@ -142,15 +142,20 @@ check_private_discussion() {
 }
 
 if [ "${1:-compose}" = browser ]; then
-    sign_in account
+    case ${APP_DEV_BROWSER_ACCOUNT:-account} in
+        account) identity=account; browser_file=browser.json ;;
+        second) identity=second; browser_file='second-browser.json' ;;
+        *) echo 'Expected account or second' >&2; exit 2 ;;
+    esac
+    sign_in "$identity"
     jq -Rse '
         [split("\n")[] | split("\t") | select(.[0]=="#HttpOnly_localhost" and
             .[1]=="FALSE" and .[2]=="/" and .[5]=="chrono-session" and (.[6]|length)>0) |
             {domain:"localhost",path:"/",httpOnly:true,secure:false,sameSite:"Lax",
              expires:(.[4]|tonumber),name:.[5],value:.[6]}] | select(length==1) |
-        {cookies:.,origins:[]}' "$work/account.cookies" >"$work/browser.json"
-    mv "$work/browser.json" "$state/browser.json"
-    echo "Synthetic browser state saved in $state/browser.json"
+        {cookies:.,origins:[]}' "$work/$identity.cookies" >"$work/browser.json"
+    mv "$work/browser.json" "$state/$browser_file"
+    echo "Synthetic browser state saved in $state/$browser_file"
     exit 0
 fi
 

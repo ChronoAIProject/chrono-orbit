@@ -305,3 +305,38 @@ EOF
     [ "$rc" = "$expected" ] || { printf '%s: expected %s, got %s\n' "$fault" "$expected" "$rc" >&2; exit 1; }
 done
 printf 'Exact contract result checks passed.\n'
+
+(
+    . infra/local/lab/guild.sh
+    lab=infra/local/lab
+    kubectl() {
+        case "$*" in
+            'get job/guild-version -o name --ignore-not-found') printf 'job.batch/guild-version' ;;
+            'wait job/guild-version --for=condition=complete --timeout=110s') return "$rc" ;;
+            'logs job/guild-version') printf '%s\n' "$report" ;;
+            *) exit 99 ;;
+        esac
+    }
+    fail() { return 2; }
+    rc=0
+    report='guild 1.0.0 e9af3b3cdb0a13f0f712f9ae825063ab39544f9d'
+    guild_version >/dev/null
+    report='guild 1.0.0 another-build'
+    if guild_version >/dev/null; then exit 1; fi
+    rc=124
+    report='guild 1.0.0 e9af3b3cdb0a13f0f712f9ae825063ab39544f9d'
+    if guild_version >/dev/null; then exit 1; fi
+    echo 'Guild release and job failure checks passed.'
+    grep() {
+        [ "$*" = '-F Connection refused /mock/denied' ] || exit 99
+        [ "$refusal" = yes ]
+    }
+    refusal=yes
+    guild_refused 1 /mock/denied
+    for status in 0 124 137; do
+        if guild_refused "$status" /mock/denied 2>/dev/null; then exit 1; fi
+    done
+    refusal=no
+    if guild_refused 1 /mock/denied 2>/dev/null; then exit 1; fi
+    echo 'Only a confirmed cross-service refusal was accepted.'
+)

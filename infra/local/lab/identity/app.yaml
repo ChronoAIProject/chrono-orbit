@@ -22,7 +22,7 @@ spec:
         runAsNonRoot: true
         seccompProfile: {type: RuntimeDefault}
       hostAliases:
-        - {ip: "ISSUER_IP", hostnames: [nyxid.test]}
+        - {ip: "ISSUER_IP", hostnames: [nyxid.test, guild.test]}
       volumes:
         - name: trust
           configMap: {name: lab-root}
@@ -43,6 +43,7 @@ spec:
             - {name: SSL_CERT_FILE, value: /trust/ca.crt}
             - {name: PUBLIC_BASE_URL, value: "https://app.test:28443"}
             - {name: NYXID_BASE_URL, value: "https://nyxid.test:28443"}
+            - {name: ORBIT_GUILD_ORIGIN, value: "https://guild.test:28443"}
             - {name: NYXID_OAUTH_DISCOVERY_URL, value: "https://nyxid.test:28443/.well-known/openid-configuration"}
             - name: MONGODB_URI
               value: "mongodb://mongo-0.mongo:27017,mongo-1.mongo:27017,mongo-2.mongo:27017/chrono_app?replicaSet=lab&heartbeatFrequencyMS=500&connectTimeoutMS=1000"

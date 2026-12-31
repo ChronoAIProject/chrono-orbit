@@ -1,0 +1,137 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: guild-mongo}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: guild-mongo}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: guild}}
+        - podSelector: {matchLabels: {app.kubernetes.io/name: guild-mongo}}
+      ports: [{port: 27017}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: guild-valkey}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: guild-valkey}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: guild}}
+      ports: [{port: 6379}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: guild-mongo}
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {app.kubernetes.io/name: guild-mongo}
+  ports: [{name: mongo, port: 27017}]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: guild-mongo}
+spec:
+  serviceName: guild-mongo
+  replicas: 1
+  selector: {matchLabels: {app.kubernetes.io/name: guild-mongo}}
+  template:
+    metadata:
+      labels: {lab: chrono-app, app.kubernetes.io/name: guild-mongo}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {lab-role: worker}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile: {type: RuntimeDefault}
+      volumes:
+        - name: credentials
+          secret: {secretName: guild-mongo, defaultMode: 0440}
+      containers:
+        - name: mongo
+          image: mongo:8.0.26@sha256:3ce3de7f40e914034b03b7dec654005ab54f7dc8306937e44ec6760d9e9409a1
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          command: [sh, -ec]
+          args:
+            - |
+              umask 077
+              ulimit -Sn 64000
+              cp /run/private/key /tmp/replica-key
+              chmod 400 /tmp/replica-key
+              exec docker-entrypoint.sh mongod --bind_ip_all --replSet guild --keyFile /tmp/replica-key --wiredTigerCacheSizeGB 0.25
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: MONGO_INITDB_ROOT_USERNAME, value: bootstrap}
+            - {name: MONGO_INITDB_ROOT_PASSWORD_FILE, value: /run/private/root}
+          volumeMounts:
+            - {name: db, mountPath: /data/db}
+            - {name: credentials, mountPath: /run/private, readOnly: true}
+          resources:
+            requests: {cpu: 200m, memory: 512Mi}
+            limits: {cpu: "2", memory: 1Gi}
+          readinessProbe: {tcpSocket: {port: 27017}, periodSeconds: 5}
+  volumeClaimTemplates:
+    - metadata: {name: db}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 2Gi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: guild-valkey}
+spec:
+  selector: {app.kubernetes.io/name: guild-valkey}
+  ports: [{name: tls, port: 6379}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: guild-valkey}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app.kubernetes.io/name: guild-valkey}}
+  template:
+    metadata:
+      labels: {lab: chrono-app, app.kubernetes.io/name: guild-valkey}
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: {lab-role: worker}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      volumes:
+        - name: credentials
+          secret: {secretName: guild-valkey, defaultMode: 0440}
+        - name: data
+          emptyDir: {sizeLimit: 128Mi}
+      containers:
+        - name: valkey
+          image: valkey/valkey:8.0.6-alpine@sha256:abfa1257a96f0de6a8bb0dbc5425c34c09724ef078c3a4371cde344e748dbe71
+          command: [valkey-server, /tmp/valkey.conf]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: credentials, mountPath: /tmp, readOnly: true}
+            - {name: data, mountPath: /data}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: "1", memory: 256Mi}
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -ec
+                - REDISCLI_AUTH=$(cat /tmp/password) valkey-cli --tls --cacert /tmp/ca.crt --user guild -h 127.0.0.1 -e ping | grep -qx PONG
+            timeoutSeconds: 4

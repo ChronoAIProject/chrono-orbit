@@ -2,7 +2,7 @@
 # Only called through the isolated app-dev action. No user-supplied service URLs.
 guild_login() {
     request -H 'Content-Type: application/json' --data-binary "@$APP_DEV_STATE/keys/account.json" \
-        "$nyx/api/v1/auth/login" -o "$work/login"
+        "$nyx/api/v1/auth/login" -o "$work/login" || return
     jq -er '.access_token | select(length>0) | "Authorization: Bearer " + .' "$work/login" >"$work/header"
 }
 
@@ -43,11 +43,13 @@ guild_clients() {
         jq -e --arg id "$id" '.id==$id and .organization_directory_enabled' \
             "$clients/guild-$client-directory.json" >/dev/null
     done
-    jq -n --slurpfile intro "$clients/guild-intro.json" --slurpfile board "$clients/guild-board.json" \
+    jq -n --arg service "$service_url" --arg browser "$1" \
+        --slurpfile intro "$clients/guild-intro.json" --slurpfile board "$clients/guild-board.json" \
         --slurpfile runner "$clients/guild-runner.json" '{
-        name:"Guild local",slug:"orbit-guild-local",base_url:"http://localhost:8080",
+        name:"Guild local",slug:"orbit-guild-local",base_url:$service,
         service_type:"http",auth_method:"none",visibility:"private",
-        developer_app_ids:[$board[0].id,$runner[0].id],introspection_client_ids:[$intro[0].id]
+        developer_app_ids:[$board[0].id,$runner[0].id,($browser|select(length>0))],
+        introspection_client_ids:[$intro[0].id]
     }' >"$work/input"
     nyx_create guild-service POST services
     id=$(jq -er .id "$clients/guild-service.json")
@@ -58,9 +60,34 @@ guild_clients() {
         "$clients/guild-identity.json" >/dev/null
 }
 
+# The lab operator separately checks that this version uses only the current
+# person's interactive grant. Never accept a client id from the environment.
+guild_browser_client() {
+    guild_login || return
+    request -H "@$work/header" "$nyx/api/v1/developer/oauth-clients" -o "$work/clients" || return
+    jq -er --rawfile config "$APP_DEV_STATE/api.env" --arg callback "$1" '
+        [$config | split("\n")[] | select(startswith("NYXID_OAUTH_CLIENT_ID=")) |
+            ltrimstr("NYXID_OAUTH_CLIENT_ID=")] as $ids |
+        select(($ids|length)==1) |
+        [.clients[] | select(.id==$ids[0] and .is_active and .client_type=="confidential" and
+            .redirect_uris==[$callback] and .allowed_scopes=="openid profile" and
+            .broker_capability_enabled==false and .delegation_scopes=="")] | select(length==1) |
+        .[0].id | strings | select(test("^[a-zA-Z0-9_.~-]+$"))' "$work/clients"
+}
+
+guild_service_client() {
+    service_id=$(jq -er .id "$clients/guild-identity.json") || return
+    request -H "@$work/header" "$nyx/api/v1/services/$service_id" -o "$work/service" || return
+    jq -e --arg id "$1" --arg service "$service_id" --arg url "$service_url" \
+        --slurpfile board "$clients/guild-board.json" --slurpfile runner "$clients/guild-runner.json" '
+        ([$id,$board[0].id,$runner[0].id] | unique) as $apps |
+        .id==$service and .base_url==$url and .visibility=="private" and .is_active and
+        ($apps|length)==3 and $apps==(.developer_app_ids|sort)' "$work/service" >/dev/null
+}
+
 guild_board() {
     if [ -s "$guild/cookie" ]; then
-        code=$(curl -q --noproxy '*' -sS --max-time 15 -b "$guild/cookie" -w '%{http_code}' \
+        code=$(guild_http -sS --max-time 15 -b "$guild/cookie" -w '%{http_code}' \
             -o "$work/me" "$board_url/v1/me")
         case $code in
             200) jq -e '.person_present' "$work/me" >/dev/null; return ;;

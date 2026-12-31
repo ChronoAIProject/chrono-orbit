@@ -34,7 +34,7 @@ identity_bootstrap() {
         bootstrap=yes
         required=missing
     fi
-    for material in "$ca" "$key" "$APP_DEV_STATE/tls.crt" "$APP_DEV_STATE/encryption" "$APP_DEV_STATE/api.env" \
+    for material in "$ca" "$key" "$APP_DEV_STATE/tls.crt" "$APP_DEV_STATE/encryption" "$APP_DEV_STATE/operator" "$APP_DEV_STATE/api.env" \
         "$APP_DEV_STATE/keys/account.json" "$APP_DEV_STATE/keys/second.json"; do
         if [ "$(identity_file "$material")" != "$required" ]; then
             printf 'Expected %s to be %s. Preserve and reconcile the original identity state.\n' \
@@ -59,6 +59,6 @@ identity_bootstrap() {
         return 2
     fi
     same_material configmap/lab-root configmap lab-root --from-file="ca.crt=$ca" || return
-    same_material secret/nyxid-config secret generic nyxid-config --from-file="ENCRYPTION_KEY=$APP_DEV_STATE/encryption" || return
+    same_material secret/nyxid-config secret generic nyxid-config --from-file="ENCRYPTION_KEY=$APP_DEV_STATE/encryption" --from-file="NYXID_ADMIN_SETUP_SECRET=$APP_DEV_STATE/operator" || return
     same_material secret/lab-oauth secret generic lab-oauth --from-env-file="$APP_DEV_STATE/api.env"
 }

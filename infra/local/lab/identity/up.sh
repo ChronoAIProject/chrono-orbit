@@ -27,7 +27,7 @@ openssl x509 -in "$ca" -noout -checkend 604800
 openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
     -subj "/CN=app.test" -keyout "$work/tls.key" -out "$work/tls.csr"
 printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature' \
-    'extendedKeyUsage=serverAuth' 'subjectAltName=DNS:app.test,DNS:nyxid.test' >"$work/ext"
+    'extendedKeyUsage=serverAuth' 'subjectAltName=DNS:app.test,DNS:nyxid.test,DNS:guild.test' >"$work/ext"
 openssl x509 -req -in "$work/tls.csr" -CA "$ca" -CAkey "$key" -days 7 -out "$work/tls.crt" \
     -set_serial "0x$(openssl rand -hex 15)" -extfile "$work/ext"
 openssl verify -CAfile "$ca" -purpose sslserver "$work/tls.crt"
@@ -36,7 +36,10 @@ if [ "$bootstrap" = yes ]; then
     kubectl create configmap lab-root --from-file="ca.crt=$ca"
     openssl rand -hex 32 >"$work/raw"
     tr -d '\n' <"$work/raw" >"$APP_DEV_STATE/encryption"
-    kubectl create secret generic nyxid-config --from-file="ENCRYPTION_KEY=$APP_DEV_STATE/encryption"
+    openssl rand -hex 32 >"$work/raw"
+    tr -d '\n' <"$work/raw" >"$APP_DEV_STATE/operator"
+    kubectl create secret generic nyxid-config --from-file="ENCRYPTION_KEY=$APP_DEV_STATE/encryption" \
+        --from-file="NYXID_ADMIN_SETUP_SECRET=$APP_DEV_STATE/operator"
     kubectl create secret tls lab-tls --cert="$work/tls.crt" --key="$work/tls.key"
 else
     kubectl create secret tls lab-tls --cert="$work/tls.crt" --key="$work/tls.key" \

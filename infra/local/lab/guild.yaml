@@ -1,0 +1,174 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: guild}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: guild}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: api}}
+        - podSelector: {matchLabels: {app.kubernetes.io/name: nyxid}}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: traefik}}
+      ports: [{port: 8080}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: guild-issuer}
+data:
+  haproxy.cfg: |
+    global
+      maxconn 128
+    defaults
+      mode http
+      timeout connect 3s
+      timeout server 30s
+      timeout client 30s
+    frontend pod
+      bind 127.0.0.1:13921
+      http-request set-header Host nyxid.test:28443
+      default_backend identity
+    backend identity
+      server issuer nyxid.test:28443 ssl verify required ca-file /trust/ca.crt verifyhost nyxid.test sni str(nyxid.test)
+    frontend board
+      bind :8080
+      default_backend local-guild
+    backend local-guild
+      http-response replace-header Location ^http://127[.]0[.]0[.]1:13921(/oauth/authorize[?].*)$ https://nyxid.test:28443\1
+      timeout server 5m
+      server guild 127.0.0.1:8082
+---
+apiVersion: v1
+kind: Service
+metadata: {name: guild}
+spec:
+  selector: {app.kubernetes.io/name: guild}
+  ports: [{name: http, port: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: guild}
+spec:
+  replicas: 2
+  minReadySeconds: 5
+  strategy: {rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  selector: {matchLabels: {app.kubernetes.io/name: guild}}
+  template:
+    metadata:
+      labels: {lab: chrono-app, app.kubernetes.io/name: guild}
+    spec:
+      nodeSelector: {lab-role: worker}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 45
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector: {matchLabels: {app.kubernetes.io/name: guild}}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      hostAliases:
+        - {ip: "ISSUER_IP", hostnames: [nyxid.test]}
+      volumes:
+        - name: issuer
+          configMap: {name: guild-issuer}
+        - name: trust
+          configMap: {name: lab-root}
+        - name: valkey
+          configMap: {name: guild-trust}
+      containers:
+        - name: guild
+          image: ghcr.io/chronoaiproject/chrono-guild:1.0.0@sha256:6c114519f9f2b6681e289ac6cf85fb93e7e38d82fed56a04528b4158e972ddb9
+          securityContext: &restricted
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          envFrom: [{secretRef: {name: guild-service}}]
+          env:
+            - {name: GUILD_LISTEN, value: "127.0.0.1:8082"}
+            - {name: GUILD_NYXID_URL, value: "http://127.0.0.1:13921"}
+            - {name: GUILD_NYXID_ISSUER, value: "https://nyxid.test:28443"}
+            - {name: GUILD_BOARD_URL, value: "https://guild.test:28443"}
+            - {name: GUILD_VALKEY_URL, value: "rediss://guild-valkey:6379"}
+            - {name: GUILD_VALKEY_CA, value: /valkey/ca.crt}
+            - {name: GUILD_VALKEY_USER, value: guild}
+            - {name: GUILD_ENVIRONMENT, value: isolated-lab}
+            - {name: GUILD_MAX_REPLICAS, value: "4"}
+          volumeMounts:
+            - {name: valkey, mountPath: /valkey, readOnly: true}
+          startupProbe:
+            tcpSocket: {port: 9090}
+            failureThreshold: 40
+            periodSeconds: 3
+          livenessProbe: {tcpSocket: {port: 9090}}
+          resources:
+            requests: {cpu: 200m, memory: 256Mi}
+            limits: {cpu: "1", memory: 768Mi}
+        # Guild 1.0.0 does not use SSL_CERT_FILE for its identity client.
+        # The pod-local transport verifies the lab CA and issuer hostname.
+        - name: issuer
+          ports: [{name: http, containerPort: 8080}]
+          image: haproxy:3.2.5-alpine@sha256:8007effce89a08af0236b9529a0daab5b8b36fa939f4162f28201f1bf8731dbf
+          command: [haproxy, -W, -db, -f, /cfg/haproxy.cfg]
+          securityContext: *restricted
+          volumeMounts:
+            - {name: trust, mountPath: /trust, readOnly: true}
+            - {name: issuer, mountPath: /cfg, readOnly: true}
+          resources:
+            requests: {cpu: 25m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 48Mi}
+        # The distroless binary also returns 200 when degraded. Check the body
+        # from the same network namespace without adding tools to that image.
+        - name: readiness
+          image: ghcr.io/chronoaiproject/nyxid/backend:0.81.0@sha256:767e819f54b4d2e184eb3b81bd98b742bbb697dc0c8ad3b4599537ae9f274c4e
+          command: [sleep, infinity]
+          securityContext: *restricted
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -ec
+                - |
+                  body=$(curl -q --noproxy '*' -fsS --max-time 3 http://127.0.0.1:8080/readyz)
+                  [ "$body" = '{"status":"ready","version":"1.0.0"}' ]
+            timeoutSeconds: 5
+            failureThreshold: 1
+            periodSeconds: 5
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: {name: guild}
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: guild}
+  minReplicas: 2
+  maxReplicas: 3
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 70}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: guild
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+spec:
+  ingressClassName: traefik
+  tls:
+    - {hosts: [guild.test], secretName: lab-tls}
+  rules:
+    - host: guild.test
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: guild, port: {name: http}}}

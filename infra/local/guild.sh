@@ -32,19 +32,20 @@ EOF
 }
 
 guild_settings() {
-    jq -ner --slurpfile service "$clients/guild-service.json" \
+    jq -ner --arg browser "${1:-}" --slurpfile service "$clients/guild-service.json" \
         --slurpfile intro "$clients/guild-intro.json" --slurpfile board "$clients/guild-board.json" \
         --slurpfile runner "$clients/guild-runner.json" \
         --rawfile mongo "$guild/mongo/password" --rawfile master "$guild/master" \
         --rawfile valkey "$guild/valkey/password" '
+        (if $browser=="" then "" else ","+($browser|select(test("^[a-zA-Z0-9_.~-]+$"))) end) as $extra |
         [$service[0].id, $intro[0].id, $intro[0].client_secret, $board[0].id, $runner[0].id] |
         select(all(.[]; type == "string" and test("^[a-zA-Z0-9_.~-]+$"))) |
         "GUILD_NYXID_SERVICE_ID=\(.[0])",
         "GUILD_NYXID_ASSERTION_AUDIENCE=guild-local",
         "GUILD_NYXID_CLIENT_ID=\(.[1])",
         "GUILD_NYXID_CLIENT_SECRET=\(.[2])",
-        "GUILD_NYXID_CLIENTS=\(.[3]),\(.[4])",
-        "GUILD_NYXID_PEOPLE_CLIENTS=\(.[3])",
+        "GUILD_NYXID_CLIENTS=\(.[3]),\(.[4])\($extra)",
+        "GUILD_NYXID_PEOPLE_CLIENTS=\(.[3])\($extra)",
         "GUILD_BOARD_CLIENT_ID=\(.[3])",
         "GUILD_MONGODB_URL=mongodb://guild:\($mongo|rtrimstr("\n"))@guild-mongo:27017/guild?replicaSet=guild",
         "GUILD_MASTER_KEYS=1:\($master|rtrimstr("\n"))",
@@ -82,6 +83,28 @@ guild_directory_ready() (
     exit 1
 )
 
+guild_http() { curl -q --noproxy '*' "$@"; }
+
+guild_runner_version() {
+    gr=${GUILD_RUNNER:?set the path to the verified Guild Runner}
+    [ "$("$gr" --version)" = 'guild-runner 1.0.0 e9af3b3cdb0a13f0f712f9ae825063ab39544f9d' ] ||
+        { echo 'Unexpected Guild Runner version' >&2; return 2; }
+}
+
+guild_configure() {
+    browser=
+    case ${APP_DEV_GUILD_PEOPLE:-board} in
+        board) ;;
+        orbit)
+            browser=$(guild_browser_client "$1/api/auth/nyxid/callback") || return
+            [ -n "$browser" ] || return 2 ;;
+        *) echo 'Expected board or orbit for APP_DEV_GUILD_PEOPLE' >&2; return 2 ;;
+    esac
+    if [ ! -f "$clients/guild-identity.json" ]; then guild_clients "$browser"; fi
+    if [ -n "$browser" ]; then guild_service_client "$browser" || return; fi
+    guild_settings "$browser"
+}
+
 guild_action() {
     set +x
     . infra/local/consent.sh
@@ -93,11 +116,12 @@ guild_action() {
     nyx=http://localhost:$NYX_PORT
     consent_origin=http://localhost:$NYX_WEB_PORT
     board_url=http://localhost:$GUILD_PORT
+    service_url=http://localhost:8080
+    runner_url=$board_url
+    runner_login=$nyx
     case $1 in
         guild-connect|guild-runner)
-            gr=${GUILD_RUNNER:?set the path to the verified Guild Runner}
-            [ "$("$gr" --version)" = 'guild-runner 1.0.0 e9af3b3cdb0a13f0f712f9ae825063ab39544f9d' ] ||
-                { echo 'Unexpected Guild Runner version' >&2; return 2; }
+            guild_runner_version
             if [ "$1" = guild-runner ]; then exec "$gr" --settings "$guild/runner.toml"; fi ;;
     esac
     work=$(mktemp -d "$APP_DEV_STATE/guild-work.XXXXXX")
@@ -105,9 +129,8 @@ guild_action() {
     trap 'exit 130' HUP INT TERM
     case $1 in
         guild-up)
-            if [ ! -f "$clients/guild-identity.json" ]; then guild_clients; fi
             if [ ! -d "$guild" ]; then guild_storage; fi
-            guild_settings
+            guild_configure "http://localhost:$SITE_PORT"
             compose --profile guild up -d --wait --wait-timeout 150 guild
             guild_directory_ready
             guild_health ;;

@@ -44,7 +44,7 @@ spec:
     matchExpressions:
       - key: app.kubernetes.io/name
         operator: NotIn
-        values: [mongo, redis, redis-router]
+        values: [mongo, redis, redis-router, guild, guild-mongo, guild-valkey]
   policyTypes: [Ingress]
   ingress:
     - from:

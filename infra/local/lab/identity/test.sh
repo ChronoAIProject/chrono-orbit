@@ -19,7 +19,7 @@ kubectl() {
         'get secret/nyxid-config -o jsonpath={.data}') printf '%s' "$encryption" ;;
         'get secret/lab-oauth -o jsonpath={.data}') printf '%s' "$oauth" ;;
         'create configmap lab-root --from-file=ca.crt=/mock/ca.crt --dry-run=client -o jsonpath={.data}') printf 'root' ;;
-        'create secret generic nyxid-config --from-file=ENCRYPTION_KEY=/mock/identity/encryption --dry-run=client -o jsonpath={.data}') printf 'encryption' ;;
+        'create secret generic nyxid-config --from-file=ENCRYPTION_KEY=/mock/identity/encryption --from-file=NYXID_ADMIN_SETUP_SECRET=/mock/identity/operator --dry-run=client -o jsonpath={.data}') printf 'encryption' ;;
         'create secret generic lab-oauth --from-env-file=/mock/identity/api.env --dry-run=client -o jsonpath={.data}') printf 'oauth' ;;
         *) printf 'Unexpected kubectl arguments\n' >&2; return 99 ;;
     esac
@@ -65,7 +65,7 @@ inventory=existing
 expect_status 0
 [ "$bootstrap" = no ]
 [ "$tls_version" = 10 ]
-for missing in "$ca" "$key" "$APP_DEV_STATE/tls.crt" "$APP_DEV_STATE/encryption" "$APP_DEV_STATE/api.env" \
+for missing in "$ca" "$key" "$APP_DEV_STATE/tls.crt" "$APP_DEV_STATE/encryption" "$APP_DEV_STATE/operator" "$APP_DEV_STATE/api.env" \
     "$APP_DEV_STATE/keys/account.json" "$APP_DEV_STATE/keys/second.json"; do
     expect_status 2
 done
