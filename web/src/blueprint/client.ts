@@ -56,14 +56,16 @@ export class BlueprintError extends Error {
   }
 }
 
-export function blueprintClient(subject: string, organization: string, signal: AbortSignal, request = fetch) {
+export function blueprintClient(subject: string, organization: string, signal: AbortSignal, request = fetch, hosted = true) {
   const root = '/api/v1/companies/' + encodeURIComponent(organization) + '/blueprint'
   async function send<T>(path: string, body?: unknown, key?: string): Promise<T> {
     const headers = new Headers({
       Accept: 'application/json',
-      'X-Chrono-Expected-Subject': encodeURIComponent(subject),
       'X-Orbit-Subject': subject,
     })
+    // The portal's extra subject check only accepts the hosted discovery issuer.
+    // Company authorization checks X-Orbit-Subject for every issuer.
+    if (hosted) headers.set('X-Chrono-Expected-Subject', encodeURIComponent(subject))
     if (body !== undefined) headers.set('Content-Type', 'application/json')
     if (key) headers.set('Idempotency-Key', key)
     const response = await request(root + path, {
