@@ -240,6 +240,10 @@ export function compareRecords(view: StudioView, left: string, right: string) {
   }
   const a = projected(left), b = projected(right)
   if (!a || !b || left === right) return null
+  return compareValues(view, a, b)
+}
+
+function compareValues(view: StudioView, a: Record<string, unknown>, b: Record<string, unknown>) {
   return view.columns.map(field => {
     const first = Object.hasOwn(a, field.key) ? a[field.key] : undefined
     const second = Object.hasOwn(b, field.key) ? b[field.key] : undefined
@@ -247,15 +251,37 @@ export function compareRecords(view: StudioView, left: string, right: string) {
   })
 }
 
+function FieldComparison({differences, t, labels}: {
+  differences: ReturnType<typeof compareValues>; t: Labels; labels: [string, string]
+}) {
+  const [onlyChanges, setOnlyChanges] = useState(false)
+  const count = differences.filter(d => d.changed).length
+  return <>
+    <div className="desk-row-count">
+      <b role="status">{t.deskDifferences} · {count} / {differences.length}</b>
+      <button type="button" aria-pressed={onlyChanges} onClick={()=>setOnlyChanges(!onlyChanges)}>
+        <SlidersHorizontal size={14}/>{t.deskOnlyChanges}
+      </button>
+    </div>
+    {differences.map(({field, first, second, changed}) => (changed || !onlyChanges) &&
+      <div key={field.key} className={'desk-field-pair'+(changed ? ' is-different' : '')}>
+        <h3>{changed ? <GitCompareArrows size={14}/> : <CircleCheck size={14}/>}
+          {field.label}<small>{changed ? t.deskDifferent : t.deskEqual}</small></h3>
+        <div>{[first,second].map((value,i)=><div key={i}>
+          <small>{labels[i]}</small>
+          {value == null ? <em>{t.deskMissingValue}</em> : formatField(value)}
+        </div>)}</div>
+      </div>)}
+  </>
+}
+
 function RecordComparison({view, t, initial, locate}: {
   view: StudioView; t: Labels; initial: string; locate: (id: string) => void
 }) {
   const [pair, setPair] = useState<string[]>([])
-  const [onlyChanges, setOnlyChanges] = useState(false)
   const rows = view.rows.filter(row => row.values && !row.origin).reverse()
   if (!rows.length || !view.columns.length) return null
   const differences = pair.length ? compareRecords(view, pair[0], pair[1]) : null
-  const count = differences?.filter(d => d.changed).length ?? 0
   const label = (row: typeof rows[number]) => {
     const lead = view.columns.find(f => row.values && Object.hasOwn(row.values, f.key))
     const summary = lead ? formatField(row.values?.[lead.key]) : ''
@@ -268,7 +294,6 @@ function RecordComparison({view, t, initial, locate}: {
         else {
           const focus = rows.find(r=>r.id===initial) ?? rows[0]
           setPair([rows.find(r=>r.id!==focus.id)?.id ?? '', focus.id])
-          setOnlyChanges(false)
         }
       }}>
       <GitCompareArrows size={16}/>{t.deskCompareRows}
@@ -287,23 +312,8 @@ function RecordComparison({view, t, initial, locate}: {
           </select>
         </div>)}
       </div>
-      {!differences ? <p role="status">{t.studioMissingRecord}</p> : <>
-        <div className="desk-row-count">
-          <b role="status">{t.deskDifferences} · {count} / {differences.length}</b>
-          <button type="button" aria-pressed={onlyChanges} onClick={()=>setOnlyChanges(!onlyChanges)}>
-            <SlidersHorizontal size={14}/>{t.deskOnlyChanges}
-          </button>
-        </div>
-        {differences.map(({field, first, second, changed}) => (changed || !onlyChanges) &&
-          <div key={field.key} className={'desk-field-pair'+(changed ? ' is-different' : '')}>
-            <h3>{changed ? <GitCompareArrows size={14}/> : <CircleCheck size={14}/>}
-              {field.label}<small>{changed ? t.deskDifferent : t.deskEqual}</small></h3>
-            <div>{[first,second].map((value,i)=><div key={i}>
-              <small>{i ? t.deskSecondRow : t.deskFirstRow}</small>
-              {value == null ? <em>{t.deskMissingValue}</em> : formatField(value)}
-            </div>)}</div>
-          </div>)}
-      </>}
+      {!differences ? <p role="status">{t.studioMissingRecord}</p> :
+        <FieldComparison differences={differences} t={t} labels={[t.deskFirstRow,t.deskSecondRow]}/>}
     </section>}
   </div>
 }
@@ -324,6 +334,14 @@ function Values({view, values, layout = studioLayout(view)}: {
 
 export function History({rows, view, t, chartCopy}: HistoryProps) {
   const panel = useRef<HTMLDivElement>(null)
+  const [compare, setCompare] = useState(false)
+  const [review, setReview] = useState('')
+  const earlier = rows.slice(0, -1)
+  const prior = earlier.find(r => r.review === review) ?? earlier.at(-1)
+  const latest = rows.at(-1)
+  const comparing = compare && prior && latest
+  const title = (row: HistoryProps['rows'][number]) =>
+    '#' + row.fence + ' · ' + (row.verdict === 'approve' ? chartCopy.dispatchApproved : chartCopy.dispatchReturned)
   const [preference, setPreference] = useState<boolean>()
   const [narrow, setNarrow] = useState(false)
   const layout = studioLayout(view)
@@ -337,10 +355,24 @@ export function History({rows, view, t, chartCopy}: HistoryProps) {
   }, [table, columns, preference])
   const reading = table && (preference ?? narrow)
   return <div className="bp-history" ref={panel}>
-    {table && <button type="button" aria-pressed={reading} onClick={()=>setPreference(!reading)}>
+    {table && !comparing && <button type="button" aria-pressed={reading} onClick={()=>setPreference(!reading)}>
       {reading ? <LayoutDashboard size={14}/> : <FileText size={14}/>}{reading ? t.deskTable : t.deskReading}</button>}
-    {rows.slice().reverse().map(row => <details key={row.review} open={row.verdict === 'approve'}>
-      <summary>#{row.fence} · {row.verdict === 'approve' ? chartCopy.dispatchApproved : chartCopy.dispatchReturned}</summary>
+    {prior && latest && <button type="button" className="desk-version-diff" aria-expanded={compare} onClick={()=>setCompare(!compare)}>
+      <GitCompareArrows size={15}/>{t.deskCompare}{compare ? <X size={14}/> : <ChevronDown size={14}/>}
+    </button>}
+    {comparing ? <div className="desk-records">
+      {prior.feedback && <div className="bp-review-note"><strong><ClipboardCheck size={15}/>{t.studioFeedback} · #{prior.fence}</strong>{prior.feedback}</div>}
+      <section className="desk-compare-rows">
+        <div className="desk-row-picks">
+          {earlier.length > 1 ? <select aria-label={t.deskCompare} value={prior.review} onChange={e=>setReview(e.target.value)}>
+            {earlier.map(row=><option value={row.review} key={row.review}>{title(row)}</option>)}
+          </select> : <span><Undo2 size={15}/>{title(prior)}</span>}
+          <span><CircleCheck size={15}/>{title(latest)}</span>
+        </div>
+        <FieldComparison differences={compareValues(view,prior.selected,latest.selected)} t={t} labels={[title(prior),title(latest)]}/>
+      </section>
+    </div> : rows.slice().reverse().map(row => <details key={row.review} open={row.verdict === 'approve'}>
+      <summary>{title(row)}</summary>
       <Values view={view} values={row.selected} layout={reading ? null : layout}/>
       {row.feedback && <div className="bp-review-note"><strong><ClipboardCheck size={15}/>{t.studioFeedback}</strong>{row.feedback}</div>}
       <p><strong>{chartCopy.dispatchSubmissionUsage}</strong> · {chartCopy.dispatchTokens} · {submissionTokens(row, chartCopy)}</p>
@@ -720,7 +752,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           </div>
           <div className="desk-key">
             {mine.length ? stats.slice(1).map(s=><button className={'is-'+s.key} key={s.key} onClick={()=>openPage('jobs',s.key)}
-              aria-label={s.label+' · '+taskCount(s.key)} title={s.label}><i/>{taskCount(s.key)}</button>) : <small>{t.deskNoData}</small>}
+              aria-label={s.label+' · '+taskCount(s.key)}><i/><span>{s.label}</span><b>{taskCount(s.key)}</b></button>) : <small>{t.deskNoData}</small>}
           </div>
         </div>
       </div>
