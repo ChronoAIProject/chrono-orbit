@@ -404,6 +404,49 @@ pub fn guild_receipt(admin: bool, pending: bool, fresh: bool, valid: bool) -> bo
     admin && pending && fresh && valid
 }
 
+#[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (
+    visible && present && scalar && !duplicate
+)))]
+pub fn work_field(visible: bool, present: bool, scalar: bool, duplicate: bool) -> bool {
+    visible && present && scalar && !duplicate
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (
+    manual && no_form && exits && !nested && available && role
+)))]
+pub fn work_entry(
+    manual: bool,
+    no_form: bool,
+    exits: bool,
+    nested: bool,
+    available: bool,
+    role: bool,
+) -> bool {
+    manual && no_form && exits && !nested && available && role
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (
+    bound && same_packet && same_result && approved && independent && fence > 0 && current
+)))]
+pub fn work_receipt(
+    bound: bool,
+    same_packet: bool,
+    same_result: bool,
+    approved: bool,
+    independent: bool,
+    fence: u64,
+    current: bool,
+) -> bool {
+    bound && same_packet && same_result && approved && independent && fence > 0 && current
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (
+    id && version && cited && populated && !links
+)))]
+pub fn work_lineage(id: bool, version: bool, cited: bool, populated: bool, links: bool) -> bool {
+    id && version && cited && populated && !links
+}
+
 #[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (days > 0 && days <= 31 && hour < 24 && minute < 60)))]
 pub fn schedule_range(days: u32, hour: u32, minute: u32) -> bool {
     days > 0 && days <= 31 && hour < 24 && minute < 60

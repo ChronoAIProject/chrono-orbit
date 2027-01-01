@@ -5,7 +5,7 @@ use super::{
     model::label,
     policy,
     workspace::{Receipt, Workspace},
-    Failure, Ledger, Outcome,
+    Failure, Ledger, ObservedDispatch, Outcome,
 };
 use crate::{companies::CompanyMember, identity::now, ApiError, App};
 use axum::http::StatusCode;
@@ -95,22 +95,25 @@ impl FlowRun {
 }
 
 impl Workspace {
-    // verus-boundary 94c64aed44456296ccb71b6386be3b93e8afa3f9766d103559194d133c33f7c7 Maps the server-only report to policy::guild_receipt and policy::next_revision and encodes the selected Guild exit.
+    // verus-boundary d312bda9494787eb42d6e2a05d716d42bd6fc70611e317723733e642a54532bf Maps the server-only report to policy::guild_receipt and policy::next_revision and encodes the selected Guild exit.
     pub(super) fn record_guild(
         &mut self,
         author: &str,
         admin: bool,
-        report: DispatchReport,
+        observed: impl Into<ObservedDispatch>,
         at: u64,
     ) -> Outcome<Receipt> {
+        let observed = observed.into();
+        let report = &observed.report;
         let revision =
             policy::next_revision(self.revision, self.revision).ok_or(Failure::Capacity)?;
-        let book = &mut self.workflows;
-        let run = book
+        let book = &self.workflows;
+        let index = book
             .runs
-            .iter_mut()
-            .find(|r| format!("flow-{}-{}", r.id, r.activation) == report.key)
+            .iter()
+            .position(|r| format!("flow-{}-{}", r.id, r.activation) == report.key)
             .ok_or(Failure::Missing)?;
+        let run = &book.runs[index];
         if !policy::guild_receipt(
             admin,
             run.dispatch(&book.versions, at)?.is_some(),
@@ -119,6 +122,9 @@ impl Workspace {
         ) {
             return Err(Failure::Conflict("guild_receipt_conflict"));
         }
+        let output = self.checked_output(author, run, &observed, at)?;
+        let book = &mut self.workflows;
+        let run = &mut book.runs[index];
         let Action::Guild {
             completed,
             failed,
@@ -141,9 +147,13 @@ impl Workspace {
             &format!("guild:{:?}", report.state),
             Some(report.key.clone()),
         );
-        run.reports.push(report);
+        run.reports.push(observed.report);
         run.route(target);
         run.advance(&book.versions, at)?;
+        if let Some((artifact, output)) = output {
+            run.work.as_mut().ok_or(Failure::Missing)?.artifact = Some(artifact);
+            self.outputs.push(output);
+        }
         self.revision = revision;
         Ok(Receipt {
             revision,
@@ -162,7 +172,7 @@ fn dispatch_error(failure: Failure) -> ApiError {
         _ => ApiError(StatusCode::SERVICE_UNAVAILABLE, "blueprint_unavailable"),
     }
 }
-// verus-boundary 9921b05c5831b4b0b14c3c86a1516873077ad2d11f3d189e38182d0871d65beb Requests the MongoDB tenant document after crate::company_policy::allowed and renders pending Guild steps.
+// verus-boundary ecc6ad6034a1fbfe582a251ef2ee4b5e8d385e9ec62eb15609dec50aa92ffd75 Requests the MongoDB tenant document after crate::company_policy::allowed and renders pending Guild steps.
 pub(crate) async fn pending_dispatches(
     app: &App,
     member: &CompanyMember,
@@ -198,7 +208,10 @@ pub(crate) async fn pending_dispatches(
         {
             continue;
         }
-        if let Some(next) = run.dispatch(&book.versions, at).map_err(dispatch_error)? {
+        if let Some(next) = workspace
+            .scoped_dispatch(&member.subject, run, at)
+            .map_err(dispatch_error)?
+        {
             if super::service_job(app, member, &next).await? {
                 out.push(next)
             }
@@ -207,12 +220,14 @@ pub(crate) async fn pending_dispatches(
     Ok(out)
 }
 
-// verus-boundary 64df6e4c9895ed3072f0ad47a46f7be3f2a036125e1272b66dfc8c87891faa30 Serializes a trusted Guild result after crate::company_policy::allowed and performs scoped journaled receipt reconciliation.
+// verus-boundary 654f9fee0309d4dfd596a920c1742ccd5546f929552ea28addaea7d4aede11b7 Serializes a trusted Guild result after crate::company_policy::allowed and performs scoped journaled receipt reconciliation.
 pub(crate) async fn record_dispatch(
     app: &App,
     member: &CompanyMember,
-    report: DispatchReport,
+    observed: impl Into<ObservedDispatch>,
 ) -> crate::Result<Receipt> {
+    let observed = observed.into();
+    let report = &observed.report;
     let admin = crate::company_policy::allowed(
         crate::companies::CompanyAction::Manage,
         member.role == "admin",
@@ -226,10 +241,10 @@ pub(crate) async fn record_dispatch(
         author: "orbit:guild",
         ..super::ledger(app, member)
     };
-    let bytes = serde_json::to_vec(&report).map_err(|_| crate::invalid("invalid_report"))?;
+    let bytes = serde_json::to_vec(report).map_err(|_| crate::invalid("invalid_report"))?;
     scope
         .transact(&report.key.clone(), &bytes, |w| {
-            w.record_guild(&member.subject, admin, report, now())
+            w.record_guild(&member.subject, admin, observed, now())
         })
         .await
         .map_err(dispatch_error)

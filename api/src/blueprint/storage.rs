@@ -104,12 +104,13 @@ impl Ledger<'_> {
     }
 
     /// A single majority-acknowledged CAS includes the new version and original receipt.
-    // verus-boundary 192dbb5b08310175258cb99e9c27bb000959b236f59139bf63e44d33e350fe89 mechanical: serializes the administrator command for the shared MongoDB transaction and receipt lookup.
+    // verus-boundary 9d890df49a5ccb2f7128023bc9fafdddd172407d0653e4e0c5ba5d2c74ab7727 mechanical: serializes the administrator command for the shared MongoDB transaction and receipt lookup.
     pub async fn commit(&self, key: &str, command: Command) -> Outcome<Receipt> {
         let bytes = serde_json::to_vec(&command).map_err(|_| Failure::Unavailable)?;
         let new_work = matches!(
             &command.change,
             Change::RequestPlan { .. }
+                | Change::RequestWork { .. }
                 | Change::ClaimPlan { .. }
                 | Change::Create { .. }
                 | Change::Market {

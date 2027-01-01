@@ -310,12 +310,12 @@ fn approved(
     ))
 }
 
-// verus-boundary 2012b5b4f8abd16e7319deac597392c6345654e85b1aee603aa4eddfe94ce58f Map Guild history_entry parts, claim IDs and review_path transitions to the original ticket. Re-read the terminal revision before recording the outcome.
+// verus-boundary 88d6148f0b151b6719f70c887a006ed6400aa97430f8752fbbf54b0206359444 Map Guild history_entry parts, claim IDs and review_path transitions to the original ticket. Re-read the terminal revision before recording the outcome.
 async fn observe(
     guild: &Guild<'_>,
     row: &mut Intent,
     root: &str,
-) -> Result<Option<DispatchReport>> {
+) -> Result<Option<blueprint::ObservedDispatch>> {
     let ticket = row.view.ticket.clone().ok_or(UNKNOWN)?;
     let path = format!("{root}/work-items/{ticket}");
     let item: Value = guild.get(&path).await?;
@@ -397,6 +397,7 @@ async fn observe(
         .iter()
         .map(|r| r["id"].as_str().map(str::to_owned).ok_or(UNKNOWN))
         .collect::<Result<_>>()?;
+    let mut reviewed = None;
     let state = match view.status.as_str() {
         "rejected" => DispatchState::Rejected,
         "failed" => DispatchState::Failed,
@@ -407,7 +408,19 @@ async fn observe(
                 &format!("{root}/asks?state=answered&work_item_id={ticket}"),
             )
             .await?;
-            let (approval, hash, _) = approved(&item, &runs, &asks)?;
+            let (approval, hash, submissions) = approved(&item, &runs, &asks)?;
+            if row.job.values.contains_key("_work") {
+                let last = submissions.last().ok_or(UNKNOWN)?;
+                reviewed = Some(blueprint::ReviewedWork {
+                    job: row.job.clone(),
+                    result: item["result"].clone(),
+                    holder: last.holder.clone(),
+                    reviewer: last.reviewer.clone(),
+                    run: last.run.clone(),
+                    fence: last.fence,
+                    approval: approval.clone(),
+                });
+            }
             view.approval = Some(approval);
             view.result_digest = Some(hash);
             DispatchState::Completed
@@ -425,7 +438,7 @@ async fn observe(
         return Err(CHANGED);
     }
     let view = &row.view;
-    Ok(Some(DispatchReport {
+    let report = DispatchReport {
         key: view.key.clone(),
         ticket,
         state,
@@ -435,7 +448,8 @@ async fn observe(
             view.revision,
             view.result_digest.as_deref().unwrap_or(&view.status)
         ),
-    }))
+    };
+    Ok(Some(blueprint::ObservedDispatch { report, reviewed }))
 }
 
 // verus-boundary 984300a2b2834504349c3ea09a66e4a566edad89147abc716b8b88bc6aed0fad Use the authorized issuer and organization in every journal key. Keep the original bytes in the same MongoDB document.

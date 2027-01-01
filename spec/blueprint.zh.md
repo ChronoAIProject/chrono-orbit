@@ -324,6 +324,39 @@ Guild 领工 -> 当前工单和运行代次 -> brief.sh 核对 -> 本机 Codex �
 - **openchrono:implement**　启动待办前从 Guild 读回 `id,workspace_id,department_id,status,goal,acceptance_criteria,input,extensions`，核对与 Orbit 已选择的合成稿相符后存为 `pin.json`。输入必须含字符串 `fields.synthetic="true"` 和 `fields.brief`。每次只向模型传入标题要求、一个验收条件、合成素材及已核对的上版与意见。消息和 MCP 参数不进模型。评审有实际修改要求时，先在同目录的 `feedback.txt` 记录该意见，再由独立本人按原工单提交退改。
 - **openchrono:verify**　运行登记的 `test.brief-executor`，用替身检查首稿、同运行重放、他单、评审错配、中断和工具调用。实机分别核对目录 1 和 2 的 work.json、events.jsonl 与 result.json，对齐 Guild 持有人、运行、用量及评审原件。没有账单时保持费用待核。模型只提供稿件，不能批准、发布、支付或解除原有授权条件。
 
+## 从指定记录到下一次工作（#130）
+
+运营和咨询可以使用不同的已发布定义。公司管理员选择记录、输入视图及本次交出的字段。目标、验收描述、岗位和流程限额取自已发布流程。公司决定字段含义和业务目标，平台检查类型、权限、版本和来源。此入口不读取客户保密柜或本机私有资料。
+
+```text
+管理员提交 requestWork → 固定来源、流程版本、用途和允许字段
+  → 现有派工入口核对部门与权限 → Guild 工单 input.fields._work
+  → 经办者提交结构化 summary → Guild 独立评审和退改
+      ├─ 无法核实或内容越界 → 不生成产物，不走成功出口
+      └─ 仍匹配 → 一次条件写入保存产物、出处和流程回执
+                      → 新工作按产物 ID 重新选择字段和岗位
+```
+
+使用 `commitOrbitBlueprint` 的原路径、`Idempotency-Key` 及公司当前修订。示例的版本和 ID 应来自该公司实际记录。
+
+```json
+{"expectedRevision":5,"change":{"kind":"requestWork","request":{
+  "workflow":5,"key":"one","version":2,"source":"0123456789abcdef01234567",
+  "view":"selected","fields":["question"],"output":"response",
+  "skill":"study","skillVersion":"v2"
+}}}
+```
+
+* `version` 是当前生效的对象定义版。首单用记录 ID，源记录的最近状态修订也被固定。后续可用同一发起人在同公司已完成工作的产物 ID。视图必须属于该对象，只取请求中列明且有值的列，字段不得重复。首片不接受引用和附件作为输入字段或输出类型。不能向请求附加原文、工具或执行结果。
+* `workflow` 指向当前发布的手动流程，表单字段为空，入口是 Guild，完成直接到成功终态，失败、拒绝、取消与超时直接到失败终态。执行前沿用营业、岗位、部门和授权检查。公司启用强制权责控制但流程缺少有效决策时保持阻塞。回执的 instance 为运行 ID。旧流程仍按原表单合同传值。
+* `getCompanyDispatches` 只向本次发起人返回这一单的待派投影。按原 `syncCompanyDispatch` 创建和启动。`_work` 为 JSON 字符串，普通表单不能声明这个保留名。内容含 run、workflow、role、purpose、acceptance、budgetMinor、skill、skillVersion、空 tools、source 的 id/version/values 和 output 的 object/fields。技能版本是请求人指定的标识，加载和版本真实性需运行端另证。图上限不能证明资金预占、模型用量或实付。
+* 最终获批的 Guild result.summary 必须为 JSON 字符串，例如 `{"values":{"body":"…"},"source":{"id":"0123456789abcdef01234567","version":2,"fields":["question"]}}`。来源为本单记录和版本，字段是已选字段的非空无重复子集。values 按输出对象定义核验。建议动作只存数据。对原文的解释及业务证据是否充分由经办和核验方负责。
+* 原派工观察核对工单、运行代次与独立审批，蓝图再次比对本单投影、结果摘要、出处和类型。断开按原键查证。完成后，`getOrbitBlueprint` 的 `workflows.runs[].work` 包含 request、sourceRevision 和可选的 artifact，后者包含 id、source、holder、reviewer、run、fence、approval。产物正文不进入通用快照或模板导出。管理员原有的源记录读取范围不变。按原个人登录与 Guild 授权调用 `getCompanyDispatchDelivery` 查稿件、退改和用量。重新派工必须按新岗位核权。
+
+`work_uses_only_selected_source_and_requires_the_matching_approved_artifact` 用文本与最小货币单位两种结构核对来源、变更、过期、换岗和拒绝。隔离 MongoDB 上的 `reviewed_work_uses_the_captured_projection_and_the_verified_guild_result` 经过两份应用、合成身份与 Guild 替身，核对丢回复、评审、只采纳一次与再投影。严格 Verus 入口为 verify.blueprint 的 work_entry、work_field、work_receipt、work_lineage。实际模型、真实岗位、费用和业务采用须另附同版原件。
+
+旧 BSON 无 work 和 outputs 时仍可读。首次新写前升级并排空旧写者，旧程序会拒读含新字段的文档。回退界点为首次新写前，之后保留新读者和原件，禁止删字段倒退。此变更不新增后台轮询、跨公司共享、计费或发布操作。
+
 ## 创办协议、改章与表决（#40、#41）
 
 最小反例是 60 份权益的持有人提议把门槛从三分之二改到三分之一。若先套用新规则，他能单方面让自己的改章通过。这里在召集时冻结当时有效的机构、投票人、门槛和议案。60 票不足，60 加 10 才达到原门槛。公布于第 144 秒而生效于第 150 秒的版本，在第 149 秒查询仍返回旧版。

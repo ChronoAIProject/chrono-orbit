@@ -1289,3 +1289,168 @@ fn reporting_distinguishes_missing_cost_from_a_confirmed_zero_and_requires_order
         );
     }
 }
+
+// The existing Guild fixture drops both create and start replies. No real model,
+// channel or employee is invoked. Both applications share only this test's DB.
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn reviewed_work_uses_the_captured_projection_and_the_verified_guild_result() {
+    let uri = std::env::var("TEST_MONGODB_STREAM_URI")
+        .or_else(|_| std::env::var("TEST_MONGODB_URI"))
+        .unwrap();
+    let mut c = Case::prepared(None, vec![], uri).await;
+    let root = discovered_path(&c.app, "post", "commitOrbitBlueprint")
+        .await
+        .replace("{organization}", A);
+    let mut schema = crate::blueprint::tests::graph();
+    schema["objects"][0]["fields"][1] =
+        json!({"key":"note","label":"Private","required":false,"fieldType":{"kind":"text"}});
+    schema["objects"].as_array_mut().unwrap().push(json!({
+        "key":"reply","label":"Reply","initial":"ready","states":[{"key":"ready","terminal":true}],
+        "transitions":[],"fields":[
+            {"key":"body","label":"Text","required":true,"fieldType":{"kind":"text"}},
+            {"key":"reason","label":"Reason","required":true,"fieldType":{"kind":"text"}}
+        ]
+    }));
+    schema["views"].as_array_mut().unwrap().push(json!({
+        "object":"reply","key":"handoff","columns":["body"],"countByState":false
+    }));
+    let mut g =
+        serde_json::from_str::<Value>(include_str!("blueprint_flows.json")).unwrap()[9].clone();
+    g["key"] = json!("compose");
+    g["fields"] = json!([]);
+    let node = &mut g["nodes"][0]["action"];
+    node["parent"] = Value::Null;
+    node["blockers"] = json!([]);
+    node["role"] = json!("p0");
+    let commit = async |rev: i64, change: Value, status: u16| {
+        let mut out = vec![];
+        for (app, mut h) in [
+            (&c.app, c.h.clone()),
+            (&c.peer, proxy(FOUNDER, "account:read")),
+        ] {
+            h.insert("idempotency-key", format!("work-{rev}").parse().unwrap());
+            out.push(
+                expect(
+                    app,
+                    M::POST,
+                    &root,
+                    &h,
+                    json!({"expectedRevision":rev,"change":change}),
+                    status,
+                )
+                .await,
+            );
+        }
+        assert_eq!(out[0], out[1]);
+        out.remove(0)
+    };
+    commit(3, json!({"kind":"draft","definition":schema}), 200).await;
+    commit(4, json!({"kind":"publish","draft":4}), 200).await;
+    let source=commit(5,json!({"kind":"create","version":5,"record":{"object":"brief","values":{"title":"How to begin?","note":"Unselected test field"}}}),200).await;
+    commit(
+        6,
+        json!({"kind":"flow","action":{"kind":"save","graph":g}}),
+        200,
+    )
+    .await;
+    commit(
+        7,
+        json!({"kind":"flow","action":{"kind":"publish","draft":7}}),
+        200,
+    )
+    .await;
+    let mut change = json!({"kind":"requestWork","request":{"workflow":8,"version":5,"key":"first","source":source["instance"],"fields":["note"],"view":"pipeline","output":"reply","skill":"writing","skillVersion":"v1"}});
+    commit(8, change.clone(), 422).await;
+    change["request"]["fields"] = json!(["title"]);
+    let start = commit(8, change.clone(), 200).await;
+    let list = async |app: &App, h: &HeaderMap| {
+        expect(app, M::GET, &c.path, h, Value::Null, 200).await["pending"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|j| j["run"] == start["instance"])
+            .unwrap()
+            .clone()
+    };
+    let job = list(&c.app, &c.h).await;
+    assert_eq!(job, list(&c.peer, &proxy(FOUNDER, "account:read")).await);
+    c.op["key"] = job["key"].clone();
+    for action in ["create", "start"] {
+        c.op["action"] = json!(action);
+        c.sync(&c.app, 503).await;
+        c.sync(&c.peer, 200).await;
+    }
+    c.op["action"] = json!("reconcile");
+    {
+        let s = c.state.lock().unwrap();
+        assert_eq!(s.item["input"]["fields"], job["values"]);
+        assert!(!s.item.to_string().contains("Unselected test field"));
+        let packet: Value =
+            serde_json::from_str(s.item["input"]["fields"]["_work"].as_str().unwrap()).unwrap();
+        assert_eq!(packet["source"]["values"], json!({"title":"How to begin?"}));
+        assert_eq!(packet["tools"], json!([]));
+        println!("synthetic Guild backlog packet {packet}");
+    }
+    let answer = json!({"values":{"body":"Only this approved line","reason":"Not for next assignment"},
+        "source":{"id":source["instance"],"version":5,"fields":["title"]}});
+    let snapshot = async || expect(&c.peer, M::GET, &root, &c.h, Value::Null, 200).await;
+    let before = snapshot().await;
+    let mut j = Journal::queued();
+    j.submit("writer", "no structured answer", "approve", "");
+    j.install(&c);
+    assert_eq!(c.sync(&c.peer, 409).await["error"], "work_invalid_result");
+    assert_eq!(snapshot().await, before);
+    // Substitute a separate synthetic Guild history for the negative case above.
+    let mut j = Journal::queued();
+    j.submit(
+        "writer",
+        "retired draft",
+        "request_changes",
+        "supply evidence",
+    );
+    j.submit("reviser", &answer.to_string(), "approve", "");
+    j.runs[1]["usage"] = json!({"input_tokens":105,"output_tokens":41});
+    j.install(&c);
+    let saved = c.sync(&c.peer, 200).await;
+    assert_eq!(saved, c.sync(&c.app, 200).await);
+    let after = snapshot().await;
+    assert_eq!(after["revision"], 10);
+    assert!(!after.to_string().contains("Only this approved line"));
+    let r = &after["workflows"]["runs"][1];
+    assert_eq!(r["result"], true);
+    let artifact = &r["work"]["artifact"];
+    assert_eq!(artifact["holder"], "reviser");
+    assert_eq!(artifact["reviewer"], "independent");
+    assert_eq!(artifact["fence"], 2);
+    assert_eq!(artifact["source"], answer["source"]);
+    println!("adopted {artifact} receipt {saved}");
+    let path = format!("{}/{}/delivery", c.path, job["key"].as_str().unwrap());
+    let delivery = expect(&c.app, M::GET, &path, &c.h, Value::Null, 200).await;
+    assert_eq!(delivery["submissions"][1]["outputTokens"], 41);
+    assert_eq!(delivery["submissions"][1]["summary"], answer.to_string());
+    assert_eq!(delivery["submissions"][1]["spendMicros"], Value::Null);
+    change["request"]["source"] = artifact["id"].clone();
+    change["request"]["key"] = json!("second");
+    change["request"]["view"] = json!("handoff");
+    change["request"]["fields"] = json!(["reason"]);
+    commit(10, change.clone(), 422).await;
+    change["request"]["fields"] = json!(["body"]);
+    let next = commit(10, change, 200).await;
+    let pending = expect(&c.peer, M::GET, &c.path, &c.h, Value::Null, 200).await;
+    let row = pending["pending"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["run"] == next["instance"])
+        .unwrap();
+    let packet: Value = serde_json::from_str(row["values"]["_work"].as_str().unwrap()).unwrap();
+    assert_eq!(packet["source"]["id"], artifact["id"]);
+    assert_eq!(
+        packet["source"]["values"],
+        json!({"body":"Only this approved line"})
+    );
+    assert!(!row.to_string().contains("Not for next assignment"));
+    println!("second projected packet {packet}");
+    c.finish().await;
+}

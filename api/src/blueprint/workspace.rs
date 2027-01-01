@@ -14,6 +14,9 @@ pub struct Command {
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 #[serde(tag = "kind", deny_unknown_fields, rename_all = "camelCase")]
 pub enum Change {
+    RequestWork {
+        request: super::WorkRequest,
+    },
     Market {
         action: super::MarketAction,
     },
@@ -115,6 +118,8 @@ pub struct Operation {
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Workspace {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) outputs: Vec<super::WorkOutput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) editorial: Option<super::EditorialBook>,
     #[serde(default)]
@@ -234,7 +239,7 @@ impl Workspace {
         }
     }
 
-    // verus-boundary 89bb605f99527d2b0f09ebaf22b0680e68e6c7d7899332b66fa3188d756076c9 Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
+    // verus-boundary 5a415ee773089b68949dc94e90b39007eda18b96d01fe6ee9af7fd77174700e6 Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
     pub fn apply(&mut self, author: &str, command: Command) -> Outcome<Receipt> {
         let revision = policy::next_revision(self.revision, command.expected_revision)
             .ok_or(Failure::Conflict("revision_conflict"))?;
@@ -246,6 +251,9 @@ impl Workspace {
         let imported = matches!(command.change, Change::Import { .. });
         self.templates.guard(&command.change)?;
         match command.change {
+            Change::RequestWork { request } => {
+                self.request_work(author, request, &mut receipt, crate::identity::now())?
+            }
             Change::Market { action } => {
                 self.market_change(author, action, &mut receipt, crate::identity::now())?
             }

@@ -11,6 +11,8 @@ use utoipa::ToSchema;
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FlowRun {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<super::WorkBinding>,
     pub id: String,
     pub flow: String,
     pub version: i64,
@@ -97,7 +99,7 @@ pub enum SampleEvent {
 }
 
 impl FlowRun {
-    // verus-boundary d13c95d91a5868806a3688368b4e2fdfc621cf14a263a6ed56a3790f180f92c4 Encodes a root frame and initial counters after policy::flow_form validates the wire input.
+    // verus-boundary f71c68bfd0c2009a680cdc0d3cda552f01083a445b2020b40b66778f791801ea Encodes a root frame and initial counters after policy::flow_form validates the wire input.
     pub(super) fn begin(
         g: &FlowGraph,
         version: i64,
@@ -111,6 +113,7 @@ impl FlowRun {
             return Err(Failure::Invalid(vec![issue("/input", "invalid_form")]));
         }
         Ok(Self {
+            work: None,
             id,
             flow: g.key.clone(),
             version,

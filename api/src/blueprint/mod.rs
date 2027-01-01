@@ -85,6 +85,9 @@ pub(crate) use strategy::{capacity_basis, CapacityBasis};
 pub(crate) mod strategy_tests;
 mod timers;
 mod upgrade;
+mod work;
+use work::*;
+pub(crate) use work::{ObservedDispatch, ReviewedWork};
 mod workspace;
 use upgrade::*;
 #[cfg(test)]
@@ -691,6 +694,7 @@ async fn preview_upgrade(
     DecisionTable,DecisionRow,Predicate,FactTest,Verdict,Seat,Delegation,DecisionBinding,DecisionAnswer,DecisionStatus,DecisionRecord,DecisionReply,
     FlowSample,SampleEvent,FlowBook,FlowVersion,FlowGraph,FlowNode,FlowAction,FlowInput,Limits,Action,Branch,Trigger,JoinMode,
     Calendar,Schedule,FlowRun,Frame,Vote,Trace,Signal,DispatchReport,DispatchState,
+    WorkRequest,WorkBinding,WorkArtifact,WorkSource,
     PlanRequest, PlanMode, Goal, Outline, GeneratedPlan, PlanUsage, PlanJob, PlanWork,
     Command, Change, Definition, BlueprintObject, Field, FieldType, Edge, View, Node, Condition, Transition,
     RecordInput, Link, Version, Instance, Step, Receipt, Scenario, Preview, Problem, BlueprintSnapshot, BlueprintView, BlueprintRow
