@@ -980,3 +980,284 @@ pub fn valid_edition(published: u64, effective: u64, at: u64) -> bool {
 pub fn governance_count_time(opens: u64, closes: u64, now: u64, grace: u32) -> bool {
     opens <= now && (now <= closes || now - closes <= grace as u64)
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (present && same_chart && agent == staffed && valid)))]
+pub fn duty_observed(
+    present: bool,
+    same_chart: bool,
+    agent: bool,
+    staffed: bool,
+    valid: bool,
+) -> bool {
+    present && same_chart && agent == staffed && valid
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (may_delegate && same_role && same_need && distinct)))]
+pub fn duty_link(may_delegate: bool, same_role: bool, same_need: bool, distinct: bool) -> bool {
+    may_delegate && same_role && same_need && distinct
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (from <= at && at < until && amount <= ceiling && object)))]
+pub fn duty_covers(
+    from: u64,
+    until: u64,
+    at: u64,
+    amount: u64,
+    ceiling: u64,
+    object: bool,
+) -> bool {
+    from <= at && at < until && amount <= ceiling && object
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (expected && current && independent && unchanged)))]
+pub fn duty_step(expected: bool, current: bool, independent: bool, unchanged: bool) -> bool {
+    expected && current && independent && unchanged
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (low && reversible && !separate && !review)))]
+pub fn routine_allowed(low: bool, reversible: bool, separate: bool, review: bool) -> bool {
+    low && reversible && !separate && !review
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (amount <= unit && (used as int) + (amount as int) <= total as int)))]
+pub fn within_allowance(used: u64, amount: u64, unit: u64, total: u64) -> bool {
+    used <= total && amount <= unit && amount <= total - used
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (reason && bound > 0 && bound <= maximum && now < until && independent)))]
+pub fn exception_window(
+    reason: bool,
+    bound: u64,
+    maximum: u64,
+    now: u64,
+    until: u64,
+    independent: bool,
+) -> bool {
+    reason && bound > 0 && bound <= maximum && now < until && independent
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (same && unused && at < until && amount <= bound)))]
+pub fn exception_live(
+    same: bool,
+    unused: bool,
+    at: u64,
+    until: u64,
+    amount: u64,
+    bound: u64,
+) -> bool {
+    same && unused && at < until && amount <= bound
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (active && (company || flow || (employee && (!known || matched))))))]
+pub fn stop_applies(
+    active: bool,
+    company: bool,
+    flow: bool,
+    employee: bool,
+    known: bool,
+    matched: bool,
+) -> bool {
+    active && (company || flow || (employee && (!known || matched)))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (active && disposition && inventoried)))]
+pub fn resume_ready(active: bool, disposition: bool, inventoried: bool) -> bool {
+    active && disposition && inventoried
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (same_run && complete && current && unchanged && active)))]
+pub fn duty_gate(
+    same_run: bool,
+    complete: bool,
+    current: bool,
+    unchanged: bool,
+    active: bool,
+) -> bool {
+    same_run && complete && current && unchanged && active
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (writable && (officer || (process && named)))))]
+pub fn control_actor(writable: bool, named: bool, officer: bool, process: bool) -> bool {
+    writable && (officer || (process && named))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (delegable && internal)))]
+pub fn allowed_internal(delegable: bool, internal: bool) -> bool {
+    delegable && internal
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (matched && need && role)))]
+pub fn duty_identity(matched: bool, need: bool, role: bool) -> bool {
+    matched && need && role
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (same_subject && (membership || selected) && active)))]
+pub fn duty_visible(same_subject: bool, membership: bool, selected: bool, active: bool) -> bool {
+    same_subject && (membership || selected) && active
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (!same_subject && !same_agent)))]
+pub fn duty_distinct(same_subject: bool, same_agent: bool) -> bool {
+    !same_subject && !same_agent
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (scope && (personal || (has_node && valid_version && (staffed || plain) && ids)))))]
+pub fn duty_shape(
+    personal: bool,
+    has_node: bool,
+    valid_version: bool,
+    staffed: bool,
+    plain: bool,
+    ids: bool,
+    scope: bool,
+) -> bool {
+    scope && (personal || (has_node && valid_version && (staffed || plain) && ids))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (start <= at && at < end)))]
+pub fn duty_path_time(start: u64, end: u64, at: u64) -> bool {
+    start <= at && at < end
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (unique && !reserved && !protected && n > 0 && n <= 128)))]
+pub fn matrix_rule(unique: bool, reserved: bool, protected: bool, n: usize) -> bool {
+    unique && !reserved && !protected && n > 0 && n <= 128
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (unique && known && eligible && dated && scope && objects)))]
+pub fn assignment_key(
+    unique: bool,
+    known: bool,
+    eligible: bool,
+    dated: bool,
+    scope: bool,
+    objects: bool,
+) -> bool {
+    unique && known && eligible && dated && scope && objects
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (identified && reason)))]
+pub fn stop_target(identified: bool, reason: bool) -> bool {
+    identified && reason
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(step=>ensures
+ (step==0) == prohibited,
+ (step==1) == (!prohibited && !permitted),
+ (step==2) == (!prohibited && permitted && handling && !autonomous),
+ (step==3) == (!prohibited && permitted && (!handling || autonomous) && approving && review),
+ (step==4) == (!prohibited && permitted && (!handling || autonomous) && (!approving || !review)),
+ step<=4
+))]
+pub fn duty_outcome(
+    prohibited: bool,
+    permitted: bool,
+    handling: bool,
+    autonomous: bool,
+    approving: bool,
+    review: bool,
+) -> u8 {
+    if prohibited {
+        0
+    } else if !permitted {
+        1
+    } else if handling && !autonomous {
+        2
+    } else if approving && review {
+        3
+    } else {
+        4
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (member && named && office && personal && valid && !stopped)))]
+pub fn finance_duty(
+    member: bool,
+    named: bool,
+    office: bool,
+    personal: bool,
+    valid: bool,
+    stopped: bool,
+) -> bool {
+    member && named && office && personal && valid && !stopped
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (period && terms && evidence && has_goals && has_options)))]
+pub fn plan_ready(
+    period: bool,
+    terms: bool,
+    evidence: bool,
+    has_goals: bool,
+    has_options: bool,
+) -> bool {
+    period && terms && evidence && has_goals && has_options
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (rooted && unique && distinct && owner && sourced && dated)))]
+pub fn goal_path(
+    rooted: bool,
+    unique: bool,
+    distinct: bool,
+    owner: bool,
+    sourced: bool,
+    dated: bool,
+) -> bool {
+    rooted && unique && distinct && owner && sourced && dated
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (goal && key && owner && reason && stop && milestone)))]
+pub fn project_ready(
+    goal: bool,
+    key: bool,
+    owner: bool,
+    reason: bool,
+    stop: bool,
+    milestone: bool,
+) -> bool {
+    goal && key && owner && reason && stop && milestone
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (currency && same_base && duties && sources)))]
+pub fn plan_preserved(currency: bool, same_base: bool, duties: bool, sources: bool) -> bool {
+    currency && same_base && duties && sources
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (risk <= limit && cost <= remaining)))]
+pub fn fundable(risk: u32, limit: u32, cost: u64, remaining: u64) -> bool {
+    risk <= limit && cost <= remaining
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (!seen || equal)))]
+pub fn unique_reading(seen: bool, equal: bool) -> bool {
+    !seen || equal
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(result=>ensures result as int == base as int + units as int * demand as int))]
+pub fn demand_score(base: u32, units: u32, demand: u32) -> u64 {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(base as int + units as int * demand as int <= u64::MAX as int) by(nonlinear_arith)
+           requires base <= u32::MAX, units <= u32::MAX, demand <= u32::MAX;
+    }
+    base as u64 + units as u64 * demand as u64
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (charter && previous)))]
+pub fn forecast_base(charter: bool, previous: bool) -> bool {
+    charter && previous
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(result=>ensures
+    result.0 == (risk <= limit && cost <= remaining),
+    result.1 == (mandatory && (risk > limit || cost > remaining)),
+    result.2 == (if result.0 {cost} else {0}),
+    result.3 as int + result.2 as int == remaining as int
+))]
+pub fn allocate_project(
+    mandatory: bool,
+    risk: u32,
+    limit: u32,
+    cost: u64,
+    remaining: u64,
+) -> (bool, bool, u64, u64) {
+    let yes = fundable(risk, limit, cost, remaining);
+    let amount = if yes { cost } else { 0 };
+    (yes, mandatory && !yes, amount, remaining - amount)
+}

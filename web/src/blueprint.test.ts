@@ -365,3 +365,72 @@ test('governance recovers a dropped response by exact motion, revision and origi
     await assert.rejects(client.governance(100),/account_changed/)
   }
 })
+
+test('control writes only send requested selectors, reuse the original CAS after loss, and discard cross-account views',async()=>{
+  const cmd={expectedRevision:4,edition:4,need:{scope:'orders'},action:{kind:'process' as const,action:'order',grant:'maker',
+    entries:[{object:'order-1',amountMinor:10,run:null,emergency:null}]}}
+  let calls=0
+  let current={issuer:'test',organizationId:'org',subject:'actor',revision:5}
+  const client=blueprintClient('actor','org',new AbortController().signal,async(path,init)=>{
+    assert.equal(path,'/api/v1/companies/org/blueprint/controls')
+    const h=new Headers(init?.headers)
+    assert.equal(h.get('X-Orbit-Subject'),'actor')
+    if(init?.method==='POST'){
+      assert.deepEqual(JSON.parse(String(init.body)),cmd)
+      assert.equal(h.get('Idempotency-Key'),'case')
+      if(++calls===1)throw Error('lost')
+      return Response.json({revision:5,version:4,instance:null})
+    }
+    return Response.json(current)
+  })
+  await assert.rejects(client.control('case',cmd),/lost/)
+  assert.equal((await client.control('case',cmd)).revision,5)
+  assert.deepEqual(await client.controls(),current)
+  for(const change of [{subject:'other'},{issuer:''},{subject:'actor',issuer:'test',organizationId:'other'}]){
+    current={...current,...change}
+    await assert.rejects(client.controls(),/account_changed/)
+  }
+})
+
+test('live position reads encode only the selector returned by the charter',async()=>{
+  const need={scope:'ops & books',node:'desk',version:5,edge:'reports',position:'review',workspace:'w',agent:'e'}
+  const client=blueprintClient('actor','org',new AbortController().signal,async(path,init)=>{
+    const url=new URL(String(path),'https://example.test')
+    assert.equal(url.pathname,'/api/v1/companies/org/blueprint/controls')
+    assert.equal(init?.method,'GET')
+    assert.deepEqual(JSON.parse(url.searchParams.get('need')!),need)
+    assert.equal(new Headers(init?.headers).has('X-Chrono-Expected-Subject'),false)
+    return Response.json({error:'duty_unconfirmed'},{status:503})
+  },false)
+  await assert.rejects(client.controls(need),/duty_unconfirmed/)
+})
+
+test('a forecast binds year, revision and parent across preview and recovery',async()=>{
+  let view={issuer:'trusted',subject:'me',organizationId:'org',year:2027,revision:6}
+  const writes:string[]=[]
+  const cmd={expectedRevision:6,edition:4,base:6,plan:{year:2027,demand:3}}
+  const c=blueprintClient('me','org',new AbortController().signal,async(path,init)=>{
+    const url=new URL(String(path),'https://local.test')
+    if(init?.method==='GET'){
+      assert.equal(url.search,'?year=2027')
+      return Response.json(view)
+    }
+    const key=new Headers(init?.headers).get('Idempotency-Key')
+    assert.deepEqual(JSON.parse(String(init?.body)),cmd)
+    if(url.pathname.endsWith('/preview')){
+      assert.equal(key,null)
+      return Response.json({blocked:['safety']})
+    }
+    assert.equal(key,'frozen')
+    writes.push(String(init?.body))
+    if(writes.length===1)throw Error('lost')
+    return Response.json({revision:7,version:7,instance:null})
+  })
+  assert.deepEqual((await c.previewStrategy(cmd)).blocked,['safety'])
+  await assert.rejects(c.freeze('frozen',cmd),/lost/)
+  assert.equal((await c.freeze('frozen',cmd)).revision,7)
+  assert.equal(writes[0],writes[1])
+  assert.deepEqual(await c.strategy(2027),view)
+  view.year=2026
+  await assert.rejects(c.strategy(2027),/account_changed/)
+})

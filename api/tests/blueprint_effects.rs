@@ -389,3 +389,57 @@ async fn revocation_racing_send_fences_delivery_and_rejects_unverified_proof() {
     assert_eq!(count(&s).await, 1);
     store.db.drop().await.unwrap()
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn stop_fences_before_arm_and_delivery_but_never_blocks_a_service_proof() {
+    let store = store().await;
+    for cut in 0..3 {
+        let org = format!("stop-{cut}");
+        let s = scope(&store, &org);
+        seed(&s, "simulate_order").await;
+        let (intent, lease) = claim(&s, now()).await;
+        if cut > 0 {
+            s.effect_transition(&intent, &lease, Observation::Absent, now)
+                .await
+                .unwrap();
+        }
+        if cut == 2 {
+            s.simulate_delivery(&intent, &lease, now).await.unwrap();
+        }
+        s.transact("stop", b"freeze", |w| {
+            w.revision += 1;
+            w.controls.stops.push(StopOrder {
+                id: w.revision,
+                edition: 1,
+                actor: "officer".into(),
+                at: now(),
+                target: StopTarget::Company,
+                reason: "incident".into(),
+                recovery: None,
+            });
+            Ok(Receipt {
+                revision: w.revision,
+                version: 1,
+                instance: None,
+            })
+        })
+        .await
+        .unwrap();
+        if cut == 0 {
+            assert!(s.drive_effect(&intent, &lease).await.is_err());
+            assert!(!item(&s).await.attempts[0].armed)
+        } else if cut == 1 {
+            assert!(s.simulate_delivery(&intent, &lease, now).await.is_err());
+        } else {
+            s.drive_effect(&intent, &lease).await.unwrap();
+            assert_eq!(item(&s).await.phase, EffectPhase::Confirmed);
+        }
+        let found = count(&s).await;
+        assert_eq!(found, u64::from(cut == 2));
+        let result = item(&s).await;
+        assert_eq!(result.proofs.len() as u64, found);
+        println!("stop {cut} deliveries {found} proofs {:?}", result.proofs)
+    }
+    store.db.drop().await.unwrap()
+}

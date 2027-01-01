@@ -82,6 +82,8 @@ pub struct Charter {
     pub holdings: Vec<Holding>,
     pub assemblies: Vec<Assembly>,
     pub articles: Vec<Article>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controls: Option<super::ControlPlan>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -294,7 +296,7 @@ impl Charter {
                 .ok_or(Failure::Conflict("capital_invalid"))
         })
     }
-    // verus-boundary f1b18ecc35ec0678a97c45565c345fd38a224d3182bac219d8477a8a7261aa75 Maps jurisdiction, original article and assembly references to charter_terms, assembly_rule and constitutional_limit and emits both conflicting JSON locations.
+    // verus-boundary 14b9d1704ace7c191bfcfafd71c144a5a331a96313e4f86a35bf4dee7fae7db0 Maps jurisdiction, original article and assembly references to charter_terms, assembly_rule and constitutional_limit and emits both conflicting JSON locations.
     pub(super) fn charter_valid(&self, author: &str) -> Outcome<()> {
         let invalid = || Failure::Conflict("charter_invalid");
         let mut owners = BTreeSet::new();
@@ -377,6 +379,9 @@ impl Charter {
         }
         if !problems.is_empty() {
             return Err(Failure::Invalid(problems));
+        }
+        if let Some(plan) = &self.controls {
+            plan.validate_plan(self)?;
         }
         if !policy::charter_terms(
             label(&self.purpose) && label(&self.scope),

@@ -329,3 +329,75 @@ Guild 领工 -> 当前工单和运行代次 -> brief.sh 核对 -> 本机 Codex �
 | #41.5 | openchrono:verify、openchrono:ship-change | 合成身份加真实 MongoDB，双端同时间读回逐字段一致。Chrome 回放内部报告，真实多机构、多主体、外部执行与生产仍缺原件 |
 
 verify.blueprint 中 #40 使用 governance_access、constitution_authority、charter_terms、assembly_rule、constitutional_limit、statute_preserved、valid_edition。#41 使用 notice_period、proxy_grant、approval_actor、ballot_open、voter_eligible、assembly_pass、voting_threshold、motion_current、resolution_ready、governance_count_time、capital_update 和 report_once。乘积按无溢出的整数交叉相乘。投票聚合、条款与身份证据映射、MongoDB、服务端时间和外部资格均需分别验证。
+
+补充实机证据。#40、#41 在联合候选 `9a26a21464a4df3a31955bd20c3cc276977f1bc7` 的独占第四公司走通 Chrome、个人代理与四个合成账户。从 r12 空白至 r55 生效 v50。未知辖区 409，冲突条款定位 0 与 5，独立成员审查及全体持有人同意后生效。60/100 未通过，70/100 通过，份额从 60/30/10 到 60/30/30，再到 50/40/30。撤案后的票不沿用，超期代理 409，回避后 90/90 通过。旧制度按 80/120 通过改章，公布后 9 秒生效，新制度 90/120 遇类别否决。双端历史查询核对同一秒，原 NyxID 角色保持不变。详见 [#40 记录](https://github.com/ChronoAIProject/chrono-orbit/issues/40#issuecomment-8269757446) 与 [#41 记录](https://github.com/ChronoAIProject/chrono-orbit/issues/41#issuecomment-8269757850)。独资、合伙的不同模板组合仍以本地测试为据。
+
+## #42 和 #43 的权责矩阵与停机
+
+经办人换一个会话就能投自己的审批票，或者值班人停机后已发送的动作失去查证入口，都会让公司无法可靠处理业务。经办人与审批人按同签发方、同公司中的主体及转授链分离。值班人员只在生效版的 officers 列名，管理员、持股、席位、Guild 绑定本身均不授予该职权。先读原条款，再决定动作。
+
+```text
+原制度下的改章决议 + 独立审查  --> 生效章程 controls，动作绑定同名条款
+网页或 NyxID 个人代理           --> 公司实时查本人、组织和绑定，按需查组织图与任职
+   |                                     |
+   +-- 承办或审批 --> 业务对象、金额、版本与主体逐层核对
+   |                   +-- 互斥或失效 --> 拒绝，保留未决与当时依据
+   |                   +-- 限制事项 --> 适格交接或禁止
+   |                   +-- 低风险且有额度 --> 内部授权
+   |                   +-- 超额或须分离 --> 问责审批 --> 按制度独立复核
+   +-- 值班人 --> 停机命令 --> #36 待派发与 #38 新发送重新核对
+                              +-- 已在途 --> 原键查证，独立回执登记
+                              +-- 恢复 --> 风险处置与未决清单同版记账
+```
+
+职责参考 [GitLab DRI 与 RACI](https://handbook.gitlab.com/handbook/people-group/directly-responsible-individuals/) 和 [COSO](https://www.coso.org/internal-control)。风险边界对照 [FRC](https://www.frc.org.uk/library/standards-codes-policy/corporate-governance/uk-corporate-governance-code/)、[NIST AI RMF](https://www.nist.gov/itl/ai-risk-management-framework) 与 [ILO](https://www.ilo.org/topics-and-sectors/safety-and-health-work)。这些材料没有授予任何公司或员工实际资格。沿用 #16 及 #40 的租户文档、版本条件写入和原键回执。对照 chrono-kameo-es 订单演练，单公司的同一业务对象和原决定必须同写。另建消息消费者会分离授权与回执，故继续用已有 Ledger。控制额度只判断能否自主办理，资金仍归预算模块。
+
+从 `/{locale}/blueprint?organization={uuid}&governance=1` 的条款编辑器按原程序提案。在条款中添加有权机构的 delegable 动作，给同版文书加 controls。可直接参照 api/tests/blueprint_controls.rs 的 matrix 和 api/tests/blueprint_channels.rs 的 routine、sign。rules 每个动作一条。grants 为列名的 handle、approve、review、consult、inform 五类分工。via 指同一规则的来源键。每一级都要允许下一跳、保持同角色和同一实时查证条件，不允许循环。每跳分别检查对象清单、金额与左闭右开的 Unix 秒区间。审核轨迹保存当时的主体、逐级授权、制度版和服务端观察。独立复核也要避开经办人和审批人的链。旧版本没有 controls 时不改变原业务，启用前须确保全部写入副本都识别该字段。
+
+网页 `?organization={uuid}&controls=1` 和 `/api/v1/companies/{organization}/blueprint/controls` 同源。NyxID 发现 getOrbitControls、commitOrbitControls。GET 先返回可见的个人授权、候选岗位 selectors 和候选动作 next。带 URL 编码的 need JSON 核对岗位后再读，POST 带原 need、expectedRevision、edition、action 及 Idempotency-Key。值班动作可用仅含 scope 的个人条件。调用方不能传入在岗事实、角色或成功凭证。控制请求只调用一次 companies::responsibility_context，防止重复消费代理断言。涉及图时核对当前生效版本、节点、边的来源及范围。指定员工时还要求管理员本人，核对工作区、岗位、组织图、任职、技能、服务和 Guild 可接工名单。候补处理人不充当在岗员工。命令结果未知时用相同个人、原键、同一输入恢复，网页只在当前页面保存重送参数。
+
+process 一次最多 100 个对象。相同动作和对象只接受一个案子，后续审批须保持原金额、流程运行和应急编号。低风险且可逆、制度不要求分离或复核时，按动作累计已自主获准的金额，改章不会清零。单笔和累计上限均为最小单位。超过自主额度进入等候，超个人权限直接拒绝。不可凭任意凭据标记实际履行。签署、体检和交货进入 handoff，禁止条款进入 prohibited。应急授权限于其他主体的单一对象、指定版本、事由、金额上限及截止秒，不能绕开岗位授权、停机或法定限制。
+
+有关联流程时须先有 #37 允许的匹配决策。启用矩阵后，#36 和 #38 新发送还需每个决定都有同运行、同对象、同动作、同额且有效的内部授权。删除矩阵不会自动恢复旧发送。岗位事实不能从旧步骤推到发送时刻，无法重核的自动派发冻结。员工、流程和全公司停止可以重叠，恢复仅解除指定一条。无法从部门确定受派员工时，员工停止也冻结身份未明的候选派发。已读服务回执仍可入账。恢复前须提交当版全部未决键及处置说明，恢复不清除待核或替代外部查证。外部传输和本地条件写入没有跨服务原子保证，已过最后发送检查的在途请求须逐件查证。未接实际职业资格证明与实物查验服务。
+
+| 验收 | 技能与方法 | 行为证据与尚缺条件 |
+| --- | --- | --- |
+| #42.1 | prd-development、openchrono:interrogate、openchrono:implement | actor_and_ancestor_separation 与 blueprint_controls_across_sessions 验证两份会话、个人委托同主体不能自批，咨询与知会被拒。未验真实跨副本失效 |
+| #42.2 | openchrono:architect、openchrono:verify | delegation_is_intersection 对照三跳时间、上限、对象、再转授与循环。只支持同一查证条件下转委托 |
+| #42.3 | app-frameworks、openchrono:implement、openchrono:verify | inactive_position 与 delegation_is_intersection 验代理到期、版本错误、缺在岗或离岗、候补接续与已办依据保留。另用独立数据库和授权夹具核对现场任职与停职 |
+| #42.4 | openchrono:interrogate、openchrono:verify | actor_and_ancestor_separation 和 batch_waits_on_item_twenty_one 验缺独立主体等待、独任直通及超额冻结 |
+| #42.5 | openchrono:verify、openchrono:ship-change | OpenAPI 发现，双会话与个人代理、跨租户 404、失效 401、降权 403、同键恢复，Chrome 用 MongoDB 结果回放。真实两端、现场岗位和生产仍待验 |
+| #43.1 | prd-development、app-frameworks、openchrono:verify | 双端同键并发一批 21 件，前 20 件每件 10，累计 200，最后一件等待。独立断言整批失败不留部分结果。未证实真实员工无人值守履行 |
+| #43.2 | openchrono:architect、openchrono:interrogate | external_obligations 与双端 sign 验交接、禁办和伪造事实拒绝。无外部证明接口，保持未决 |
+| #43.3 | openchrono:implement、openchrono:verify | separate_stops、stop_fences、blueprint_controls_across_sessions 验三类停止、授权后才出现的 Guild 候选、停机回执、合成效果数 0/0/1。待真实 Guild、员工与发送竞态实测 |
+| #43.4 | openchrono:interrogate、openchrono:verify | batch_waits、separate_stops 验无事由、零额、到期、自授和缺清单被拒。控制记录与恢复不覆盖原凭证 |
+| #43.5 | openchrono:verify、openchrono:ship-change | 两端服务发现、可见数据分离、旧键冲突、Web 经办与值班视图回放。实际外部效果、真实委托、生产未验 |
+
+verify.blueprint 生产判断覆盖 duty_observed、duty_shape、duty_identity、duty_visible、duty_distinct、duty_path_time、duty_link、duty_covers、duty_step、duty_outcome、duty_gate、control_actor、matrix_rule、assignment_key、routine_allowed、within_allowance、allowed_internal、exception_window、exception_live、stop_target、stop_applies、resume_ready。严格验证范围是这些判断及整数边界。集合遍历、数据库事务、授权事实与执行时刻仍由行为测试和外部原件核对。
+
+## #44 目标树与经营计划
+
+经营负责人要在额度 2000 下选择三项各 1000 的项目。只按分数会丢掉零分的安全义务。沿用 #16 单公司文档和原键回执，在同一写入中冻结目标树、证据、项目选择、章程授权和前版引用。参考 [Amazon](https://www.aboutamazon.com/about-us/leadership-principles) 从客户需求出发，按 [SAP](https://www.sap.com/resources/sop-sales-and-operations-planning) 的供需平衡思路重估计划，按 [FRC](https://www.frc.org.uk/library/standards-codes-policy/corporate-governance/uk-corporate-governance-code/) 区分目标责任与实际授权。评分是本项的透明排序规则，不声称组合全局最优。未动用预算或 #45 资金。
+
+```text
+网页 strategy=1 或 NyxID 个人代理
+   +--> GET blueprint/strategy?year=2027 --> 本人年度授权、冻结各版
+   +--> POST blueprint/strategy/preview --> 目标到项目映射、去重读数、入选与放弃理由
+   |      +-- 证据空、指标孤立、同事件矛盾 --> 422 定位输入
+   |      +-- 义务超额或超风险 --> blocked 列明项目
+   +--> POST blueprint/strategy + 原键 --> 现场重算及检查版号
+          +-- 义务未满足、前版变更 --> 409，原版不变
+          +-- 冻结成功 --> 同年首版 baseline、直接前版 parent、受影响部门和回执
+```
+
+在公司生效章程内用 delegable 条款和 internal 规则指定 annual_plan。个人授权的 need.scope 同名，objects 列出年份字符串，示例见 blueprint_strategy.rs 的 mandate。办理须为具名 handle、低影响可逆、无需独立审批复核且上限在每层授权、单项和总额内。一个年度预测替换同年的计划上限，不增加支出。未知岗位与要求独立流程的规则不直通。目标责任人 UUID 和部门为计划记载，不授予组织职权。每个目标的各部门按相同事件键报送一个观测值，同键同值只计一次，无读数保留未知。受影响集合比较新旧项目、祖先目标及分配。
+
+| 验收 | 技能 | 行为证据与边界 |
+| --- | --- | --- |
+| 1 | prd-development、openchrono:interrogate | invalid_forecasts_and_missing_authority 拒绝循环、孤立、缺证、无退出条件、无效日期和授权失效。目标含基线、目标值、单位、责任人、来源与期限 |
+| 2 | openchrono:architect、openchrono:implement | immutable_baseline_and_event_totals 保留零分义务，需求 10 时 45 分增长入选，20 分维修放弃。额度 999 或义务超风险禁止冻结 |
+| 3 | app-frameworks、openchrono:verify | blueprint_annual_baseline_dual_channels 查 v5 到 v6，需求 1 时增长降至 9，维修入选。销售与运营被列出。第三版仍引用首版 |
+| 4 | openchrono:implement、openchrono:verify | 10、10、20 来自两事件，汇总 30。第二项改成 99 定位冲突并拒绝 |
+| 5 | openchrono:verify、openchrono:ship-change | 发现操作、会话与代理同键回读、旧版拒绝、越组织 404、失效 401、降权 403。Chrome 合成回放，联合组织图、真实身份、多副本及生产待验 |
+
+verify.blueprint 严格根包含 finance_duty、plan_ready、goal_path、project_ready、plan_preserved、forecast_base、unique_reading、demand_score、fundable 和 allocate_project。后者证明额度守恒与必选失败，不报告未证明的整体最优性。图索引、排序、序列化、时钟和 MongoDB 按源码摘要登记并另做行为验证。

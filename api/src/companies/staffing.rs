@@ -664,8 +664,13 @@ impl Staff<'_> {
             .replay(&book.history.last().ok_or(LOST)?.input)?
             .ok_or(if conflict { CHANGED } else { LOST })
     }
-    // verus-boundary 61ab22a3a8eeae445609df8bc99fd98e8bfac53fe38f15aa33664490a4ba11c3 Check the scope, appointment interval, skill and service checklist for the current roster. Do not cache an authorization.
+    // verus-boundary f0cb0c5068bd9f3d55087912f4c8b22a31787c6f1b646463b7d93284a0f2d530 Check the scope, appointment interval, skill and service checklist for the current roster. Do not cache an authorization.
     async fn route(&self, q: Selection) -> Result<StaffRoute> {
+        Ok(self.resolve(q).await?.0)
+    }
+
+    // verus-boundary 6566fba9748065caf11ce60bef2118cf557827324338f3d44d5a6d72518d984a Checks the effective department, scoped position, authority and on-duty roster from a single journal revision, preserving its node and chart version for responsibility decisions.
+    async fn resolve(&self, q: Selection) -> Result<(StaffRoute, String, i64)> {
         let book = self.load().await?;
         let p = book.position(&q.position)?;
         if q.scope != p.job.scope {
@@ -696,25 +701,62 @@ impl Staff<'_> {
             .filter(|a| self.eligible(&book, p, a, at))
             .map(|a| a.agent_id.clone())
             .collect();
-        Ok(StaffRoute {
-            handler: agents.is_empty().then(|| "organizationAdmin".to_owned()),
-            issuer: self.account.issuer.clone(),
-            subject: self.account.subject.clone(),
-            organization_id: self.org.into(),
-            workspace_id: self.workspace.into(),
-            position: q.position,
-            scope: q.scope,
-            revision: book.revision,
-            department_id: p.department_id.clone(),
-            state: if agents.is_empty() {
-                "waiting"
-            } else {
-                "ready"
-            }
-            .into(),
-            agents,
-        })
+        Ok((
+            StaffRoute {
+                handler: agents.is_empty().then(|| "organizationAdmin".to_owned()),
+                issuer: self.account.issuer.clone(),
+                subject: self.account.subject.clone(),
+                organization_id: self.org.into(),
+                workspace_id: self.workspace.into(),
+                position: q.position,
+                scope: q.scope,
+                revision: book.revision,
+                department_id: p.department_id.clone(),
+                state: if agents.is_empty() {
+                    "waiting"
+                } else {
+                    "ready"
+                }
+                .into(),
+                agents,
+            },
+            p.job.node.clone(),
+            p.job.version,
+        ))
     }
+}
+
+// verus-boundary c0440c505752bceef4827b9b238b78299ef79496128705ad6e967086bf361b22 Requires the precise working employee in a verified route, never the fallback human handler. The position and chart references come from the same read used by resolve.
+pub(super) async fn duty_presence(
+    app: &App,
+    account: &CompanyAccount,
+    org: &str,
+    need: &crate::blueprint::DutyNeed,
+) -> Result<(i64, bool)> {
+    let workspace = need.workspace.as_deref().ok_or(DENIED)?;
+    let agent = need.agent.as_ref().ok_or(DENIED)?;
+    if !guild::employee_ids(workspace, agent) {
+        return Err(DENIED);
+    }
+    let staff = Staff {
+        app,
+        account,
+        org,
+        workspace,
+    };
+    let (route, node, version) = staff
+        .resolve(Selection {
+            position: need.position.clone().ok_or(DENIED)?,
+            scope: need.scope.clone(),
+        })
+        .await?;
+    let present = company_policy::duty_staff(
+        need.node.as_ref() == Some(&node),
+        need.version == Some(version),
+        route.agents.contains(agent),
+        route.revision,
+    );
+    Ok((route.revision, present))
 }
 
 #[derive(OpenApi)]

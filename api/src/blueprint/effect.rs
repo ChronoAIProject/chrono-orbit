@@ -358,15 +358,23 @@ impl Ledger<'_> {
     }
 
     // The provider owns a separate majority record. It cannot mutate the Orbit intent.
-    // verus-boundary 581014536fba15f54727c7303fce3fd4098d5cdadd3036fb5f9527e63cfe1e67 Reads current rights and lease for delivery_ready and inserts a majority-acknowledged document in the synthetic service collection.
+    // verus-boundary 63ab405a73c18a75ecb6fb3e738a11ba7f70f95322cf1d619e52bbdf5e405ada Reads current rights and lease for delivery_ready and inserts a majority-acknowledged document in the synthetic service collection.
     pub(super) async fn simulate_delivery(
         &self,
         item: &EffectIntent,
         lease: &Attempt,
         clock: impl FnOnce() -> u64,
     ) -> Outcome<()> {
-        let book = self.load().await?.workflows;
+        let w = self.load().await?;
+        let book = &w.workflows;
         let at = clock();
+        if !book
+            .runs
+            .iter()
+            .any(|r| r.id == item.binding.run && w.send_allowed(r, at))
+        {
+            return Err(Failure::Conflict("control_stopped"));
+        }
         if item.provider == Provider::Unavailable || !item.holds(lease, at) {
             return Err(Failure::Conflict("effect_unavailable"));
         }
@@ -450,7 +458,7 @@ impl Ledger<'_> {
             .transpose()
     }
 
-    // verus-boundary f46be3fb23501c60dede467aad44e5fca8a69de3b490b5cb2810870607997de2 Serializes original step or proof and applies advance_effect through the tenant revision CAS.
+    // verus-boundary a0c75527be3e08c8e07de65e3ffe5fbe57975849d7e02af6e9ec7a5377aae317 Serializes original step or proof and applies advance_effect through the tenant revision CAS.
     pub(super) async fn effect_transition(
         &self,
         item: &EffectIntent,
@@ -484,8 +492,17 @@ impl Ledger<'_> {
             .transact(&operation, &bytes, |w| {
                 let revision =
                     policy::next_revision(w.revision, w.revision).ok_or(Failure::Capacity)?;
-                w.workflows
-                    .advance_effect(&item.key, lease, proof, clock())?;
+                let at = clock();
+                if !matches!(&proof, Observation::Found(_))
+                    && !w
+                        .workflows
+                        .runs
+                        .iter()
+                        .any(|r| r.id == item.binding.run && w.send_allowed(r, at))
+                {
+                    return Err(Failure::Conflict("control_stopped"));
+                }
+                w.workflows.advance_effect(&item.key, lease, proof, at)?;
                 w.revision = revision;
                 Ok(Receipt {
                     revision,

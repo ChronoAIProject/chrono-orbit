@@ -47,7 +47,7 @@ fn act(w: &mut Workspace, actor: &str, at: u64, action: Value) -> Outcome<Receip
         at,
     )
 }
-fn founded(doc: Value) -> Workspace {
+pub(super) fn founded(doc: Value) -> Workspace {
     let mut w = Workspace::default();
     let holders = doc["holdings"].as_array().unwrap().clone();
     act(&mut w, A, 100, founding(doc)).unwrap();

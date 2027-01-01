@@ -555,3 +555,60 @@ async fn lookup(
     }
     Ok(Json(row.receipt()))
 }
+
+/// Verify references, never infer an officer's identity from a position or reporting line.
+// verus-boundary 85249e2b0de42897ff597f54d0d97260e35f05e7c26022b8c8ad0c35c1105946 Authenticates the subject once and projects the effective organization slice and live staff route into duty_chart and duty_staff. The charter names the actor separately.
+pub(crate) async fn responsibility_context(
+    a: &App,
+    h: &HeaderMap,
+    method: &Method,
+    org: &str,
+    need: &crate::blueprint::DutyNeed,
+) -> Result<(CompanyMember, crate::blueprint::DutyFacts)> {
+    use crate::blueprint::DutyFacts;
+    let employee = need.workspace.is_some() || need.position.is_some() || need.agent.is_some();
+    let action = if employee {
+        CompanyAction::Manage
+    } else {
+        CompanyAction::Read
+    };
+    let (account, role, company) = bound(a, h, method, org, action).await?;
+    let member = CompanyMember {
+        issuer: account.issuer.clone(),
+        subject: account.subject.clone(),
+        organization_id: org.into(),
+        role,
+        company,
+    };
+    let mut facts = DutyFacts {
+        chart: None,
+        staffing: None,
+        present: need.personal(),
+    };
+    if need.personal() {
+        return Ok((member, facts));
+    }
+    if employee {
+        account.guild_grant()?;
+    }
+    let node = need.node.as_deref().ok_or(DENIED)?;
+    let (version, graph) = chart::current(a, &account.issuer, org).await?;
+    facts.chart = Some(version);
+    facts.present = company_policy::duty_chart(
+        version,
+        need.version.unwrap_or_default(),
+        graph.nodes.iter().any(|n| n.id == node),
+        need.edge.as_ref().is_none_or(|id| {
+            graph
+                .edges
+                .iter()
+                .any(|e| &e.id == id && e.source == node && e.scope == need.scope)
+        }),
+    );
+    if employee && facts.present {
+        let (revision, present) = staffing::duty_presence(a, &account, org, need).await?;
+        facts.staffing = Some(revision);
+        facts.present = present;
+    }
+    Ok((member, facts))
+}
