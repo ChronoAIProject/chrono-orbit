@@ -2181,7 +2181,11 @@ async fn funded_effect_keeps_the_actual_hold_when_compensation_is_unconfirmed() 
 }
 async fn funded_order(scenario: &str) {
     use crate::blueprint::decision_tests::{row, table_graph};
-    let (app, _provider, _, _, _, _) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    // Arming and releasing a funded effect each require a two-document transaction.
+    let uri = std::env::var("TEST_MONGODB_STREAM_URI")
+        .or_else(|_| std::env::var("TEST_MONGODB_URI"))
+        .unwrap();
+    let (app, _provider, _, _, _, _) = bound(uri).await;
     let admin = || browser(&app, ACCOUNT, Some("g".into()));
     let root = format!("/api/v1/companies/{ORG}/blueprint");
     let budget = format!("/api/v1/companies/{ORG}/budget");
