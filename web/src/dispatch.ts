@@ -47,6 +47,14 @@ export type Submission = {
   reviewer: string; verdict: 'approve' | 'request_changes'; feedback: string | null
   inputTokens: number | null; outputTokens: number | null; spendSource: string; spendMicros: number | null
 }
+// Only Guild's two reported sources can establish a charge, including zero.
+export function submissionCost(row: Pick<Submission, 'spendSource' | 'spendMicros'>, t: Record<string, string>) {
+  const {spendSource, spendMicros} = row
+  if ((spendSource !== 'holder' && spendSource !== 'reporter') || spendMicros == null ||
+      !Number.isSafeInteger(spendMicros) || spendMicros < 0) return t.dispatchUnknownCost
+  return spendSource + ' · ' + spendMicros
+}
+
 export type Delivery = Pick<Queue, 'issuer' | 'subject' | 'organizationId'> &
   Pick<Ticket, 'workspaceId' | 'key' | 'ticket' | 'approval' | 'resultDigest'> &
   { submissions: Submission[]; runsOfUnknownCost: number | null }

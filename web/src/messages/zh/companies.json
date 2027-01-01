@@ -95,6 +95,8 @@
   "dispatchAuthor": "执行者与运行",
   "dispatchReviewer": "评审人与回执",
   "dispatchFeedback": "退改意见",
+  "dispatchSubmissionUsage": "本次交稿用量（不含复核）",
+  "dispatchUnknownCost": "费用待核",
   "dispatchTokens": "输入 / 输出词元",
   "dispatchCostSource": "费用来源 · 工作区单位的百万分之一",
   "dispatchReceipt": "流程回执",

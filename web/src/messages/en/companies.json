@@ -95,6 +95,8 @@
   "dispatchAuthor": "Worker and run",
   "dispatchReviewer": "Reviewer and receipt",
   "dispatchFeedback": "Feedback",
+  "dispatchSubmissionUsage": "Submission usage (excluding review)",
+  "dispatchUnknownCost": "Cost unknown",
   "dispatchTokens": "Input / output tokens",
   "dispatchCostSource": "Source · millionths of the workspace unit",
   "dispatchReceipt": "Workflow receipt",

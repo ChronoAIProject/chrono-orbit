@@ -2,7 +2,7 @@ import { createParser, isElementNode } from '@openuidev/lang-core'
 import { ChartMap } from '../ChartMap'
 import type { ChartView } from '../chart'
 import type { CompanyDetail } from '../companies'
-import { readDelivery } from '../dispatch'
+import { readDelivery, submissionCost } from '../dispatch'
 import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, ArrowUpRight, Layers3, Route, Inbox } from 'lucide-react'
@@ -213,7 +213,7 @@ export function projectDelivery(run: FlowRun, view: StudioView, delivery: Delive
       last.holder !== a.holder || last.reviewer !== a.reviewer || last.verdict !== 'approve') {
     throw new Error('dispatch_unconfirmed')
   }
-  return delivery.submissions.map(({summary, fence, verdict, feedback, review}) => {
+  return delivery.submissions.map(({summary, fence, verdict, feedback, review, inputTokens, outputTokens, spendSource, spendMicros}) => {
     const {values, source} = JSON.parse(summary)
     if (!values || typeof values !== 'object' || Array.isArray(values) ||
         source?.id !== work.request.source || source.version !== work.request.version ||
@@ -221,7 +221,7 @@ export function projectDelivery(run: FlowRun, view: StudioView, delivery: Delive
         source.fields.some((key: string) => !work.request.fields.includes(key)) ||
         (verdict === 'approve' && JSON.stringify(source.fields) !== JSON.stringify(a.source.fields))) throw new Error('dispatch_unconfirmed')
     const selected = Object.fromEntries(view.columns.filter(f => Object.hasOwn(values,f.key)).map(f => [f.key,values[f.key]]))
-    return {fence, verdict, feedback, review, selected}
+    return {fence, verdict, feedback, review, selected, inputTokens, outputTokens, spendSource, spendMicros}
   })
 }
 
@@ -249,6 +249,8 @@ export function History({rows, view, t, chartCopy}: HistoryProps) {
       <summary>#{row.fence} · {row.verdict === 'approve' ? chartCopy.dispatchApproved : chartCopy.dispatchReturned}</summary>
       <Values view={view} values={row.selected}/>
       {row.feedback && <p><strong>{t.studioFeedback}</strong> · {row.feedback}</p>}
+      <p><strong>{chartCopy.dispatchSubmissionUsage}</strong> · {chartCopy.dispatchTokens} · {row.inputTokens ?? '—'} / {row.outputTokens ?? '—'}</p>
+      <p>{chartCopy.dispatchCostSource} · {submissionCost(row, chartCopy)}</p>
       <small>{row.review}</small>
     </details>)}
   </div>
