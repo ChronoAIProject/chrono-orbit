@@ -442,8 +442,9 @@ function displayValue(view: StudioView,field: Field,value: unknown) {
   return (typeof value==='string' && view.captions?.options.get(field.key)?.get(value)) || formatField(value)
 }
 
-function Values({view, values, layout = studioLayout(view)}: {
+function Values({view, values, layout = studioLayout(view), fieldLink}: {
   view: StudioView; values: Record<string, unknown>; layout?: ReturnType<typeof studioLayout>
+  fieldLink?: (field:Field)=>React.ReactNode
 }) {
   const slots = layout?.slots ?? view.columns.map(field => ({kind:'Paragraph', field}))
   if (layout?.kind === 'Table') return <div className="bp-scroller" role="region" tabIndex={0} aria-label={view.object.label}>
@@ -452,7 +453,7 @@ function Values({view, values, layout = studioLayout(view)}: {
   </div>
   return <dl className="bp-slots">{slots.map(({kind, field}) =>
     <div className={'bp-slot-' + kind} key={field.key}>
-      <dt>{field.label}</dt><dd>{displayValue(view,field,values[field.key])}</dd>
+      <dt>{field.label}</dt><dd>{fieldLink?.(field) ?? displayValue(view,field,values[field.key])}</dd>
     </div>)}</dl>
 }
 
@@ -1195,7 +1196,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   const allowed = company?.role==='admin' && company.subject===subject && !recordsUnavailable &&
     published?.revision===data.published && (!queue || queue.organizationId===company.organizationId &&
       queue.issuer===company.issuer && queue.subject===subject)
-  const contexts = useMemo(()=>allowed && page==='view' ? studioRecords(data,views) : undefined,[allowed,page,data,views])
+  const contexts = useMemo(()=>allowed && (library || page==='view') ? studioRecords(data,views) : undefined,[allowed,page,library,data,views])
   const counts = new Map<string,number>()
   for (const row of view?.rows ?? []) counts.set(row.state,(counts.get(row.state) ?? 0)+1)
   const selectedState = processing && counts.has(stateFilter) ? stateFilter : ''
@@ -1386,9 +1387,23 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     window.addEventListener('hashchange',changed)
     return ()=>window.removeEventListener('hashchange',changed)
   },[library])
-  const outputs:OutputItem[] = library && company?.role==='admin' && !recordsUnavailable && !refreshing ?
+  // A text field can cite a document by its exact library fragment. Offer a
+  // link only after matching the projected value to a verified local output.
+  // This identifies a reference, not a verified handoff or a delivery.
+  const citations = contexts && !refreshing && queue ? views.flatMap(v=>{
+    const columns = v.columns.filter(f=>f.fieldType.kind==='text')
+    const records = contexts.get(v)
+    return v.rows.flatMap(row=>records?.has(row.id) ? columns.flatMap(field=>{
+      const value = row.values?.[field.key]
+      return typeof value==='string' && /^#output-[a-f0-9]{24}$/.test(value)
+        ? [{view:v,row,field,id:value.slice(8)}] : []
+    }) : [])
+  }) : []
+  const cited = new Set(citations.filter(c=>c.view===view).map(c=>c.id))
+  const outputs:OutputItem[] = (library || cited.size>0) && company?.role==='admin' && !recordsUnavailable && !refreshing ?
     choices.flatMap(run=>{
       const artifact = approvedWork(run)
+      if (!library && (!artifact || !cited.has(artifact.id))) return []
       const ticket = studioTicket(run,queue,company)
       if (!artifact || !ticket) return []
       const line = workPath(run,documents,subject)
@@ -1415,6 +1430,19 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     [o.excerpt,o.owner,o.reviewer,o.view.object.label,o.id].some(s=>s.toLowerCase().includes(query.trim().toLowerCase())))
   const wanted = selection.hash.startsWith('#output-') ? selection.hash.slice(8) : selection.hash ? '' : undefined
   const selected = wanted===undefined ? (query.trim() ? undefined : results[0]) : results.find(o=>o.id===wanted)
+  function fieldLink(v: StudioView, row: StudioView['rows'][number], field: Field) {
+    const value = row.values?.[field.key]
+    if (field.fieldType.kind==='reference') {
+      const ref = contexts?.get(v)?.get(row.id)?.outgoing.find(r=>r.id===value)
+      return ref && recordLink(ref.view,ref.id,ref.title,true)
+    }
+    const reference = citations.find(c=>c.view===v && c.row===row && c.field===field)
+    const output = reference && outputs.find(o=>o.id===reference.id && o.view.version===v.version)
+    if (!output || !company) return
+    return <a className="bp-record-link" title={'#output-'+output.id}
+      href={'?studio=1&organization='+encodeURIComponent(company.organizationId)+'&section=outputs#output-'+output.id}>
+      {output.view.object.label} · {output.owner} <ArrowUpRight size={14}/></a>
+  }
   const waitingForIndex = refreshing || company===undefined || (company?.role==='admin' && !!mine.length && queue===undefined)
   function pickOutput(id:string,category=kind) {
     const url = new URL(location.href)
@@ -1507,6 +1535,10 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           <div className="desk-references">
             {recordLink(selected.input.view,selected.input.row.id,t.deskProcessInput)}
             {children.get(selected.run)?.map(child=>transferLink(selected.run,child,false))}
+            {citations.filter(c=>c.id===selected.id && c.view.version===selected.view.version).map(c=>
+              <span key={c.view.key+':'+c.row.id+':'+c.field.key}>
+                {recordLink(c.view,c.row.id,t.recordUsedBy+' · '+c.row.id.slice(-6))}
+              </span>)}
           </div>
         </OutputDocument> : <section className="desk-placeholder" role="status">
           <FileText size={32}/>{wanted!==undefined ? t.outputMissing : results.length ? t.outputPick : t.deskNoData}
@@ -1672,7 +1704,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       </details>}
     {(home || team) && !!roster?.groups.length && <DepartmentCards roster={roster} selected={active} name={name} runs={mine} t={t}
       detailed={detailed} select={selectPerson} participants={participants} steps={route ?? []}/>}
-    {!jobs && !library && <div className={'bp-studio-content'+(processing ? ' desk-process' : '')} ref={content}>
+    {!jobs && !library && <div className={'bp-studio-content'+(processing ? ' desk-record-board' : '')} ref={content}>
       {team && node && <div className="desk-row-count desk-person">
             <strong>{name(node)} · {t.deskAll} {visible.length}</strong>
             {active && <span>{t.deskOwner} {visible.filter(r=>participants.get(r)?.holder===active).length} · {t.deskReview} {visible.filter(r=>participants.get(r)?.reviewer===active).length}</span>}
@@ -1744,7 +1776,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
               {rows.map(row => row.values && <tr key={row.id} id={recordId(view, row.id)} tabIndex={-1}
                 className={located(view,row.id) ? 'is-located' : undefined}>
                 <th scope="row"><a href={'#actions-' + row.id}>{row.id.slice(-6)} ↘</a></th>
-                {layout.slots.map(({field}) => <td key={field.key}>{displayValue(view,field,row.values?.[field.key])}</td>)}
+                {layout.slots.map(({field}) => <td key={field.key}>{fieldLink(view,row,field) ?? displayValue(view,field,row.values?.[field.key])}</td>)}
               </tr>)}
             </tbody></table>
           </div>}
@@ -1792,7 +1824,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
               {company && ticket && <DeliveryPanel key={JSON.stringify([ticket.key,ticket.revision,data.revision])}
                 company={company} ticket={ticket} accessFailed={accessFailed} run={row.origin} view={view} t={t} chartCopy={chartCopy}/>}
             </>}
-            {row.values && layout?.kind !== 'Table' && <Values view={view} values={row.values} layout={layout}/>}
+            {row.values && layout?.kind !== 'Table' && <Values view={view} values={row.values} layout={layout}
+              fieldLink={field=>fieldLink(view,row,field)}/>}
             {view.actions.filter(({spec:a}) => (a.fromWorkflow ?? undefined) === row.origin?.flow).map(({spec:a,workflow}) =>
               <details key={a.label}>
                 <summary>{a.label} → {current?.nodes.find(n=>n.id===a.role)?.label ?? a.role}</summary>
