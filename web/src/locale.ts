@@ -89,6 +89,9 @@ function deskSelection(view: unknown, hash: unknown, section: unknown) {
   if (typeof view === 'string' && /^[a-z][a-z0-9_]{0,47}$/.test(view)) {
     return { view, hash: typeof hash === 'string' && /^#record-[1-9][0-9]{0,15}-[a-f0-9]{24}$/.test(hash) ? hash : '' }
   }
+  if (section === 'outputs') {
+    return { section, hash: typeof hash === 'string' && /^#output-[a-f0-9]{24}$/.test(hash) ? hash : '' }
+  }
   return { section: section === 'team' || section === 'jobs' ? section : '' }
 }
 
@@ -122,6 +125,6 @@ export function takeDeskReturn(url: URL, subject: string | null, storage = tabSt
     const desk = base + '&organization=' + b.organization
     const { view, hash, section } = deskSelection(b.view, b.hash, b.section)
     if (view) return desk + '&view=' + view + hash
-    return section ? desk + '&section=' + section : desk
+    return section ? desk + '&section=' + section + (hash ?? '') : desk
   } catch { return null }
 }

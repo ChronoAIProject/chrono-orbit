@@ -110,10 +110,15 @@ test('a desk sign-in restores only the selected view and row once, with no arbit
   assert.doesNotMatch([...b.data.values()].join(''), /wrong|text|private|submit/)
   assert.equal(b.read(), '/zh/' + desk + '&view=source_1' + record)
   assert.equal(b.read(), null)
-  for (const section of ['team', 'jobs']) {
+  for (const section of ['team', 'jobs', 'outputs']) {
     assert.equal(bookmark(desk + '&section=' + section).read(), '/zh/' + desk + '&section=' + section)
   }
   assert.equal(bookmark(desk, null).read(), '/zh/blueprint?studio=1')
+  const library = desk + '&section=outputs'
+  const delivery = '#output-0123456789abcdef01234567'
+  assert.equal(bookmark(library + delivery).read(), '/zh/' + library + delivery)
+  assert.equal(bookmark(library + '#output-bad').read(), '/zh/' + library)
+  assert.equal(bookmark(library + delivery).read('another'), null)
 })
 
 test('cancellation, a different identity, expired or corrupted bookmarks never restore the prior desk', () => {

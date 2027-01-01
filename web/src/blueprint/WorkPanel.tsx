@@ -634,96 +634,80 @@ export function workPath(last: FlowRun, views: StudioView[], subject: string) {
   return path.reverse()
 }
 
-type OutputStep = {run:FlowRun; ticket:Ticket; view:StudioView; owner:string; reviewer:string}
+type OutputItem = {
+  id:string; run:FlowRun; ticket:Ticket; view:StudioView; excerpt:string; owner:string; reviewer:string
+  input:NonNullable<ReturnType<typeof inputRow>>
+}
 
-// An editorial approval is only an internal delivery. Read its visible fields
-// under the current session, without copying drafts or feedback to the overview.
-function Outputs({company, steps, source, excerpt, t, chartCopy, locate, accessFailed}: {
-  company:CompanyDetail; steps:OutputStep[]; source:string; excerpt:string; t:Labels; chartCopy:Labels
-  locate:(run:FlowRun)=>void; accessFailed?:(error:unknown)=>void
+// One selected document, one fresh authorization. Neither the list nor the
+// page state has submission bodies, draft versions or review notes.
+function OutputDocument({company, item, t, chartCopy, accessFailed, children}: {
+  company:CompanyDetail; item:OutputItem; t:Labels; chartCopy:Labels
+  accessFailed?:(error:unknown)=>void; children:React.ReactNode
 }) {
-  type Extract = {fields:{label:string; value:string}[]; changes:number}
-  const [readings,setReadings] = useState<Extract[]>()
+  const {id,run,ticket,view,owner,reviewer} = item
+  const [result,show] = useState<{values:Record<string,unknown>; changes:number}>()
   const [problem,fail] = useState('')
-  const active = useRef<AbortController | null>(null)
-  function clear() {
-    active.current?.abort()
-    active.current = null
-    setReadings(undefined)
-    fail('')
-  }
+  const [request,reload] = useState(1)
   useEffect(()=>{
+    if (!request) return
+    show(undefined)
+    const controller = new AbortController()
+    const clear = ()=>{
+      controller.abort()
+      show(undefined)
+      fail('')
+      reload(0)
+    }
     const hide = ()=>{if(document.hidden) clear()}
+    if (document.hidden || !navigator.onLine) return clear()
     window.addEventListener('offline',clear)
     window.addEventListener('pagehide',clear)
     document.addEventListener('visibilitychange',hide)
+    readDelivery(company,ticket,controller.signal).then(original=>{
+      if (controller.signal.aborted) return
+      const rows = projectDelivery(run,view,original)
+      show({values:rows.at(-1)!.selected,changes:rows.length-1})
+    }).catch(err=>{
+      if (controller.signal.aborted) return
+      fail(err instanceof CompanyError && err.status===429 ? 'delivery_busy' : 'delivery_unavailable')
+      accessFailed?.(err)
+    })
     return ()=>{
-      active.current?.abort()
+      controller.abort()
       window.removeEventListener('offline',clear)
       window.removeEventListener('pagehide',clear)
       document.removeEventListener('visibilitychange',hide)
     }
-  },[])
-  async function read() {
-    if (active.current || readings) return clear()
-    const controller = new AbortController()
-    active.current = controller
-    setReadings([])
-    fail('')
-    try {
-      const result:Extract[] = []
-      for (const {run,ticket,view} of steps) {
-        const original = await readDelivery(company,ticket,controller.signal)
-        if (controller.signal.aborted) return
-        const rows = projectDelivery(run,view,original)
-        const last = rows.at(-1)!
-        const fields = view.columns.flatMap(f=>Object.hasOwn(last.selected,f.key) ?
-          [{label:f.label,value:formatField(last.selected[f.key])}] : [])
-        result.push({fields,changes:rows.length-1})
-      }
-      setReadings(result)
-    } catch (err) {
-      if (controller.signal.aborted) return
-      setReadings(undefined)
-      fail(err instanceof CompanyError && err.status===429 ? chartCopy.delivery_busy : chartCopy.delivery_unavailable)
-      accessFailed?.(err)
-    } finally {
-      if (active.current===controller) active.current=null
-    }
-  }
-  const busy = readings?.length===0
-  return <>
+  },[company,ticket,run,view,accessFailed,request])
+  const at = run.trace.at(-1)?.at
+  const layout = studioLayout(view)
+  const fields = layout?.slots ?? view.columns.map(field=>({kind:'',field}))
+  return <article className="desk-document" data-output={id}>
     <header>
-      <h2><Layers3 size={18}/>{t.outputTitle}</h2>
-      <button type="button" className="primary-button" aria-expanded={!!readings?.length} onClick={()=>void read()}>
-        {busy ? <X size={15}/> : <FileText size={15}/>}
-        {busy ? chartCopy.dispatchCancelRead : readings ? t.outputHide : t.outputSelected}
-      </button>
+      <h2><FileText size={17}/>{view.object.label}<small>v{view.version} · #{run.work!.artifact!.fence}</small></h2>
+      <span><CircleCheck size={14}/>{t.outputInternal}</span>
     </header>
-    {problem && <p role="alert">{problem}</p>}
-    {busy && <small role="status">{t.outputLoading}</small>}
-    <ol aria-label={t.outputPath}>
-      <li><small><Inbox size={15}/>{t.deskProcessInput}</small><h3>{source}</h3>
-        <p dir="auto">{excerpt}</p>
-      </li>
-      {steps.map(({run,view,owner,reviewer},index)=>{
-        const row = readings?.[index]
-        const at = run.trace.at(-1)?.at
-        return <li key={run.id}>
-          <small><CircleCheck size={15}/>{t.outputInternal}
-            {at!=null && <time dateTime={new Date(at*1000).toISOString()}>{new Date(at*1000).toLocaleString()}</time>}
-          </small>
-          <h3>{view.object.label}</h3>
-          <div className="desk-signed">{owner}<ArrowRight size={13}/>{reviewer} · {t.deskReview}</div>
-          {row ? <>
-            {row.fields.slice(0,2).map(({label,value})=><div key={label}><small>{label}</small><p dir="auto">{value}</p></div>)}
-            {!!row.changes && <small><Undo2 size={13}/>{t.outputReturned} × {row.changes}</small>}
-          </> : <p>{view.columns.map(f=>f.label).join(' · ')}</p>}
-          <button type="button" onClick={()=>locate(run)}>{t.studioTrace}<ArrowUpRight size={14}/></button>
-        </li>
-      })}
-    </ol>
-  </>
+    <div className="desk-signed">
+      <Portrait label={owner}/>{t.deskOwner} {owner}<ArrowRight size={13}/>{t.deskReview} {reviewer}
+      {at!=null && <time dateTime={new Date(at*1000).toISOString()}>{new Date(at*1000).toLocaleString()}</time>}
+    </div>
+    {result ? <dl>
+      {fields.map(({field,kind})=>Object.hasOwn(result.values,field.key) &&
+        <div key={field.key} className={'bp-slot-'+kind}>
+          <dt>{field.label}</dt><dd dir="auto">{formatField(result.values[field.key])}</dd>
+        </div>)}
+    </dl> : <>
+      {problem && <p role="alert">{chartCopy[problem]}</p>}
+      {!request || problem ?
+        <button type="button" onClick={()=>{fail('');reload(n=>n+1)}}>{t.deskRead}</button> :
+        <p role="status">{t.outputLoading}</p>}
+    </>}
+    <footer>
+      {!!result?.changes && <span><Undo2 size={14}/>{t.outputReturned} × {result.changes}</span>}
+      {children}
+    </footer>
+  </article>
 }
 
 // Walk the published input dependencies backwards. An ambiguous predecessor
@@ -1185,9 +1169,10 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   }
   const [filter, setFilter] = useState<WorkFilter>('all')
   const [query, search] = useState('')
-  const [page, setPage] = useState<'home' | 'team' | 'jobs' | 'view'>(() =>
+  const [page, setPage] = useState<'home' | 'team' | 'jobs' | 'outputs' | 'view'>(() =>
     exact || views.some(v => v.key === initialView) ? 'view' :
-      initialSection === 'team' || initialSection === 'jobs' ? initialSection : 'home')
+      initialSection === 'team' || initialSection === 'jobs' || initialSection === 'outputs' ? initialSection : 'home')
+  const library = page === 'outputs'
   const home = page === 'home'
   const team = page === 'team'
   const jobs = page === 'jobs'
@@ -1264,7 +1249,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       [titleOf(r), r.flow, ...(a ? [actorName(r,'holder'),actorName(r,'reviewer')] : [])]
         .some(v => v.toLowerCase().includes(query.trim().toLowerCase()))
   })
-  function openPage(next: 'home'|'team'|'jobs', state: WorkFilter = 'all', target?:FlowRun) {
+  function openPage(next: 'home'|'team'|'jobs'|'outputs', state: WorkFilter = 'all', target?:FlowRun) {
     const url = new URL(location.href)
     url.searchParams.delete('view')
     if (next === 'home') url.searchParams.delete('section')
@@ -1274,6 +1259,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     setSelection({key:'',hash:url.hash})
     showMenu(false)
     setFilter(state)
+    chooseKind('')
     if (next!=='team') chooseScope(undefined)
     setPage(next)
     if (next==='team' && page!=='team' && map.current) map.current.open = true
@@ -1358,28 +1344,39 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     </a>
   }
   const recent = mine.filter(r => workState(r) === 'active')
-  const [batch,chooseBatch] = useState('')
-  const batches = home && company && !recordsUnavailable && !refreshing ? choices.flatMap(run=>{
-    if (!approvedWork(run) || children.get(run)?.some(child=>approvedWork(child) && studioTicket(child,queue,company))) return []
-    const line = workPath(run,views,subject)
-    if (!line.length) return []
-    const first = inputRow(line[0],views)
-    if (!first?.row.values || first.row.origin) return []
-    const steps = line.flatMap(r=>{
-      const ticket = studioTicket(r,queue,company)
-      const id = approvedWork(r)?.id
-      const view = views.find(v=>v.rows.some(row=>row.origin===r && row.id===id) &&
-        v.rows.filter(row=>row.id===id).length===1)
-      return ticket && view && unique.get(r.id)===r ?
-        [{run:r,ticket,view,owner:actorName(r,'holder'),reviewer:actorName(r,'reviewer')}] : []
-    })
-    if (steps.length!==line.length) return []
-    const field = first.view.columns.find(f=>line[0].work!.request.fields.includes(f.key) &&
-      typeof first.row.values?.[f.key]==='string')
-    const excerpt = field ? String(first.row.values[field.key]).trim().split(/\r?\n/)[0].slice(0,240) : ''
-    return [{id:run.id,source:first.view.object.label,excerpt,steps}]
-  }) : []
-  const selected = batches.find(b=>b.id===batch) ?? batches[0]
+  const [kind,chooseKind] = useState('')
+  const outputs:OutputItem[] = library && company?.role==='admin' && !recordsUnavailable && !refreshing ?
+    choices.flatMap(run=>{
+      const artifact = approvedWork(run)
+      const ticket = studioTicket(run,queue,company)
+      if (!artifact || !ticket) return []
+      const line = workPath(run,views,subject)
+      if (!line.length || line.slice(0,-1).some(r=>unique.get(r.id)!==r || !studioTicket(r,queue,company))) return []
+      const input = inputRow(run,views)
+      const first = inputRow(line[0],views)
+      if (!input || !first?.row.values || first.row.origin) return []
+      const view = views.find(v=>v.rows.some(row=>row.origin===run && row.id===artifact.id) &&
+        v.rows.filter(row=>row.id===artifact.id).length===1)
+      if (!view || mine.filter(r=>r.work?.artifact?.id===artifact.id).length!==1) return []
+      const field = first.view.columns.find(f=>line[0].work!.request.fields.includes(f.key) &&
+        typeof first.row.values?.[f.key]==='string')
+      const excerpt = field ? String(first.row.values[field.key]).trim().split(/\r?\n/)[0].slice(0,240) : ''
+      return [{id:artifact.id,run,view,input,excerpt,ticket,
+        owner:actorName(run,'holder'),reviewer:actorName(run,'reviewer')}]
+    }) : []
+  const types = new Map(outputs.map(o=>[o.view.object.key,o.view.object.label]))
+  const results = outputs.filter(o=>(!kind || kind===o.view.object.key) &&
+    [o.excerpt,o.owner,o.reviewer,o.view.object.label,o.id].some(s=>s.toLowerCase().includes(query.trim().toLowerCase())))
+  const wanted = selection.hash.startsWith('#output-') ? selection.hash.slice(8) : undefined
+  const selected = wanted===undefined ? (query.trim() ? undefined : results[0]) : results.find(o=>o.id===wanted)
+  const waitingForIndex = refreshing || company===undefined || (company?.role==='admin' && !!mine.length && queue===undefined)
+  function pickOutput(id:string,category=kind) {
+    const url = new URL(location.href)
+    url.hash = id ? '#output-'+id : ''
+    history.replaceState(history.state,'',url)
+    chooseKind(category)
+    setSelection({key:'',hash:url.hash})
+  }
   const attention = (recent.length ? recent : mine.filter(r => workState(r) === 'completed')).slice(0,2)
   const companyName = company?.company?.name ?? t.company
   const stages = new Map([
@@ -1407,6 +1404,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       </button>
       <button type="button" aria-current={home ? 'page' : undefined} onClick={() => openPage('home')}><LayoutDashboard/>{t.deskHome}</button>
       <button type="button" aria-current={jobs ? 'page' : undefined} onClick={() => openPage('jobs')}><ListChecks/>{t.deskJobs}</button>
+      <button type="button" aria-current={library ? 'page' : undefined} onClick={() => openPage('outputs')}><FileText/>{t.outputTitle}</button>
       <button type="button" aria-current={team ? 'page' : undefined} onClick={() => openPage('team')}><Users/>{t.deskTeam}</button>
       <h2>{t.deskRecords}</h2>
       {views.map(v => <button key={v.key} aria-pressed={page === 'view' && v === view} onClick={() => select(v.key)}
@@ -1419,7 +1417,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     </nav>
     <header className="desk-heading">
       <div><small>{home ? t.deskWork : companyName} <ChevronRight size={13}/> {home ? t.deskHome : t.deskWork}</small>
-        <h1>{home ? companyName : jobs ? t.deskJobs : team ? t.deskTeam : view?.object.label ?? t.studioViews}</h1>
+        <h1>{home ? companyName : jobs ? t.deskJobs : team ? t.deskTeam : library ? t.outputTitle : view?.object.label ?? t.studioViews}</h1>
       </div>
       <div className="desk-tools">
         {team && current && <ChartMode t={chartCopy} detailed={detailed} change={setDetailed}/>}
@@ -1428,20 +1426,45 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       </div>
     </header>
     {(home || (team && !route)) && roster?.directory && <p className="desk-purpose">{roster.directory.purpose}</p>}
-    {selected && company && <section className="desk-outputs">
-      <Outputs key={JSON.stringify([company.issuer,company.organizationId,subject,data.revision,
-        selected.steps.map(({ticket})=>[ticket.ticket,ticket.revision,ticket.resultDigest])])}
-        company={company} {...selected} t={t} chartCopy={chartCopy} locate={locateJob} accessFailed={accessFailed}/>
-      <footer>
-        <label>{t.outputHistory}
-          <select value={selected.id} onChange={e=>chooseBatch(e.target.value)}>
-            {batches.map(b=><option key={b.id} value={b.id}>{b.steps.at(-1)!.view.object.label} · {b.excerpt.slice(0,35)} · {b.id.slice(-6)}</option>)}
-          </select>
-        </label>
-        {roster?.directory?.desk && <a href={'http://127.0.0.1:'+roster.directory.desk.port+'/'}
-          rel="noreferrer" target="_blank">{roster.directory.desk.label}<ArrowUpRight size={15}/></a>}
-        {recent.length>0 && <button type="button" onClick={()=>openPage('jobs','active')}><Clock3 size={14}/>{t.deskActive} · {recent.length}</button>}
-      </footer>
+    {library && <section className="desk-library">
+      <div className="desk-filters">
+        <input type="search" aria-label={t.outputSearch} placeholder={t.outputSearch} value={query}
+          onChange={e=>{search(e.target.value);pickOutput('')}}/>
+        <button type="button" aria-pressed={!kind} onClick={()=>pickOutput('','')}>{t.outputAll} · {outputs.length}</button>
+        {Array.from(types,([key,label])=><button type="button" key={key}
+          aria-pressed={kind===key} onClick={()=>pickOutput('',key)}>
+          {label} · {outputs.filter(o=>o.view.object.key===key).length}
+        </button>)}
+      </div>
+      {waitingForIndex ? <p role="status">{t.loading}</p> :
+      recordsUnavailable || company?.role!=='admin' || queue===null ? <p role="alert">{chartCopy.delivery_unavailable}</p> :
+      <div className="desk-catalog">
+        <div className="desk-shelf" role="group" aria-label={t.outputTitle}>
+          {results.map(o=>{
+            const at = o.run.trace.at(-1)?.at
+            return <button key={o.id} type="button" onClick={()=>pickOutput(o.id)}
+              aria-current={selected===o ? 'true' : undefined}>
+              <small><FileText size={14}/>{o.view.object.label}
+                {at!=null && <time>{new Date(at*1000).toLocaleDateString()}</time>}</small>
+              <b dir="auto">{o.excerpt || o.view.object.label}</b>
+              <small>{o.owner}<span>· {o.id.slice(-6)}</span></small>
+            </button>
+          })}
+          {!results.length && <p>{t.deskNoMatches}</p>}
+        </div>
+        {selected ? <OutputDocument key={JSON.stringify([company.issuer,company.organizationId,subject,data.revision,
+            selected.id,selected.ticket.ticket,selected.ticket.revision,selected.ticket.resultDigest])}
+            company={company} item={selected} t={t} chartCopy={chartCopy} accessFailed={accessFailed}>
+          {recordLink(selected.view,selected.id,t.outputVersions,true)}
+          <button type="button" onClick={()=>locateJob(selected.run)}>{t.studioTrace}<ArrowUpRight size={14}/></button>
+          <div className="desk-references">
+            {recordLink(selected.input.view,selected.input.row.id,t.deskProcessInput)}
+            {children.get(selected.run)?.map(child=>transferLink(selected.run,child,false))}
+          </div>
+        </OutputDocument> : <section className="desk-placeholder" role="status">
+          <FileText size={32}/>{wanted!==undefined ? t.outputMissing : results.length ? t.outputPick : t.deskNoData}
+        </section>}
+      </div>}
     </section>}
     {route && <section className="desk-business" data-compact={team && !detailed || undefined}>
       <header>
@@ -1601,7 +1624,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       </details>}
     {(home || team) && !!roster?.groups.length && <DepartmentCards roster={roster} selected={active} name={name} runs={mine} t={t}
       detailed={detailed} select={selectPerson} participants={participants} steps={route ?? []}/>}
-    {!jobs && <div className="bp-studio-content" ref={content}>
+    {!jobs && !library && <div className="bp-studio-content" ref={content}>
       {team && node && <div className="desk-row-count desk-person">
             <strong>{name(node)} · {t.deskAll} {visible.length}</strong>
             {active && <span>{t.deskOwner} {visible.filter(r=>participants.get(r)?.holder===active).length} · {t.deskReview} {visible.filter(r=>participants.get(r)?.reviewer===active).length}</span>}
@@ -1704,7 +1727,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       </details>}
       </div>}
     </div>}
-    <aside className="desk-inbox">
+    {!library && <aside className="desk-inbox">
       <header><h2><Inbox size={17}/>{team && node ? name(node)+' · ' : ''}{t.studioTrail}</h2>
         {!jobs && <button onClick={()=>openPage('jobs')}>{t.deskAllActivity}<ArrowUpRight size={14}/></button>}</header>
       {queue === null && <p role="status">{chartCopy.dispatch_unconfirmed}</p>}
@@ -1780,6 +1803,6 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           </details>
         </article>
       })}
-    </aside>
+    </aside>}
   </div>
 }
