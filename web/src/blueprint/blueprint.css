@@ -490,6 +490,8 @@
 .bp-scroller :is(th,td) { padding:11px; text-align:left; vertical-align:top; border-bottom:1px solid var(--line); }
 .bp-scroller td { min-width:10em; white-space:pre-wrap; }
 .bp-scroller th { background:var(--panel); font-weight:550; }
+.bp-scroller th[scope=row] { white-space:nowrap; }
+.bp-scroller tbody tr:first-child[id] { scroll-margin-block-start:148px; }
 
 @media(max-width:1190px) {
   .orbit-site { --rail:196px; --gutter:20px; }
