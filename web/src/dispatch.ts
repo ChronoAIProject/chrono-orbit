@@ -1,4 +1,5 @@
-import { companyCall, CompanyError, companyPath } from './companies.ts'
+import { validServiceAccountSubject as uuid } from './permissions.ts'
+import { companyCall, CompanyError, companyPath, equalFields } from './companies.ts'
 import type { CompanyDetail } from './companies.ts'
 
 type Job = {
@@ -62,4 +63,29 @@ export async function readDelivery(company: CompanyDetail, row: Ticket, signal: 
     throw new CompanyError(503, 'dispatch_unconfirmed')
   }
   return report
+}
+
+type TrialTarget = { serviceId: string; period: number; approval: string; ticket: string; resultDigest: string }
+type TrialCommand = { action: 'prepare' | 'deliver'; serviceId: string; period: number }
+export type Trial = Pick<Queue, 'issuer' | 'subject' | 'organizationId'> & {
+  key: string; simulation: true; target: TrialTarget | null; count: 0 | 1; postedAt: number | null
+}
+
+export async function testChannel(report: Delivery, signal: AbortSignal, cmd?: TrialCommand, request = fetch): Promise<Trial> {
+  const { issuer, subject, key, organizationId, ticket, approval, resultDigest } = report
+  const path = companyPath(organizationId) + '/dispatches/' + encodeURIComponent(key) + '/test-channel'
+  const valid = (service: string, period: number) => uuid(service) && Number.isSafeInteger(period) &&
+    period >= 100001 && period <= 999912 && period % 100 >= 1 && period % 100 <= 12
+  if (!ticket || !approval || !resultDigest || (cmd && !valid(cmd.serviceId, cmd.period))) throw new CompanyError(400, 'invalid_dispatch')
+  const target = cmd && { ticket, approval, resultDigest, serviceId: cmd.serviceId, period: cmd.period }
+  const result: Trial = await companyCall(path, subject, signal, request, cmd && { issuer, subject, action: cmd.action, target })
+  const t = result?.target
+  if (result?.issuer !== issuer || result.organizationId !== organizationId || result.subject !== subject ||
+    result.key !== key || result.simulation !== true || (cmd && !equalFields(target, t)) ||
+    (t !== null && (!t || !valid(t.serviceId, t.period) || t.ticket !== ticket || t.approval !== approval || t.resultDigest !== resultDigest)) ||
+    (result.count === 0 ? result.postedAt !== null || cmd?.action === 'deliver' :
+      result.count !== 1 || !t || !Number.isSafeInteger(result.postedAt) || Number(result.postedAt) <= 0)) {
+    throw new CompanyError(503, 'dispatch_unconfirmed')
+  }
+  return result
 }

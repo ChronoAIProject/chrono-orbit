@@ -122,6 +122,7 @@ struct Authority {
     peer_admin: bool,
     employee: employee_keys::Fixture,
     ambiguous_service: bool,
+    suspended_service: bool,
     creation: Option<StatusCode>,
     posts: usize,
     revoked: bool,
@@ -164,11 +165,11 @@ async fn authority(state: Arc<Mutex<Authority>>) -> MockServer {
             }
         }))
         .route("/api/v1/user-services", get(move || {
-            let ambiguous = inventory.lock().unwrap().ambiguous_service;
+            let (ambiguous,suspended) = {let state=inventory.lock().unwrap();(state.ambiguous_service,state.suspended_service)};
             async move {
                 let service = |id: &str, source: Value| json!({
                     "id":id, "slug":"same", "auth_method":"none","auth_key_name":"", "admin_only":false,
-                    "is_active":true, "credential_source":source, "state_version":1,
+                    "is_active":!(suspended && id==REQUEST), "credential_source":source, "state_version":1,
                     "created_at":"then","updated_at":"now", "endpoint_id":"private", "node_priority":0,
                     "forward_access_token":false,"identity_include_email":false,"identity_include_name":false,
                     "identity_include_user_id":false,"identity_propagation_mode":"none",

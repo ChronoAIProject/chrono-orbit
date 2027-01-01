@@ -148,7 +148,8 @@
         "Create one backlog item from a live step and a matched department. Preserve the parent and blockers separately. Persist the workspace, chart version, business key and input before sending. A lost response permits only the original request within the seven-day replay window.",
         "Start the same backlog ticket with its revision after checking the mapping and deadline. Reconcile by reading that ticket, ordered moves and runs. A completed item needs a matching submission and an independent approved review. A gap or an uncertain reply leaves the step pending.",
         "Record the terminal branch once. Keep customer acceptance as a separate workflow decision. A proxy can read the journal but cannot act as a person or submit a result.",
-        "getCompanyDispatchDelivery requires a current personal workspace grant. Match the recorded ticket, revision, run IDs, accepted digest and approval before disclosing submissions in claim order. A return must reference the earlier submission. Show usage and unreported charges separately. Reading does not dispatch, bill or publish."
+        "getCompanyDispatchDelivery requires a current personal workspace grant. Match the recorded ticket, revision, run IDs, accepted digest and approval before disclosing submissions in claim order. A return must reference the earlier submission. Show usage and unreported charges separately. Reading does not dispatch, bill or publish.",
+        "For a completed dispatch, updateCompanyTestChannel binds the initiator, reviewed result, service UUID and reservation month before a separate personal confirmation. Verify the active organization service and outstanding coverage for each submitting employee again before writing the internal simulation. getCompanyTestChannel returns a scoped count without the text. No service invocation, charge or customer acceptance occurs."
       ]
     },
     {

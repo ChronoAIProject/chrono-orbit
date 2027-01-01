@@ -2,14 +2,15 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ListChecks } from 'lucide-react'
 import { CompanyError } from './companies'
 import type { CompanyDetail } from './companies'
-import { dispatches, readDelivery } from './dispatch'
-import type { Delivery, Operation, Queue } from './dispatch'
+import { dispatches, readDelivery, testChannel } from './dispatch'
+import type { Delivery, Operation, Queue, Trial } from './dispatch'
 
 type Props = { company: CompanyDetail; t: Record<string, string>; reload: () => void }
 
 export function DispatchPanel({ company, t, reload }: Props) {
   const [queue, setQueue] = useState<Queue>()
   const [delivery, setDelivery] = useState<Delivery>()
+  const [trial, setTrial] = useState<Trial>()
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const active = useRef<AbortController | null>(null)
@@ -22,6 +23,7 @@ export function DispatchPanel({ company, t, reload }: Props) {
     setBusy(true)
     setNotice('')
     setDelivery(undefined)
+    setTrial(undefined)
     try {
       if (ticket) {
         const report = await readDelivery(company, ticket, controller.signal)
@@ -35,6 +37,32 @@ export function DispatchPanel({ company, t, reload }: Props) {
       setQueue(undefined)
       if (error instanceof CompanyError && (error.status === 401 || error.message === 'account_changed' ||
           error.status === 404 || (error.status === 403 && error.message !== 'guild_person_required'))) {
+        reload()
+        return
+      }
+      setNotice(error instanceof CompanyError && t[error.message] ? t[error.message] : t.dispatch_unconfirmed)
+    } finally {
+      active.current = null
+      if (!controller.signal.aborted) setBusy(false)
+    }
+  }
+
+  async function channel(report: Delivery, cmd?: Parameters<typeof testChannel>[2]) {
+    if (active.current) return
+    const controller = new AbortController()
+    active.current = controller
+    setNotice('')
+    setBusy(true)
+    setTrial(undefined)
+    try {
+      const receipt = await testChannel(report, controller.signal, cmd)
+      if (!controller.signal.aborted) setTrial(receipt)
+    } catch (error) {
+      if (controller.signal.aborted) return
+      if (error instanceof CompanyError && (error.status === 401 || error.status === 404 ||
+          error.message === 'account_changed' || (error.status === 403 && error.message !== 'test_channel_denied'))) {
+        setDelivery(undefined)
+        setQueue(undefined)
         reload()
         return
       }
@@ -104,6 +132,31 @@ export function DispatchPanel({ company, t, reload }: Props) {
                 <div><dt>{t.dispatchCostSource}</dt><dd>{s.spendSource} · {s.spendMicros ?? '—'}</dd></div>
               </dl>
             </section>)}
+            <section className="trial-channel">
+              <h4>{t.trialTitle}</h4>
+              <p>{t.trialScope}</p>
+              <button className="company-link" disabled={busy} onClick={() => void channel(delivery)}>{t.trialRead}</button>
+              {trial?.key === key && <>
+                <p role="status">{t.trialCount} {trial.count}</p>
+                {trial.target ? <>
+                  <p>{t.trialConnection} <code>{trial.target.serviceId}</code> · {trial.target.period}</p>
+                  {trial.postedAt ? <p>{t.trialPosted} {new Date(trial.postedAt * 1000).toLocaleString()}</p> :
+                    <button className="primary-button" disabled={busy}
+                      onClick={() => void channel(delivery, { action: 'deliver', serviceId: trial.target!.serviceId, period: trial.target!.period })}>
+                      {t.trialDeliver}
+                    </button>}
+                </> : <form className="employee-fields chart-entry" onSubmit={event => {
+                  event.preventDefault()
+                  const data = new FormData(event.currentTarget)
+                  void channel(delivery, { action: 'prepare', serviceId: String(data.get('trialService')).trim(),
+                    period: Number(String(data.get('trialPeriod')).replace('-', '')) })
+                }}>
+                  <label>{t.trialConnection}<input name="trialService" placeholder="UUID" required disabled={busy}/></label>
+                  <label>{t.trialPeriod}<input name="trialPeriod" type="month" required disabled={busy}/></label>
+                  <button className="primary-button" disabled={busy}>{t.trialPrepare}</button>
+                </form>}
+              </>}
+            </section>
           </section>}
           {!row.receipt && <div className="company-actions">
             {author && !row.ticket && <button className="company-link" disabled={busy} onClick={() => send('create')}>{t.repeat}</button>}

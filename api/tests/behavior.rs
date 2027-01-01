@@ -254,6 +254,14 @@ async fn nyxid_discovery_describes_proxy_calls() {
             "get",
         ),
         (
+            "/api/v1/companies/{organization}/dispatches/{key}/test-channel",
+            "get",
+        ),
+        (
+            "/api/v1/companies/{organization}/dispatches/{key}/test-channel",
+            "put",
+        ),
+        (
             "/api/v1/companies/{organization}/workspaces/{workspace}/departments/{node}",
             "get",
         ),

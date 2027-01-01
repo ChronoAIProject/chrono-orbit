@@ -627,6 +627,68 @@ async fn blueprint_one_wait_reads_the_committed_draft_and_rechecks_current_role(
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI replica set"]
+async fn blueprint_clock_resubscribes_after_stream_invalidation_without_restarting_http() {
+    use futures_util::TryStreamExt;
+    let uri = std::env::var("TEST_MONGODB_STREAM_URI")
+        .or_else(|_| std::env::var("TEST_MONGODB_URI"))
+        .unwrap();
+    let (app, _provider, _, _, _, subscribed) = bound(uri).await;
+    let db = &app.store.db;
+    db.create_collection("orbitBlueprints").await.unwrap();
+    let rows = app.store.durable_collection("orbitBlueprints");
+    let root = format!("/api/v1/companies/{ORG}/blueprint");
+    let server = async {
+        // Invalidate only the empty collection in this fresh test database. No API restart.
+        subscribed.notified().await;
+        rows.drop().await.unwrap();
+        let mut writes = db
+            .watch()
+            .pipeline(vec![doc! {"$match":{
+                "ns.coll":"orbitBlueprints", "fullDocument.revision":4
+            }}])
+            .await
+            .unwrap();
+        let mut graphs: Value = serde_json::from_str(include_str!("blueprint_flows.json")).unwrap();
+        graphs[7]["nodes"][0]["action"]["seconds"] = json!(1);
+        let actions = [
+            json!({"kind":"save","graph":graphs[7]}),
+            json!({"kind":"publish","draft":1}),
+            json!({"kind":"start","trigger":"manual","key":"reconnected","version":2,
+                "input":{"amountMinor":1,"values":{"brief":"synthetic"}}}),
+        ];
+        for (i, action) in actions.into_iter().enumerate() {
+            let mut h = browser(&app, ACCOUNT, Some("g".into()));
+            h.insert("idempotency-key", format!("reconnect-{i}").parse().unwrap());
+            let body = json!({"expectedRevision":i,"change":{"kind":"flow","action":action}});
+            expect(&app, M::POST, &root, &h, body, 200).await;
+        }
+        writes.try_next().await.unwrap().unwrap();
+        let read = expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await;
+        assert_eq!(read["revision"], 4);
+        let runs = read["workflows"]["runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0]["result"], false);
+        assert_eq!(
+            runs[0]["trace"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["outcome"] == "timeout")
+                .count(),
+            1
+        );
+    };
+    let observed = tokio::time::timeout(
+        std::time::Duration::from_secs(12),
+        crate::blueprint::with_clock(&app, server),
+    )
+    .await;
+    db.drop().await.unwrap();
+    observed.expect("same HTTP process must commit a new durable timeout after invalidation");
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI replica set"]
 async fn blueprint_flow_channels_lock_tenants_and_accept_only_verified_dispatches() {
     use crate::blueprint::{
         pending_dispatches, record_dispatch, Dispatch, DispatchReport, DispatchState,
