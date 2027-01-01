@@ -1,23 +1,23 @@
 use super::*;
-const WS: &str = "wsp_01j00000000000000000000000";
-const DEPT: &str = "dep_01j00000000000000000000000";
-const LEAD: &str = "agt_01j00000000000000000000001";
-const PEER: &str = "agt_01j00000000000000000000002";
+pub(super) const WS: &str = "wsp_01j00000000000000000000000";
+pub(super) const DEPT: &str = "dep_01j00000000000000000000000";
+pub(super) const LEAD: &str = "agt_01j00000000000000000000001";
+pub(super) const PEER: &str = "agt_01j00000000000000000000002";
 #[derive(Default)]
-struct State {
+pub(super) struct State {
     rows: HashMap<String, Value>,
     posts: usize,
     patches: usize,
     paused: bool,
-    offline: bool,
+    pub(super) offline: bool,
     drop_first: bool,
     writes: Vec<(String, Value)>,
 }
 type Params = axum::extract::Query<HashMap<String, String>>;
 type Shared = Arc<Mutex<State>>;
 const SECOND: &str = "dep_01j00000000000000000000001";
-const THIRD: &str = "agt_01j00000000000000000000003";
-const FOURTH: &str = "agt_01j00000000000000000000004";
+pub(super) const THIRD: &str = "agt_01j00000000000000000000003";
+pub(super) const FOURTH: &str = "agt_01j00000000000000000000004";
 
 fn agents(list: &Shared, params: Params) -> Value {
     assert_eq!(params["may_start_for"], "new");
@@ -84,7 +84,7 @@ fn work_items(list: &Shared, q: Params) -> Value {
   {"id":"wrk_01j00000000000000000000001","workspace_id":WS,"department_id":DEPT,"status":"working","run_id":"run_1"}]})
 }
 
-async fn guild(state: Shared) -> MockServer {
+pub(super) async fn guild(state: Shared) -> MockServer {
     with_work(state, Router::new()).await
 }
 
@@ -144,6 +144,10 @@ async fn with_work(state: Shared, routes: Router) -> MockServer {
         .route("/v1/me", me)
         .route("/v1/workspaces/{workspace}", workspace)
         .route("/v1/workspaces/{workspace}/agents", agents)
+        .route("/v1/workspaces/{workspace}/agents/{id}",get(|Path((_,id)):Path<(String,String)>|async move{
+          Json(json!({"id":id,"owner":{"type":"workspace"},"enabled":true,"state":"active","revision":4,
+            "skills":[{"name":"review","version":"1"}]}))
+        }))
         .route("/v1/workspaces/{workspace}/departments", departments)
         .route("/v1/workspaces/{workspace}/departments/{id}", detail)
         .route("/v1/workspaces/{workspace}/work-items", work)
@@ -333,7 +337,7 @@ async fn departments_recover_same_bytes_change_lead_and_forbid_solo_dispatch() {
     app.store.db.drop().await.unwrap();
 }
 
-fn structure(split: bool) -> Value {
+pub(super) fn structure(split: bool) -> Value {
     let mut graph = chart::graph(if split { 6 } else { 5 });
     graph["relations"][1]["kind"] = json!("team");
     for (i, e) in graph["edges"]
@@ -354,7 +358,7 @@ fn structure(split: bool) -> Value {
     }
     graph
 }
-fn combined(key: &str, expected: i64, version: i64) -> Value {
+pub(super) fn combined(key: &str, expected: i64, version: i64) -> Value {
     let mut cmd = mapping(key, expected, version);
     let members = cmd["mapping"]["parties"].as_array_mut().unwrap();
     members.push(json!({"node":"p3","id":THIRD}));

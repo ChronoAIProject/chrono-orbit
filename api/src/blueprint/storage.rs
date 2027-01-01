@@ -86,11 +86,49 @@ impl Ledger<'_> {
     }
 
     /// A single majority-acknowledged CAS includes the new version and original receipt.
-    // verus-boundary d83be771235f5954cc67a82072b13f9378fa767d9b001b100a43c39821b4aa6a mechanical: serializes the administrator command for the shared MongoDB transaction and receipt lookup.
+    // verus-boundary e55d2c9e06a27dbb2b9d4b4c0ca7d743467c0c41782e9bf0d7bac42399c9139d mechanical: serializes the administrator command for the shared MongoDB transaction and receipt lookup.
     pub async fn commit(&self, key: &str, command: Command) -> Outcome<Receipt> {
         let bytes = serde_json::to_vec(&command).map_err(|_| Failure::Unavailable)?;
-        self.transact(key, &bytes, |book| book.apply(self.author, command))
-            .await
+        let mut work = None;
+        let receipt = self
+            .transact(key, &bytes, |book| {
+                let recover = match &command.change {
+                    Change::Flow {
+                        action:
+                            super::FlowAction::Effect {
+                                request: super::EffectRequest::Recover { key },
+                            },
+                    } => Some(key.clone()),
+                    _ => None,
+                };
+                let receipt = book.apply(self.author, command)?;
+                if let Some(key) = recover {
+                    let item = book
+                        .workflows
+                        .effects
+                        .iter()
+                        .find(|item| item.key == key)
+                        .ok_or(Failure::Unavailable)?;
+                    work = Some((
+                        item.clone(),
+                        item.attempts.last().ok_or(Failure::Unavailable)?.clone(),
+                    ));
+                }
+                Ok(receipt)
+            })
+            .await?;
+        // Only a fresh claim may drive. Replay returns the original acceptance, never a second send.
+        if let Some((item, lease)) = work {
+            if let Err(error) = self.drive_effect(&item, &lease).await {
+                // The claim was committed. A failure may already have reached the provider.
+                summer::tracing::warn!(
+                    generation = lease.generation,
+                    ?error,
+                    "effect unresolved, check by original key"
+                );
+            }
+        }
+        Ok(receipt)
     }
 
     // verus-boundary af6dd8649e4c7f84ff99530fc203bc9f3915920b02cebd628b211847aa8e1dc4 Serializes the candidate for super::policy::fits_workspace and performs the journaled MongoDB CAS and receipt reconciliation.

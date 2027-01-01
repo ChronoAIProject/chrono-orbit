@@ -1,0 +1,273 @@
+use super::departments::{self as dept, FOURTH, LEAD, PEER, THIRD, WS};
+use super::*;
+use futures_util::future::join;
+
+pub(super) async fn setup() -> (
+    MockServer,
+    MockServer,
+    App,
+    App,
+    HeaderMap,
+    String,
+    Arc<Mutex<dept::State>>,
+) {
+    let authority = authority(Default::default()).await;
+    let state = Arc::new(Mutex::new(dept::State::default()));
+    let guild = dept::guild(state.clone()).await;
+    let db = format!("staffing_test_{}", ObjectId::new());
+    let mut app = replica(&authority, &db).await;
+    let mut other = replica(&authority, &db).await;
+    for instance in [&mut app, &mut other] {
+        Arc::get_mut(instance).unwrap().guild_origin = Some(guild.url.clone());
+    }
+    let h = login(&app, FOUNDER).await;
+    let chart = chart::setup(&app, &h, A).await;
+    expect(
+        &app,
+        M::PUT,
+        &chart,
+        &h,
+        chart::draft(0, dept::structure(false)),
+        200,
+    )
+    .await;
+    expect(&app, M::PUT, &chart, &h, chart::publish(1, 0), 200).await;
+    let base = format!("{DIRECTORY}/{A}/workspaces/{WS}");
+    expect(
+        &app,
+        M::PUT,
+        &format!("{base}/departments/p0"),
+        &h,
+        dept::combined(REQUEST, 0, 2),
+        200,
+    )
+    .await;
+    (
+        authority,
+        guild,
+        app,
+        other,
+        h,
+        format!("{base}/staffing"),
+        state,
+    )
+}
+pub(super) fn uuid(n: i64) -> String {
+    format!("92222222-1234-4234-8234-{n:012}")
+}
+pub(super) fn cmd(old: i64, change: Value) -> Value {
+    json!({"issuer":ISSUER,"subject":FOUNDER,"requestId":uuid(old+1),"expectedRevision":old,"change":change})
+}
+pub(super) fn approve(id: &str, seats: i64) -> Value {
+    json!({"kind":"approve","position":{"id":id,"node":"p0","version":2,"title":"Review samples","need":"Second desk","seats":seats,"budgetMinor":500,
+ "scope":id,"qualification":"Qualified reviewer","excludes":[],"skills":[{"name":"review","version":"1"}],"services":[],
+ "samples":[{"left":19,"right":23},{"left":10,"right":3}],"pass":2}})
+}
+pub(super) fn trial(id: &str, agent: &str) -> Value {
+    json!({"kind":"trial","position":id,"agentId":agent,"evidence":"assessment-2027","validUntil":now()+86400,"answers":[42,13]})
+}
+pub(super) fn hire(trial: i64, share: i64) -> Value {
+    json!({"kind":"hire","trial":uuid(trial),"share":share,"costMinor":200})
+}
+pub(super) fn onboard(n: i64) -> Value {
+    json!({"kind":"onboard","appointment":uuid(n)})
+}
+pub(super) async fn write(
+    app: &App,
+    h: &HeaderMap,
+    path: &str,
+    old: i64,
+    change: Value,
+    status: u16,
+) -> Value {
+    expect(app, M::PUT, path, h, cmd(old, change), status).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn staffing_last_place_has_one_receipt_across_replicas_and_no_trial_privilege() {
+    let (_n, _g, app, other, h, p, state) = setup().await;
+    let second = login(&other, FOUNDER).await;
+    let route = format!("{p}/route?position=ops&scope=ops");
+    let delegated = proxy(FOUNDER, "account:read");
+    write(&app, &delegated, &p, 0, approve("ops", 1), 403).await;
+    expect(&app, M::GET, &p, &delegated, Value::Null, 401).await;
+    write(&app, &h, &p, 0, approve("ops", 0), 200).await;
+    let mut bad = trial("ops", PEER);
+    bad["answers"] = json!([0, 13]);
+    let score = write(&app, &proxy(FOUNDER, "account:read"), &p, 1, bad, 200).await;
+    assert_eq!(score["score"], 1);
+    write(&app, &h, &p, 2, hire(2, 50), 409).await;
+    let mut expired = trial("ops", PEER);
+    expired["validUntil"] = json!(now() - 1);
+    write(&app, &h, &p, 2, expired, 422).await;
+    write(&app, &h, &p, 2, trial("ops", PEER), 200).await;
+    write(&app, &h, &p, 3, hire(3, 50), 409).await;
+    write(
+        &app,
+        &h,
+        &p,
+        3,
+        json!({"kind":"resize","position":"ops","seats":1}),
+        200,
+    )
+    .await;
+    write(&app, &h, &p, 4, trial("ops", THIRD), 200).await;
+    assert_eq!(
+        expect(&app, M::GET, &route, &h, Value::Null, 200).await["agents"],
+        json!([])
+    );
+    let first = cmd(5, hire(3, 60));
+    let mut next = cmd(5, hire(5, 40));
+    next["requestId"] = json!(uuid(81));
+    let (a, b) = join(
+        call(&app, M::PUT, &p, h.clone(), first.clone()),
+        call(&other, M::PUT, &p, second, next.clone()),
+    )
+    .await;
+    let mut status = [a.0.as_u16(), b.0.as_u16()];
+    status.sort();
+    assert_eq!(status, [200, 409]);
+    let (winner, receipt, loser) = if a.0 == StatusCode::OK {
+        (first, a.2, next)
+    } else {
+        (next, b.2, first)
+    };
+    assert_eq!(
+        expect(&app, M::PUT, &p, &h, winner.clone(), 200).await,
+        receipt
+    );
+    let mut different = winner.clone();
+    different["change"]["share"] = json!(2);
+    expect(&app, M::PUT, &p, &h, different, 409).await;
+    write(&app, &h, &p, 6, loser["change"].clone(), 409).await;
+    assert_eq!(
+        expect(&app, M::GET, &route, &h, Value::Null, 200).await["agents"],
+        json!([])
+    );
+    write(
+        &app,
+        &h,
+        &p,
+        6,
+        json!({"kind":"onboard","appointment":winner["requestId"]}),
+        200,
+    )
+    .await;
+    let eligible = expect(&app, M::GET, &route, &h, Value::Null, 200).await;
+    let id = if winner["change"]["trial"] == uuid(3) {
+        PEER
+    } else {
+        THIRD
+    };
+    assert_eq!(eligible["agents"], json!([id]));
+    expect(
+        &app,
+        M::GET,
+        &format!("{p}/route?position=ops&scope=other"),
+        &h,
+        Value::Null,
+        403,
+    )
+    .await;
+    state.lock().unwrap().offline = true;
+    expect(&app, M::GET, &route, &h, Value::Null, 409).await;
+    state.lock().unwrap().offline = false;
+    write(
+        &app,
+        &h,
+        &p,
+        7,
+        json!({"kind":"retire","position":"ops"}),
+        200,
+    )
+    .await;
+    let view = expect(
+        &app,
+        M::GET,
+        &p,
+        &proxy(FOUNDER, "account:read"),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(view["appointments"][0]["agentId"], id);
+    assert!(view["appointments"][0]["until"].is_i64());
+    assert_eq!(view["appointments"].as_array().unwrap().len(), 1);
+    assert_eq!(view["trials"].as_array().unwrap().len(), 3);
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn staffing_separates_concurrent_roles_load_and_required_services() {
+    let (_n, _g, app, _other, h, p, _) = setup().await;
+    let mut exclusive = approve("approve", 1);
+    exclusive["position"]["excludes"] = json!(["write"]);
+    let mut service = approve("vendor", 1);
+    service["position"]["services"] = json!([{"serviceId":REQUEST,"endpointId":OTHER}]);
+    let mut skill = approve("special", 1);
+    skill["position"]["skills"][0]["version"] = json!("2");
+    for (i, change) in [
+        approve("write", 2),
+        exclusive,
+        approve("read", 1),
+        service,
+        skill,
+        trial("write", PEER),
+        trial("write", THIRD),
+        trial("approve", PEER),
+        trial("read", PEER),
+        trial("vendor", FOURTH),
+        trial("special", FOURTH),
+        hire(6, 60),
+        hire(7, 40),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        write(&app, &h, &p, i as i64, change, 200).await;
+    }
+    write(&app, &h, &p, 13, hire(8, 10), 409).await;
+    write(&app, &h, &p, 13, hire(9, 41), 409).await;
+    for (i, change) in [
+        hire(9, 40),
+        hire(10, 50),
+        hire(11, 50),
+        onboard(12),
+        onboard(13),
+        onboard(14),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        write(&app, &h, &p, i as i64 + 13, change, 200).await;
+    }
+    write(&app, &h, &p, 19, onboard(15), 409).await;
+    write(&app, &h, &p, 19, onboard(16), 409).await;
+    let route = |pos: &str| format!("{p}/route?position={pos}&scope={pos}");
+    for (pos, expected) in [
+        ("write", json!([PEER, THIRD])),
+        ("read", json!([PEER])),
+        ("vendor", json!([])),
+        ("special", json!([])),
+    ] {
+        assert_eq!(
+            expect(&app, M::GET, &route(pos), &h, Value::Null, 200).await["agents"],
+            expected
+        );
+    }
+    write(&app, &h, &p, 19, trial("read", LEAD), 200).await;
+    write(&app, &h, &p, 20, hire(20, 10), 409).await;
+    let dept = p.trim_end_matches("/staffing");
+    expect(
+        &app,
+        M::GET,
+        &format!("{dept}/departments/p0/target?version=2"),
+        &h,
+        Value::Null,
+        409,
+    )
+    .await;
+    app.store.db.drop().await.unwrap();
+}

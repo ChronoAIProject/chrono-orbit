@@ -15,13 +15,15 @@ use utoipa::{OpenApi, ToSchema};
 pub(crate) mod chart;
 pub(crate) mod departments;
 mod launch;
+pub(crate) mod staffing;
 use launch::{
     FrozenPlan, Launch, LaunchInput, LaunchInstance, LaunchResource, LaunchState, LaunchStep,
     LaunchTask,
 };
 mod dispatch;
 mod employee_keys;
-use dispatch::{DispatchAction, DispatchCommand, DispatchQueue, DispatchTicket};
+pub(crate) use dispatch::{dispatch_history, DispatchTicket};
+use dispatch::{DispatchAction, DispatchCommand, DispatchParty, DispatchQueue};
 mod employee_profiles;
 use employee_keys::{
     GuildSync, KeyAction, KeyChange, KeyCheck, KeyGrant, KeyReceipt, KeyState, KeyUpdate, KeyView,
@@ -67,6 +69,7 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
         DispatchAction,
         DispatchCommand,
         DispatchTicket,
+        DispatchParty,
         DispatchQueue,
         blueprint::Dispatch,
         ProfileEdit,
@@ -104,7 +107,7 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
 )]
 pub(crate) struct CompanyApi;
 
-// verus-boundary 48ca0912545e833b7c50ef74cc6d1cb8d2520e033dbfa67ef4c63f9194c8f976 Registers the directory, scoped company and idempotent binding resources on Axum.
+// verus-boundary 0a01750d31e7f0c0cd84ccf5398d3b01f4231ac5ef73d6642d35ae98b43400d1 Registers the directory, scoped company and idempotent binding resources on Axum.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/companies/{organization}/dispatches", get(dispatch::list).put(dispatch::sync))
@@ -162,6 +165,7 @@ pub fn routes() -> Router<App> {
         .layer(axum::extract::DefaultBodyLimit::max(4096))
         .merge(chart::routes())
         .merge(departments::routes())
+        .merge(staffing::routes())
 }
 
 #[derive(Serialize, ToSchema)]

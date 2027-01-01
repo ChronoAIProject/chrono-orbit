@@ -1,4 +1,14 @@
+mod decision;
+use decision::*;
+#[cfg(test)]
+#[path = "../../tests/blueprint_decisions.rs"]
+pub(crate) mod decision_tests;
 mod dispatch;
+mod effect;
+use effect::*;
+#[cfg(test)]
+#[path = "../../tests/blueprint_effects.rs"]
+mod effect_tests;
 mod execution;
 mod flow;
 #[cfg(test)]
@@ -355,6 +365,8 @@ async fn preview_upgrade(
 #[derive(OpenApi)]
 #[openapi(paths(read, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
     TemplateAction,TemplateBook,Origin,Retirement,UpgradePlan,Choice,Disposition,Phase,UpgradeJob,UpgradeReport,Difference,MemberRow,UpgradeProblem,
+    EffectRequest,EffectPhase,Provider,EffectStep,EffectIntent,Attempt,EffectProof,
+    DecisionTable,DecisionRow,Predicate,FactTest,Verdict,Seat,Delegation,DecisionBinding,DecisionAnswer,DecisionStatus,DecisionRecord,DecisionReply,
     FlowSample,SampleEvent,FlowBook,FlowVersion,FlowGraph,FlowNode,FlowAction,FlowInput,Limits,Action,Branch,Trigger,JoinMode,
     Calendar,Schedule,FlowRun,Frame,Vote,Trace,Signal,DispatchReport,DispatchState,
     PlanRequest, PlanMode, Goal, Outline, GeneratedPlan, PlanUsage, PlanJob, PlanWork,

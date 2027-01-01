@@ -211,3 +211,50 @@ test('upgrade selects the immutable origin and sends a complete explicit mapping
   data.published = 8
   assert.equal(sourceRevision(data), 6)
 })
+
+test('decision preview preserves explicit null and only the original server binding is returned on a vote', async () => {
+  const graph = workflowExample('decision', true)
+  const table = graph.nodes[0].action.table!
+  assert.equal(table.rows[0].ceiling, table.rows[1].minimum)
+  assert.deepEqual(table.rows.map(r => r.verdict.kind), ['permit','review'])
+  const sample = {graph,at:123,input:{values:{brief:'sample'},amountMinor:1000,facts:{risk:null}},events:[]}
+  const binding = {subject:'requester',object:'invoice',run:'r',action:'order',digest:'server-digest',amountMinor:1000,deadline:200,step:'begin',activation:1,version:2}
+  const client = blueprintClient('reviewer','org',new AbortController().signal,async(path,init)=>{
+    const body = JSON.parse(String(init?.body))
+    if(String(path).endsWith('/preview')){
+      assert.deepEqual(body,sample)
+      return Response.json({decisions:[{binding}]})
+    }
+    const action=body.change.action
+    assert.equal(action.run,'r')
+    assert.equal(action.activation,1)
+    if(action.kind==='signal')assert.deepEqual(action.signal,{kind:'decide',reply:{binding,seat:0,approved:true}})
+    else assert.equal(action.kind,'revoke')
+    return Response.json({version:2,revision:body.expectedRevision+1})
+  })
+  const original = (await client.previewFlow(sample)).decisions[0].binding
+  await client.commit({key:'answer',body:{expectedRevision:3,change:{kind:'flow',action:{kind:'signal',run:'r',activation:1,key:'one',signal:{kind:'decide',reply:{binding:original,seat:0,approved:true}}}}}})
+  await client.commit({key:'stop',body:{expectedRevision:4,change:{kind:'flow',action:{kind:'revoke',run:'r',activation:1}}}})
+})
+
+test('effect commands keep one business key, separate transport replays and no client proof', async () => {
+  const operation='original'
+  const seen:string[]=[]
+  const client=blueprintClient('admin','one',new AbortController().signal,async (path,init)=>{
+    assert.equal(path,'/api/v1/companies/one/blueprint')
+    const key=new Headers(init?.headers).get('Idempotency-Key')!
+    seen.push(key)
+    const body=JSON.parse(String(init?.body))
+    assert.equal(body.change.action.kind,'effect')
+    assert.equal(body.change.action.request.key,operation)
+    assert.equal('proof' in body.change.action.request,false)
+    assert.equal('amountMinor' in body.change.action.request,false)
+    return Response.json({instance:'r',revision:body.expectedRevision+1,version:2})
+  })
+  const send=(op:Pending)=>client.commit(op)
+  const original:Pending={key:'prepare',body:{expectedRevision:3,change:{kind:'flow',action:{kind:'effect',request:{kind:'prepare',key:operation,owner:'finance',run:'r'}}}}}
+  assert.deepEqual(await send(original),await send(original))
+  await send({key:'execute',body:{expectedRevision:4,change:{kind:'flow',action:{kind:'effect',request:{kind:'recover',key:operation}}}}})
+  await send({key:'repair',body:{expectedRevision:7,change:{kind:'flow',action:{kind:'effect',request:{kind:'compensate',key:operation,reason:'adjust'}}}}})
+  assert.deepEqual(seen,['prepare','prepare','execute','repair'])
+})

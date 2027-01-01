@@ -784,3 +784,300 @@ async fn blueprint_template_preview_and_stage_are_scoped_to_the_same_company_adm
     println!("template channels {}", snapshot["templates"]);
     app.store.db.drop().await.unwrap();
 }
+
+fn keyed(mut headers: HeaderMap, key: &str) -> HeaderMap {
+    headers.insert("idempotency-key", key.parse().unwrap());
+    headers
+}
+fn flow_change(revision: i64, action: Value) -> Value {
+    json!({"expectedRevision":revision,"change":{"kind":"flow","action":action}})
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_decisions_cross_channel_competing_answer_replay_and_revoke() {
+    use crate::blueprint::decision_tests::{review, start_for_other, table_graph};
+    let (app, _provider, role, _, _, _) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let root = format!("/api/v1/companies/{ORG}/blueprint");
+    let admin = || browser(&app, ACCOUNT, Some("g".into()));
+    let mut rule = review(false, false, 1);
+    rule["verdict"]["seats"][0]["principal"] = json!(ACCOUNT);
+    let graph = table_graph(json!([rule]));
+    let path = format!("{root}/flows/preview");
+    let sample =
+        json!({"graph":graph,"input":{"amountMinor":100,"values":{"brief":"sample"}},"events":[]});
+    let preview = expect(&app, M::POST, &path, &admin(), sample.clone(), 200).await;
+    assert_eq!(
+        preview,
+        expect(&app, M::POST, &path, &proxy(), sample, 200).await
+    );
+    assert_eq!(preview["decisions"][0]["status"], "waiting");
+    let save = flow_change(0, json!({"kind":"save","graph":graph}));
+    expect(&app, M::POST, &root, &keyed(admin(), "draft"), save, 200).await;
+    expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(proxy(), "publish"),
+        flow_change(1, json!({"kind":"publish","draft":1})),
+        200,
+    )
+    .await;
+    let run = start_for_other(&app, ISSUER, ORG).await;
+    let before = expect(&app, M::GET, &root, &admin(), Value::Null, 200).await;
+    let binding = &before["workflows"]["runs"][0]["decisions"][0]["binding"];
+    let mut vote = flow_change(
+        3,
+        json!({"kind":"signal","run":run,"activation":1,"key":"vote","signal":{"kind":"decide","reply":{"binding":binding,"seat":0,"approved":true}}}),
+    );
+    let mut bad = vote.clone();
+    bad["change"]["action"]["signal"]["reply"]["binding"]["amountMinor"] = json!(101);
+    for h in [admin(), proxy()] {
+        let e = expect(&app, M::POST, &root, &keyed(h, "bad"), bad.clone(), 409).await;
+        assert_eq!(e["error"], "invalid_approval");
+        println!("altered amount {e}");
+    }
+    for h in [admin(), proxy()] {
+        expect(
+            &app,
+            M::POST,
+            &root.replace(ORG, OTHER),
+            &keyed(h, "other"),
+            vote.clone(),
+            404,
+        )
+        .await;
+    }
+    *role.lock().unwrap() = "member";
+    for h in [admin(), proxy()] {
+        expect(&app, M::POST, &root, &keyed(h, "denied"), vote.clone(), 403).await;
+    }
+    *role.lock().unwrap() = "admin";
+    for h in [HeaderMap::new(), proxy_until(now() - 120)] {
+        expect(
+            &app,
+            M::POST,
+            &root,
+            &keyed(h, "expired"),
+            vote.clone(),
+            401,
+        )
+        .await;
+    }
+    let (first, second) = tokio::join!(
+        call(
+            &app,
+            M::POST,
+            &root,
+            keyed(admin(), "decision"),
+            vote.clone()
+        ),
+        call(
+            &app,
+            M::POST,
+            &root,
+            keyed(proxy(), "decision"),
+            vote.clone()
+        )
+    );
+    assert_eq!(first.0, 200);
+    assert_eq!(second.0, 200);
+    assert_eq!(first.2, second.2);
+    vote["expectedRevision"] = json!(4);
+    expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(proxy(), "duplicate"),
+        vote,
+        409,
+    )
+    .await;
+    let revoke = flow_change(4, json!({"kind":"revoke","run":run,"activation":1}));
+    let first = expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(proxy(), "cancel"),
+        revoke.clone(),
+        200,
+    )
+    .await;
+    assert_eq!(
+        first,
+        expect(&app, M::POST, &root, &keyed(admin(), "cancel"), revoke, 200).await
+    );
+    let after = expect(&app, M::GET, &root, &admin(), Value::Null, 200).await;
+    assert_eq!(
+        after,
+        expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await
+    );
+    let result = &after["workflows"]["runs"][0]["decisions"][0];
+    assert_eq!(result["status"], "revoked");
+    assert_eq!(result["answers"].as_array().unwrap().len(), 1);
+    println!("decision channels {result}");
+    app.store.db.drop().await.unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_effects_discovered_authorized_and_reconciled_on_both_channels() {
+    use crate::blueprint::decision_tests::{row, table_graph};
+    let (app, _provider, role, _, _, _) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let admin = || browser(&app, ACCOUNT, Some("g".into()));
+    let api = expect(
+        &app,
+        M::GET,
+        "/api/nyxid/openapi.json",
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    let (route, _) = api["paths"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, entry)| entry["post"]["operationId"] == "commitOrbitBlueprint")
+        .unwrap();
+    let root = route.replace("{organization}", ORG);
+    for schema in [
+        "EffectRequest",
+        "EffectProof",
+        "EffectIntent",
+        "DecisionTable",
+        "DecisionReply",
+    ] {
+        assert!(api["components"]["schemas"][schema].is_object(), "{schema}")
+    }
+    let mut graph = table_graph(json!([row("auto", "permit")]));
+    graph["nodes"][0]["action"]["table"]["action"] = json!("simulate_publish");
+    let mut run = Value::Null;
+    for (i,action) in [
+ json!({"kind":"save","graph":graph}),
+ json!({"kind":"publish","draft":1}),
+ json!({"kind":"start","version":2,"key":"brief","trigger":"manual","input":{"amountMinor":120,"values":{"brief":"synthetic"}}}),
+ ].into_iter().enumerate(){
+   let r=expect(&app,M::POST,&root,&keyed(admin(),&format!("effect-{i}")),flow_change(i as i64,action),200).await;
+   run=r["instance"].clone()
+ }
+    let original = expect(&app, M::GET, &root, &admin(), Value::Null, 200).await;
+    println!("effect input {original}");
+    let cmd = |v, request: Value| flow_change(v, json!({"kind":"effect","request":request}));
+    let prepare = cmd(
+        3,
+        json!({"kind":"prepare","key":"external","owner":"legal","run":run}),
+    );
+    let execute = cmd(4, json!({"kind":"recover","key":"external"}));
+    let correction = cmd(
+        7,
+        json!({"kind":"compensate","key":"external","reason":"update"}),
+    );
+    let finalize = cmd(8, json!({"kind":"recover","key":"external"}));
+    for (i, operation) in [prepare, execute, correction, finalize]
+        .into_iter()
+        .enumerate()
+    {
+        let id = format!("operation-{i}");
+        for h in [admin(), proxy()] {
+            expect(
+                &app,
+                M::POST,
+                &root.replace(ORG, OTHER),
+                &keyed(h, &id),
+                operation.clone(),
+                404,
+            )
+            .await;
+        }
+        *role.lock().unwrap() = "member";
+        for h in [admin(), proxy()] {
+            expect(&app, M::POST, &root, &keyed(h, &id), operation.clone(), 403).await;
+        }
+        *role.lock().unwrap() = "admin";
+        let mut expired = admin();
+        let cookie = app.browser.as_ref().unwrap().seal(
+            "session",
+            Session {
+                user: User {
+                    subject: ACCOUNT.into(),
+                    name: None,
+                },
+                grant: Some("g".into()),
+            },
+            now() - 120,
+        );
+        expired.insert(
+            "cookie",
+            format!("__Host-chrono-session={cookie}").parse().unwrap(),
+        );
+        for h in [expired, proxy_until(now() - 120)] {
+            expect(&app, M::POST, &root, &keyed(h, &id), operation.clone(), 401).await;
+        }
+        let mut spoof = operation.clone();
+        spoof["change"]["action"]["request"]["proof"] = json!("success");
+        expect(&app, M::POST, &root, &keyed(proxy(), &id), spoof, 422).await;
+        let [left, right] = if i % 2 == 0 {
+            [admin(), proxy()]
+        } else {
+            [proxy(), admin()]
+        };
+        let saved = expect(
+            &app,
+            M::POST,
+            &root,
+            &keyed(left, &id),
+            operation.clone(),
+            200,
+        )
+        .await;
+        assert_eq!(
+            saved,
+            expect(
+                &app,
+                M::POST,
+                &root,
+                &keyed(right, &id),
+                operation.clone(),
+                200
+            )
+            .await
+        );
+        if i == 0 {
+            let mut other = operation.clone();
+            other["change"]["action"]["request"]["owner"] = json!("changed");
+            expect(
+                &app,
+                M::POST,
+                &root,
+                &keyed(admin(), &id),
+                other.clone(),
+                409,
+            )
+            .await;
+            other["expectedRevision"] = json!(4);
+            expect(
+                &app,
+                M::POST,
+                &root,
+                &keyed(proxy(), "different"),
+                other,
+                409,
+            )
+            .await;
+        }
+        let snapshot = expect(&app, M::GET, &root, &admin(), Value::Null, 200).await;
+        assert_eq!(
+            snapshot,
+            expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await
+        );
+        let value = &snapshot["workflows"]["effects"][0];
+        assert_eq!(
+            value["phase"],
+            ["prepared", "confirmed", "compensating", "corrected"][i]
+        );
+        println!("effect channels {i} {value}");
+        println!("effect receipt {i} {saved}");
+    }
+    app.store.db.drop().await.unwrap()
+}

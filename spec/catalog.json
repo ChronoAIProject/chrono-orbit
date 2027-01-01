@@ -151,6 +151,26 @@
       ]
     },
     {
+      "id": "orbit/company-staffing",
+      "title": "Approve positions and verify current appointments",
+      "behavior": "Company administrators approve a description against a matched Guild department. Staffing, employment and service authorization remain distinct.",
+      "acceptance": [
+        "getCompanyStaffing reads the workspace history. updateCompanyStaffing commits one decision per exact request UUID and revision. Trial scores use bounded synthetic addition samples and administrator-recorded answers and qualification evidence, with no production calls or grants.",
+        "A seat requires a passing assessment, a current workspace worker distinct from the leader, remaining capacity, at most 100 percent combined workload, no incompatible appointment and cost within the approved per-seat planning ceiling. Funding still requires separate accounting.",
+        "getCompanyStaffRoute requires the exact position and scope, an open term, completed onboarding and live verification of roster, skill versions and required service endpoints. A managed node cannot be dispatched department-wide. Retirement preserves prior appointments and assessments."
+      ]
+    },
+    {
+      "id": "orbit/company-duty",
+      "title": "Schedule duty and reconcile handovers",
+      "behavior": "Staffing decisions also cover shifts, leave, substitutes, freezes and handovers. Historical appointments and the original authors remain visible.",
+      "acceptance": [
+        "Store one IANA time zone per organization workspace. Convert local shift boundaries independently, rejecting nonexistent times and taking the earlier occurrence when a time repeats. Shifts include their start and exclude their end. A substitute needs a separate eligible appointment for the same position.",
+        "Once scheduled, an uncovered position returns waiting for a company administrator. A transfer ends only the selected appointment. Suspension and exit block all affected new Orbit staffing routes and employee key checks. Revocation operations remain available.",
+        "Keep a waiting handler for runs, schedules, work, knowledge, credentials, approvals, assets and expenses. Only the designated administrator can personally accept a row. getCompanyHandover reads current Guild assignments, runs, enablement and key counts. Local acceptance does not certify external revocation or financial settlement."
+      ]
+    },
+    {
       "id": "orbit/company-launch",
       "title": "Confirm and resume a company launch",
       "behavior": "A company administrator reviews the published blueprint and budget, then confirms the launch in person. The company has one primary Guild workspace owned by its NyxID organization.",

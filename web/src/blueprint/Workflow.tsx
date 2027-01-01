@@ -1,3 +1,5 @@
+import { Effects } from './Effects'
+import { DecisionEditor, DecisionHistory } from './Decision'
 import { useEffect, useState } from 'react'
 import { ArrowRight, GitBranch, Play, Plus, Trash2 } from 'lucide-react'
 import { stepRule, workflowExample, workflowStart } from './client'
@@ -9,9 +11,9 @@ type Props = {
   t: Copy; zh: boolean; book: FlowBook; locked: boolean; committed?: number; committedRun?: string | null
   write: (change: Change) => void; simulate: (sample: FlowSample) => Promise<FlowRun | undefined>
 }
-const kinds: StepKind[] = ['step', 'condition', 'join', 'wait', 'call', 'guild', 'exit']
+const kinds: StepKind[] = ['step', 'condition', 'decision', 'join', 'wait', 'call', 'guild', 'exit']
 const triggers: FlowTrigger[] = ['manual', 'event', 'callback', 'daily']
-const edges = ['next', 'success', 'failure', 'below', 'otherwise', 'timeout', 'completed', 'rejected', 'canceled', 'failed']
+const edges = ['allow', 'deny', 'expired', 'evidence', 'escalate', 'next', 'success', 'failure', 'below', 'otherwise', 'timeout', 'completed', 'rejected', 'canceled', 'failed']
 const list = (s: string) => s.split(/[,，]/).map(v => v.trim()).filter(Boolean)
 const date = (seconds: number) => new Date(seconds * 1000).toLocaleString()
 const json = (data: unknown) => JSON.stringify(data, null, 2)
@@ -34,6 +36,7 @@ function RuleEditor({ t, graph, node, update, versions }: {
       </select></label>
       <label>{t.cost}<input type="number" min={0} value={node.costMinor} onChange={e => update({ ...node, costMinor: Number(e.target.value) })} /></label>
     </div>
+    {a.table && <DecisionEditor t={t} table={a.table} save={table=>patch({table})}/>}
     {a.kind === 'join' && <>
       <div className="bp-fields">
         <label>{t.joinMode}<select value={String(a.mode)} onChange={e => replace(branches, e.target.value)}>
@@ -52,7 +55,7 @@ function RuleEditor({ t, graph, node, update, versions }: {
     </>}
     <div className="bp-fields">
       {Object.entries(a).map(([name, value]) => {
-        if (['branches', 'mode', 'required', 'distinct', 'kind'].includes(name)) return null
+        if (['table', 'branches', 'mode', 'required', 'distinct', 'kind'].includes(name)) return null
         const label = field(t, name)
         if (edges.includes(name)) return <label key={name}>{label}
           <select value={String(value)} onChange={e => patch({ [name]: e.target.value })}>
@@ -71,8 +74,8 @@ function RuleEditor({ t, graph, node, update, versions }: {
   </section>
 }
 
-function Timeline({ t, run, graph, book, onSignal, preview }: {
-  t: Copy; run: FlowRun; graph?: FlowGraph; book: FlowBook; preview?: boolean; onSignal: (signal: FlowSignal, subject: string) => void
+function Timeline({ t, run, graph, book, onSignal, preview, revoke }: {
+  t: Copy; run: FlowRun; graph?: FlowGraph; book: FlowBook; preview?: boolean; revoke?:(activation:number)=>void; onSignal: (signal: FlowSignal, subject: string) => void
 }) {
   const frame = run.stack.at(-1)!
   const g = frame.version ? book.versions.find(v => v.revision === frame.version)?.graph : graph
@@ -83,10 +86,11 @@ function Timeline({ t, run, graph, book, onSignal, preview }: {
     <p>{t.cost} {run.spentMinor} · {t.flow_starts} {run.starts} {run.reason && field(t, run.reason)}</p>
     {run.paused.length > 0 && <p role="alert">{t.held} · {run.paused.join(' → ')}</p>}
     <ol>{run.trace.map((e, i) => <li key={i}><b>{e.version ? 'v' + e.version : t.trace} · {e.step}</b> {field(t, e.outcome)}
-      <small>{e.author} {preview ? '+' + e.at + 's' : date(e.at)}</small></li>)}</ol>
+      <small>{e.author} {date(e.at)}</small></li>)}</ol>
+    {run.decisions.map(d=><DecisionHistory t={t} record={d} key={d.binding.activation} table={a?.table} send={onSignal} revoke={preview ? undefined : revoke}/>)}
     {run.reports.map(r => <p key={r.ticket}>{r.ticket} · {r.state} · {r.evidence}</p>)}
     {run.deadline != null && !run.paused.length && <>
-      <p>{t.deadline} {preview ? '+' + run.deadline + 's' : date(run.deadline)}</p>
+      <p>{t.deadline} {date(run.deadline)}</p>
       {a?.kind === 'guild' && <p>{t.guildOnly} · {String(a.role)}</p>}
       {a?.kind === 'wait' && <button onClick={() => onSignal({ kind: 'event', name: String(a.event) }, 'sample')}>
         {t.signal} · {String(a.event)}</button>}
@@ -109,6 +113,9 @@ export function Workflow({ t, zh, book, locked, committed, committedRun, write, 
   const [graph, setGraph] = useState(() => latest?.graph ?? workflowExample('purchase', zh))
   const [index, focus] = useState(0)
   const [values, setValues] = useState<Record<string, string>>({})
+  const [at, setAt] = useState(() => Math.floor(Date.now()/1000))
+  const [facts,setFacts] = useState<Record<string,string|null>>({})
+  const optional = [...new Set(graph.nodes.flatMap(n => n.action.table?.rows.flatMap(r=>r.conditions.map(c=>c.field)) ?? []))].filter(k=>!graph.fields.includes(k))
   const [amount, setAmount] = useState(1000)
   const [trial, setTrial] = useState<FlowRun>()
   const [events, setEvents] = useState<SampleEvent[]>([])
@@ -119,7 +126,7 @@ export function Workflow({ t, zh, book, locked, committed, committedRun, write, 
   const clean = version && json(version.graph) === json(graph)
   const present = book.versions.filter(v => v.graph.key === graph.key)
   const current = present.filter(v => v.published).at(-1)
-  const input: FlowInput = { amountMinor: amount, values: Object.fromEntries(graph.fields.map(k => [k, values[k] ?? t.synthetic])) }
+  const input: FlowInput = { amountMinor: amount, facts:Object.fromEntries(optional.filter(k=>Object.hasOwn(facts,k)).map(k=>[k,facts[k]])), values: Object.fromEntries(graph.fields.map(k => [k, values[k] ?? t.synthetic])) }
   const command = (action: FlowAction) => write({ kind: 'flow', action })
   const change = (next: FlowGraph) => {
     setGraph(next)
@@ -132,6 +139,7 @@ export function Workflow({ t, zh, book, locked, committed, committedRun, write, 
     select(saved)
     focus(0)
     setValues({})
+    setFacts({})
   }
   useEffect(() => {
     const saved = book.versions.find(v => v.revision === committed)
@@ -139,7 +147,7 @@ export function Workflow({ t, zh, book, locked, committed, committedRun, write, 
     if (committed && book.runs.some(r => r.id === committedRun)) setView('runs')
   }, [committed, book])
   const rehearse = async (path: SampleEvent[]) => {
-    const next = await simulate({ graph, input, events: path })
+    const next = await simulate({ graph, input, events: path, at })
     if (next) { setEvents(path); setTrial(next) }
   }
   const move = (offset: number) => {
@@ -177,7 +185,7 @@ export function Workflow({ t, zh, book, locked, committed, committedRun, write, 
     {view === 'design' ? <div className="bp-grid">
       <div>
         <div className="bp-toolbar">
-          {(['blank', 'purchase', 'brief'] as const).map(kind =>
+          {(['blank', 'purchase', 'decision', 'brief'] as const).map(kind =>
             <button key={kind} onClick={() => open(workflowExample(kind, zh))}>{field(t, kind)}</button>)}
           <label className="bp-file">{t.import}<input type="file" accept=".json,application/json" onChange={async e => {
             const file = e.target.files?.[0]
@@ -242,6 +250,19 @@ export function Workflow({ t, zh, book, locked, committed, committedRun, write, 
         {graph.fields.map((k, i) => <label key={i}>{k}<input value={input.values[k]} onChange={e => {
           setValues({ ...values, [k]: e.target.value }); setTrial(undefined)
         }} /></label>)}
+        {optional.map(k=>{
+          const mode = !Object.hasOwn(facts,k) ? 'missing' : facts[k]===null ? 'null' : 'equal'
+          return <div key={k} className="bp-fields">
+            <label>{k}<select value={mode} onChange={e=>{
+              const copy={...facts}
+              if(e.target.value==='missing') delete copy[k]
+              else copy[k]=e.target.value==='null'?null:''
+              setFacts(copy); setTrial(undefined)
+            }}>{['equal','missing','null'].map(m=><option key={m} value={m}>{t['fact_'+m]}</option>)}</select></label>
+            {mode==='equal' && <label>{t.fact_equal}<input value={facts[k] ?? ''} onChange={e=>{setFacts({...facts,[k]:e.target.value}); setTrial(undefined)}}/></label>}
+          </div>
+        })}
+        <label>{t.trialClock}<input type="number" min={0} value={at} onChange={e=>{setAt(Number(e.target.value));setTrial(undefined)}}/></label>
         <button onClick={() => void rehearse([])}><Play size={14} />{t.run}</button>
         <p>{t.previewHelp}</p>
         {trial && <>
@@ -279,9 +300,11 @@ export function Workflow({ t, zh, book, locked, committed, committedRun, write, 
           return <details key={run.id} open={run.id === committedRun}>
             <summary>{run.flow} · v{run.version} · {run.key} · {run.stack.at(-1)?.step}</summary>
             <p>{run.id} · {field(t, run.trigger)} {run.sequence}</p>
-            <Timeline t={t} run={run} book={book} onSignal={signal => command({
+            <Timeline t={t} run={run} book={book} revoke={activation=>command({kind:'revoke',run:run.id,activation})} onSignal={signal => command({
               kind: 'signal', run: run.id, activation: run.activation, key: crypto.randomUUID(), signal,
             })} />
+            <Effects t={t} run={run} item={book.effects.find(item=>item.binding.run===run.id)}
+              submit={request=>command({kind:'effect',request})}/>
             {run.paused.length > 0 && <button onClick={() => command({ kind: 'resume', run: run.id })}>{t.resumeOld}</button>}
             {run.deadline && target && target.revision > run.version && <button onClick={() =>
               command({ kind: 'migrate', run: run.id, version: target.revision })}>{t.migrate} v{target.revision}</button>}

@@ -33,18 +33,38 @@ pub(super) struct DispatchCommand {
 }
 
 #[derive(Deserialize, Serialize, Clone, ToSchema)]
+pub(crate) struct DispatchParty {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub id: String,
+}
+
+#[derive(Deserialize, Serialize, Clone, ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct DispatchTicket {
-    key: String,
-    workspace_id: String,
+pub(crate) struct DispatchTicket {
+    pub key: String,
+    pub workspace_id: String,
+    #[serde(default)]
+    pub run: String,
+    #[serde(default)]
+    pub step: String,
+    #[serde(default)]
+    pub attempt: u32,
+    /// Unix seconds when this Guild snapshot was read. Absent for an unobserved or older receipt.
+    pub observed_at: Option<u64>,
+    pub assignee: Option<DispatchParty>,
+    #[serde(default)]
+    pub blocked_by: Vec<String>,
+    pub waiting_for: Option<String>,
+    pub due_at: Option<String>,
     chart_version: i64,
-    department_id: String,
+    pub department_id: String,
     department_revision: i64,
     leader_id: String,
     routing: String,
-    ticket: Option<String>,
-    revision: i64,
-    status: String,
+    pub ticket: Option<String>,
+    pub revision: i64,
+    pub status: String,
     movements: Vec<String>,
     runs: Vec<String>,
     approval: Option<String>,
@@ -90,7 +110,7 @@ fn fingerprint(value: &[u8]) -> String {
 }
 
 impl Intent {
-    // verus-boundary 6c9b40f6b1f4c6995bf39b4bde49d8ef944c99a6c653c44db6ce464ce28abbde Builds a backlog item from the immutable step and a live department mapping. Only Guild can accept, assign and review the work.
+    // verus-boundary 2a5ee375bfaf5aed53d0cf0facf44678f0574a35bf654b37b6f12710785b1632 Builds a backlog item from the immutable step and a live department mapping. Only Guild can accept, assign and review the work.
     fn new(
         org: &str,
         job: Dispatch,
@@ -118,6 +138,14 @@ impl Intent {
         }
         let view = DispatchTicket {
             key: job.key.clone(),
+            run: job.run.clone(),
+            step: job.step.clone(),
+            attempt: job.attempt,
+            observed_at: None,
+            assignee: None,
+            blocked_by: vec![],
+            waiting_for: None,
+            due_at: None,
             workspace_id: input.workspace_id.clone(),
             chart_version: input.chart_version,
             department_id: target.department_id,
@@ -240,7 +268,7 @@ fn approved(item: &Value, runs: &[Value], asks: &[Value]) -> Result<(String, Str
     ))
 }
 
-// verus-boundary e19472da735ecdf73eb4658ece875a591d1c2ca6e897ffb31abf90ee52336cbd Verify ordered history, run identifiers and final approval from Guild. The last read fences evidence against concurrent revision changes.
+// verus-boundary 6c2440dad70e3ecbf0ac30d5d11e80c2c469204cc717061fcadda556d42315d2 Verify ordered history, run identifiers and final approval from Guild. The last read fences evidence against concurrent revision changes.
 async fn observe(
     guild: &Guild<'_>,
     row: &mut Intent,
@@ -249,6 +277,7 @@ async fn observe(
     let ticket = row.view.ticket.clone().ok_or(UNKNOWN)?;
     let path = format!("{root}/work-items/{ticket}");
     let item: Value = guild.get(&path).await?;
+    let observed_at = now();
     row.check(&item)?;
     let mut history = pages(guild, &format!("{path}/history")).await?;
     history.sort_by(|a, b| a["sequence"].as_str().cmp(&b["sequence"].as_str()));
@@ -256,6 +285,11 @@ async fn observe(
     let view = &mut row.view;
     view.revision = item["revision"].as_i64().ok_or(UNKNOWN)?;
     view.status = item["status"].as_str().ok_or(UNKNOWN)?.into();
+    view.assignee = serde_json::from_value(item["assignee"].clone()).map_err(|_| UNKNOWN)?;
+    view.blocked_by = serde_json::from_value(item["blocked_by"].clone()).map_err(|_| UNKNOWN)?;
+    view.waiting_for = item["waiting_for"]["type"].as_str().map(String::from);
+    view.due_at = item["due_at"].as_str().map(String::from);
+    view.observed_at = Some(observed_at);
     // A sequence is shared by the workspace. Gaps between numbers can belong
     // to other tickets, but each move must begin at our last confirmed state.
     let mut previous = "";
@@ -382,7 +416,7 @@ async fn save(store: &Collection<Document>, id: &Document, row: &Intent) -> Resu
 #[utoipa::path(get,path="/api/v1/companies/{organization}/dispatches",operation_id="getCompanyDispatches",
     security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String, Path)),
     responses((status=200,body=DispatchQueue),(status=401,description="Sign in"),(status=403,description="Administrator required"),(status=404,description="Unavailable"),(status=503,description="Unconfirmed")))]
-// verus-boundary 599ade34e7d05a699ecc7abc5158881896b3b4e3200ee9389d06f345cd225d6f Read only a currently administered tenant. Do not expose internal request bytes or accept public status declarations.
+// verus-boundary 644676e6518c2b15472b20c346b996f377e7528c0c8da77c6fc3e59f4bea7c5e Read only a currently administered tenant. Do not expose internal request bytes or accept public status declarations.
 pub(super) async fn list(
     State(app): State<App>,
     headers: HeaderMap,
@@ -390,17 +424,7 @@ pub(super) async fn list(
 ) -> Result<Json<DispatchQueue>> {
     let member = authorize(&app, &headers, &Method::GET, &org, CompanyAction::Manage).await?;
     let pending = blueprint::pending_dispatches(&app, &member).await?;
-    let mut cursor = app
-        .store
-        .durable_collection("companyDispatches")
-        .clone_with_type::<Intent>()
-        .find(doc! {"_id.issuer":&member.issuer,"_id.organizationId":&org})
-        .sort(doc! {"_id.key":1})
-        .await?;
-    let mut tickets = Vec::new();
-    while let Some(row) = cursor.try_next().await? {
-        tickets.push(row.view);
-    }
+    let tickets = super::dispatch_history(&app, &member).await?;
     Ok(Json(DispatchQueue {
         issuer: member.issuer,
         subject: member.subject,
@@ -408,6 +432,32 @@ pub(super) async fn list(
         pending,
         tickets,
     }))
+}
+
+// verus-boundary 803cb73295376cc43ae98e8c6a6ef97b340d3bea01518cb77105bf4cbab82d37 Projects the stored Guild observations and immutable step identifiers after policy checks. Do not infer the observation time from the initial request.
+pub(crate) async fn dispatch_history(
+    app: &App,
+    member: &CompanyMember,
+) -> Result<Vec<DispatchTicket>> {
+    if !company_policy::allowed(CompanyAction::Manage, member.role == "admin", false, false) {
+        return Err(DENIED);
+    }
+    let mut cursor = app
+        .store
+        .dispatches()
+        .await?
+        .clone_with_type::<Intent>()
+        .find(doc! {"_id.issuer":&member.issuer,"_id.organizationId":&member.organization_id})
+        .sort(doc! {"_id.key":1})
+        .await?;
+    let mut tickets = Vec::new();
+    while let Some(mut row) = cursor.try_next().await? {
+        row.view.run = row.job.run;
+        row.view.step = row.job.step;
+        row.view.attempt = row.job.attempt;
+        tickets.push(row.view);
+    }
+    Ok(tickets)
 }
 
 // verus-boundary 23b802f74902eb9908fc25bdbd31b4025b6ef8eb48eabc7cd902727e67b41ffd Recheck the clock, active workflow and live department for work creation and queueing. Recovery reads need no new work permission.
@@ -446,7 +496,7 @@ async fn target(
 #[utoipa::path(put,path="/api/v1/companies/{organization}/dispatches",operation_id="syncCompanyDispatch",
     security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String, Path)),request_body=DispatchCommand,
     responses((status=200,body=DispatchTicket),(status=400,description="Invalid request"),(status=401,description="Sign in"),(status=403,description="Personal administrator required"),(status=404,description="Unavailable"),(status=409,description="The step or assignment changed"),(status=503,description="Unconfirmed. Read the original ticket.")))]
-// verus-boundary 75e4bf86a8f87205ef95fa1e252fe5035682dc2519edc64d46559cb5f1355ff5 Authenticate once per request. Use the immutable creation bytes and seven-day replay bound. Terminal transitions derive only from Guild readback.
+// verus-boundary 78283c0e91e1dc2b42ba326535c8668ca40b33869f44ef1a0c0330a6cc18a229 Authenticate once per request. Use the immutable creation bytes and seven-day replay bound. Terminal transitions derive only from Guild readback.
 pub(super) async fn sync(
     State(app): State<App>,
     headers: HeaderMap,
@@ -468,7 +518,7 @@ pub(super) async fn sync(
         company,
     };
     let id = pk(&member, &cmd.key);
-    let store = app.store.durable_collection("companyDispatches");
+    let store = app.store.dispatches().await?.clone();
     let saved = store
         .clone_with_type::<Intent>()
         .find_one(doc! {"_id":&id})
@@ -492,6 +542,9 @@ pub(super) async fn sync(
     {
         return Err(CHANGED);
     }
+    row.view.run.clone_from(&row.job.run);
+    row.view.step.clone_from(&row.job.step);
+    row.view.attempt = row.job.attempt;
     if row.view.receipt.is_some() {
         return Ok(Json(row.view));
     }

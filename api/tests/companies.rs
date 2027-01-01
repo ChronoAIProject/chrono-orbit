@@ -6,12 +6,16 @@ mod chart;
 mod departments;
 #[path = "dispatch.rs"]
 mod dispatch;
+#[path = "duty.rs"]
+mod duty;
 #[path = "employee_keys.rs"]
 mod employee_keys;
 #[path = "employee_profiles.rs"]
 mod employee_profiles;
 #[path = "launch.rs"]
 mod launch;
+#[path = "staffing.rs"]
+mod staffing;
 use axum::extract::Path;
 use company_policy::{self as policy, CompanyAction};
 
@@ -831,6 +835,52 @@ async fn budget_browser_and_proxy_share_receipts_and_recheck_membership() {
         y.2
     );
     let order = if x.0.is_success() { "x" } else { "y" };
+    let entry: crate::budget::BudgetEntry =
+        serde_json::from_value(reserve(order)["entry"].clone()).unwrap();
+    let manager = crate::companies::authorize(
+        &first,
+        &owner,
+        &M::POST,
+        A,
+        crate::companies::CompanyAction::Manage,
+    )
+    .await
+    .unwrap();
+    let reader = crate::companies::authorize(
+        &second,
+        &guest,
+        &M::GET,
+        A,
+        crate::companies::CompanyAction::Read,
+    )
+    .await
+    .unwrap();
+    let prior = crate::budget::apply_entry(&first, &manager, &entry)
+        .await
+        .unwrap();
+    assert_eq!(prior.revision, 2);
+    assert_eq!(prior.balance.held, 70);
+    assert_eq!(
+        crate::budget::read_book(&second, &manager, 202701)
+            .await
+            .unwrap()
+            .receipts[1],
+        prior
+    );
+    assert_eq!(
+        crate::budget::read_book(&second, &reader, 202701)
+            .await
+            .unwrap_err()
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        crate::budget::apply_entry(&second, &reader, &entry)
+            .await
+            .unwrap_err()
+            .0,
+        StatusCode::FORBIDDEN
+    );
     let settle = post(
         "invoice",
         json!({"kind":"settle","amount":45,"reservation":order}),

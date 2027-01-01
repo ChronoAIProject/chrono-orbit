@@ -47,26 +47,26 @@ pub fn routes() -> Router<App> {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct BudgetLimits {
-    company: i64,
-    department: i64,
-    project: i64,
-    employee: i64,
-    root: i64,
+pub(crate) struct BudgetLimits {
+    pub(crate) company: i64,
+    pub(crate) department: i64,
+    pub(crate) project: i64,
+    pub(crate) employee: i64,
+    pub(crate) root: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct BudgetScope {
-    department: String,
-    project: String,
-    employee: String,
-    root: String,
+pub(crate) struct BudgetScope {
+    pub(crate) department: String,
+    pub(crate) project: String,
+    pub(crate) employee: String,
+    pub(crate) root: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, ToSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
-enum BudgetCommand {
+pub(crate) enum BudgetCommand {
     /// Caps apply per identifier at each layer, for the whole month.
     Open {
         currency: String,
@@ -88,12 +88,12 @@ enum BudgetCommand {
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, ToSchema)]
 #[serde(deny_unknown_fields)]
-struct BudgetEntry {
+pub(crate) struct BudgetEntry {
     /// YYYYMM, scoped to this bound company.
-    period: u32,
+    pub(crate) period: u32,
     /// Stable operation or source receipt identifier. Reuse it verbatim after uncertainty.
-    key: String,
-    command: BudgetCommand,
+    pub(crate) key: String,
+    pub(crate) command: BudgetCommand,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema)]
@@ -105,28 +105,28 @@ struct BudgetRequest {
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, ToSchema)]
-struct BudgetBalance {
-    held: i64,
-    spent: i64,
-    available: i64,
+pub(crate) struct BudgetBalance {
+    pub(crate) held: i64,
+    pub(crate) spent: i64,
+    pub(crate) available: i64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, ToSchema)]
 #[serde(rename_all = "camelCase")]
-struct BudgetReceipt {
-    revision: i64,
-    subject: String,
-    entry: BudgetEntry,
-    scope: Option<BudgetScope>,
-    hold_delta: i64,
-    cost_delta: i64,
-    balance: BudgetBalance,
+pub(crate) struct BudgetReceipt {
+    pub(crate) revision: i64,
+    pub(crate) subject: String,
+    pub(crate) entry: BudgetEntry,
+    pub(crate) scope: Option<BudgetScope>,
+    pub(crate) hold_delta: i64,
+    pub(crate) cost_delta: i64,
+    pub(crate) balance: BudgetBalance,
 }
 
 #[derive(Default, Debug, Deserialize, Serialize, ToSchema)]
-struct BudgetBook {
-    revision: i64,
-    receipts: Vec<BudgetReceipt>,
+pub(crate) struct BudgetBook {
+    pub(crate) revision: i64,
+    pub(crate) receipts: Vec<BudgetReceipt>,
 }
 
 #[derive(Deserialize)]
@@ -342,7 +342,7 @@ async fn apply(
     params(("organization"=String,Path),("period"=u32,Query,description="YYYYMM")),
     responses((status=200,body=BudgetBook),(status=400,description="Invalid month"),(status=401,description="Sign in"),
     (status=403,description="Administrator required"),(status=404,description="Company unavailable"),(status=409,description="Account changed"),(status=503,description="Unavailable")))]
-// verus-boundary 0776019fefe7d677ec33b8bc871c0a322772426102cdb1b65961b4cb01e33900 Resolves live company management access and serializes the majority read.
+// verus-boundary b008077061cbe6b803d020debff92f237fede58758201efecb8efc622003bf5a Resolves live company management access and serializes the majority read.
 async fn read(
     State(app): State<App>,
     headers: HeaderMap,
@@ -351,10 +351,25 @@ async fn read(
 ) -> Result<Json<BudgetBook>> {
     let member =
         companies::authorize(&app, &headers, &Method::GET, &org, CompanyAction::Manage).await?;
-    let id = key(&member.issuer, &member.organization_id, period.period)?;
-    Ok(Json(
-        load(&app.store.durable_collection("companyBudgets"), &id).await?,
-    ))
+    read_book(&app, &member, period.period).await.map(Json)
+}
+
+// verus-boundary 834ab251518a604060d258f0fa2f5c4e055be72906f74c7c80a78c58f4c26f02 A freshly authorized company member supplies the tenant. Policy::allowed gates all internal and HTTP budget operations.
+fn book_key(member: &companies::CompanyMember, period: u32) -> Result<Document> {
+    if !company_policy::allowed(CompanyAction::Manage, member.role == "admin", false, false) {
+        return Err(DENIED);
+    }
+    key(&member.issuer, &member.organization_id, period)
+}
+
+// verus-boundary da738a50e23661e0fb7fc20b47871e0d69927a36ed915b7dcfa60454aa85eb02 Resolves the authorized company key and loads the same majority-committed book used by the budget panel.
+pub(crate) async fn read_book(
+    app: &App,
+    member: &companies::CompanyMember,
+    period: u32,
+) -> Result<BudgetBook> {
+    let id = book_key(member, period)?;
+    load(&app.store.durable_collection("companyBudgets"), &id).await
 }
 
 /// Append a budget entry using a stable key. A lost response is recovered by reading the same month.
@@ -364,7 +379,7 @@ async fn read(
     responses((status=200,body=BudgetReceipt),(status=400,description="Invalid entry"),(status=401,description="Sign in"),
     (status=403,description="Administrator required"),(status=404,description="Company unavailable"),
     (status=409,description="Limit, changed input, account or concurrent update"),(status=503,description="Unconfirmed. Read the same month before continuing.")))]
-// verus-boundary 63a5866a03b3c31d4853b838dc098d91d7e7fc6483faf39e70ce186c43d27c1e Resolves live company management access, checks same_account and forwards to the scoped MongoDB writer.
+// verus-boundary c2ebcafc5acdd3ee4a7bb4a3fde9369bdd48c3e9b46ca02ef42c85748886805d Resolves live company management access, checks same_account and forwards to the scoped MongoDB writer.
 async fn write(
     State(app): State<App>,
     headers: HeaderMap,
@@ -379,16 +394,23 @@ async fn write(
     ) {
         return Err(CONFLICT);
     }
-    let id = key(&member.issuer, &member.organization_id, input.entry.period)?;
-    Ok(Json(
-        apply(
-            &app.store.durable_collection("companyBudgets"),
-            &id,
-            &member.subject,
-            &input.entry,
-        )
-        .await?,
-    ))
+    apply_entry(&app, &member, &input.entry).await.map(Json)
+}
+
+// verus-boundary 58f79cd9d020323e666feab7ad7f216f5194da190d1210d27700b72491770e6b Routes both the interactive budget request and authorized workflow to the same receipt and CAS, without a second ledger.
+pub(crate) async fn apply_entry(
+    app: &App,
+    member: &companies::CompanyMember,
+    entry: &BudgetEntry,
+) -> Result<BudgetReceipt> {
+    let id = book_key(member, entry.period)?;
+    apply(
+        &app.store.durable_collection("companyBudgets"),
+        &id,
+        &member.subject,
+        entry,
+    )
+    .await
 }
 
 #[cfg(test)]

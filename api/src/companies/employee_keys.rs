@@ -122,21 +122,37 @@ struct Book {
 }
 type Target = (String, String, String);
 
-struct Employee {
-    account: CompanyAccount,
+struct Employee<'a> {
+    account: &'a CompanyAccount,
     target: Target,
     id: Document,
     collection: Collection<Document>,
 }
 
-impl Employee {
-    // verus-boundary bb70d0adf675f10610932e90bdd05473ffd087bd1334ea2a6fe7803b61c6a73b Requires a bound company and current administrator for this exact Guild workspace and agent, before reading any local key reference.
-    async fn open(app: &App, headers: &HeaderMap, method: &Method, target: Target) -> Result<Self> {
+impl<'actor> Employee<'actor> {
+    // verus-boundary 57a4a5e46a353a86b8fbfb778acf199d63c38063bbd2e9128e7a4b6ef8834e37 Check every requested service and endpoint against open appointments. Removal remains available even when an employee is frozen.
+    async fn check_provision(&self, app: &App, change: &KeyChange) -> Result<()> {
+        let KeyChange::Assign { grant } = change else {
+            return Ok(());
+        };
+        let endpoints: Vec<_> = grant
+            .access
+            .iter()
+            .flat_map(|s| {
+                s.endpoint_ids
+                    .iter()
+                    .map(|e| (s.service_id.as_str(), e.as_str()))
+            })
+            .collect();
+        staffing::service_access(app, self.account, &self.target, &endpoints, true).await
+    }
+
+    // verus-boundary 876e23be169e8f94b52479fadd2e627bc07e8a6f5226672e6889fdbd21f7fa7f Requires a bound company and current administrator for this exact Guild workspace and agent, before reading any local key reference.
+    async fn open(app: &App, account: &'actor CompanyAccount, target: Target) -> Result<Self> {
         let (org, workspace, agent) = &target;
         if !guild::employee_ids(workspace, agent) {
             return Err(MISSING);
         }
-        let (account, _, _) = bound(app, headers, method, org, CompanyAction::Manage).await?;
         let id = doc! {"issuer":&account.issuer,"organizationId":org,"workspaceId":workspace,"agentId":agent};
         Ok(Self {
             account,
@@ -164,9 +180,9 @@ impl Employee {
             .await?
             .unwrap_or_default())
     }
-    // verus-boundary 6119af13d4ee16a6578c94870111ecd75cd6211452efcef80066a9759d9ac9b8 Reads typed authority responses, checks scoped_key, limits, allowlist and operation against the stored exact IDs and returns rotation lineage only.
+    // verus-boundary f8dd65f7bebcb9ca90cdb6d7d293c82983f307d9aa27d6617978b065acf6e635 Reads typed authority responses, checks scoped_key, limits, allowlist and operation against the stored exact IDs and returns rotation lineage only.
     async fn verify_scope(&self, grant: &KeyGrant) -> Result<Option<String>> {
-        let account = &self.account;
+        let account = self.account;
         let key = account.key_metadata(&grant.key_id).await?;
         let nyxid_api::CredentialSourceResponse::Org {
             org_id,
@@ -425,7 +441,7 @@ impl Employee {
         Ok(observed)
     }
 
-    // verus-boundary 80d0db66c41e09fc45f1f9e9beaa7220eabe42179b2d8efe9065ae80ba0228fb Reconciles any earlier delivery before a new one. Requires current organization ownership and employment to attach. Removes only previously registered keys before rotation.
+    // verus-boundary 59357f14de2c09413d10b5bd81344ae8ebf60f41a6cdca6d71ed312f28ff9847 Reconciles any earlier delivery before a new one. Requires current organization ownership and employment to attach. Removes only previously registered keys before rotation.
     async fn observe(&self, app: &App, book: &Book, sync: bool) -> Result<(KeyState, bool)> {
         let Some(row) = book.journal.last() else {
             return Ok((KeyState::Unassigned, false));
@@ -447,7 +463,7 @@ impl Employee {
                 Err(e) => return Err(e),
             }
         }
-        let guild = match Guild::personal(app, &self.account) {
+        let guild = match Guild::personal(app, self.account) {
             Ok(client) => client,
             Err(_) if !sync && revoking => return Ok(unknown()),
             Err(ApiError(StatusCode::FORBIDDEN, _)) if !sync => {
@@ -598,13 +614,21 @@ fn replay(row: &KeyReceipt, input: &KeyUpdate) -> Result<KeyReceipt> {
     responses((status=200,body=KeyView),(status=400,description="Invalid references"),(status=401,description="Sign in again"),
         (status=403,description="Authority or access insufficient"),(status=404,description="Unavailable target"),
         (status=409,description="Stale revision or conflicting reference"),(status=503,description="Unconfirmed. Read the original reference.")))]
-// verus-boundary aad093783b875bb1c352a71681121c9d7f2f0f27671b1e98de73b6c9197423a1 Read the current employee key reference and live verification state. Only verified is eligible.
+// verus-boundary 980181fd761607474afc5b6242953171c1a0332a6546443979b54d2a021d7cc8 Read the current employee key reference and live verification state. Only verified is eligible.
 pub(super) async fn get_key(
     State(app): State<App>,
     headers: HeaderMap,
     Path(target): Path<Target>,
 ) -> Result<Json<KeyView>> {
-    let employee = Employee::open(&app, &headers, &Method::GET, target).await?;
+    let (account, _, _) = bound(
+        &app,
+        &headers,
+        &Method::GET,
+        &target.0,
+        CompanyAction::Manage,
+    )
+    .await?;
+    let employee = Employee::open(&app, &account, target).await?;
     let book = employee.read().await?;
     employee.view(&app, book, false).await.map(Json)
 }
@@ -618,7 +642,7 @@ pub(super) async fn get_key(
     responses((status=200,body=KeyReceipt),(status=400,description="Invalid references"),(status=401,description="Sign in again"),
         (status=403,description="Authority or access insufficient"),(status=404,description="Unavailable target"),
         (status=409,description="Stale revision or conflicting reference"),(status=503,description="Unconfirmed. Read the original reference.")))]
-// verus-boundary 6937e703de5550d2b5fdd2725313592f1c6c47206d1fb426e237c4c3482d732b Register an existing organization-owned reference or revoke the current one locally. No new key material is issued. Repeat only the same request UUID and payload to recover its receipt.
+// verus-boundary 63bbc70f62e8de0ec31bc99b8b13c5f8a4cb49fbe6b4edd65fd18873a5be30a3 Register an existing organization-owned reference or revoke the current one locally. No new key material is issued. Repeat only the same request UUID and payload to recover its receipt.
 pub(super) async fn set_key(
     State(app): State<App>,
     headers: HeaderMap,
@@ -626,7 +650,16 @@ pub(super) async fn set_key(
     input: std::result::Result<Json<KeyUpdate>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<KeyReceipt>> {
     let Json(input) = input.map_err(|_| INVALID)?;
-    let employee = Employee::open(&app, &headers, &Method::PUT, target).await?;
+    let (account, _, _) = bound(
+        &app,
+        &headers,
+        &Method::PUT,
+        &target.0,
+        CompanyAction::Manage,
+    )
+    .await?;
+    let employee = Employee::open(&app, &account, target).await?;
+    employee.check_provision(&app, &input.change).await?;
     employee.save(input).await.map(Json)
 }
 
@@ -639,7 +672,7 @@ pub(super) async fn set_key(
     responses((status=200,body=KeyView),(status=400,description="Invalid references"),(status=401,description="Sign in again"),
         (status=403,description="Authority or access insufficient"),(status=404,description="Unavailable target"),
         (status=409,description="Stale revision or conflicting reference"),(status=503,description="Unconfirmed. Read the original reference.")))]
-// verus-boundary 4c9d2a0fb7f2d5a38d9075e815360067ab478b4bf49bac4e74289cea8ead3961 Ask Guild to attach or remove only the key ID at the given revision. A person must be present. A repeated call reads the original outcome.
+// verus-boundary d328e46ba40cc6e6a38caebb888f8ef24d63ee305c5852b0c35f91d8145313f5 Ask Guild to attach or remove only the key ID at the given revision. A person must be present. A repeated call reads the original outcome.
 pub(super) async fn sync(
     State(app): State<App>,
     headers: HeaderMap,
@@ -647,12 +680,23 @@ pub(super) async fn sync(
     input: std::result::Result<Json<GuildSync>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<KeyView>> {
     let Json(input) = input.map_err(|_| INVALID)?;
-    let employee = Employee::open(&app, &headers, &Method::PUT, target).await?;
+    let (account, _, _) = bound(
+        &app,
+        &headers,
+        &Method::PUT,
+        &target.0,
+        CompanyAction::Manage,
+    )
+    .await?;
+    let employee = Employee::open(&app, &account, target).await?;
     employee.expect(&input.issuer, &input.subject)?;
     let book = employee.read().await?;
     if input.revision != book.revision || book.journal.is_empty() {
         return Err(CONFLICTING);
     }
+    employee
+        .check_provision(&app, &book.journal.last().ok_or(CONFLICTING)?.update.change)
+        .await?;
     employee.view(&app, book, true).await.map(Json)
 }
 
@@ -667,7 +711,7 @@ pub(super) async fn sync(
     responses((status=200,body=KeyView),(status=400,description="Invalid references"),(status=401,description="Sign in again"),
         (status=403,description="Authority or access insufficient"),(status=404,description="Unavailable target"),
         (status=409,description="Stale revision or conflicting reference"),(status=503,description="Unconfirmed. Read the original reference.")))]
-// verus-boundary 22c20d22300f4b3525bceb88bbfaf8a9b64477bbcfbc9b672894484293e9badc Recheck one exact endpoint, service, cost and revision. This is a read-only eligibility check, not a transferable grant, a budget reservation or an external dispatch.
+// verus-boundary 8149062a5d279e91f9820fa1c430a937d7df3ac4017702f3d5240e3e36388a98 Recheck one exact endpoint, service, cost and revision. This is a read-only eligibility check, not a transferable grant, a budget reservation or an external dispatch.
 pub(super) async fn check(
     State(app): State<App>,
     headers: HeaderMap,
@@ -675,9 +719,19 @@ pub(super) async fn check(
     input: std::result::Result<Json<KeyCheck>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<KeyView>> {
     let Json(input) = input.map_err(|_| INVALID)?;
-    let employee = Employee::open(&app, &headers, &Method::POST, target).await?;
+    let (account, _, _) = bound(
+        &app,
+        &headers,
+        &Method::POST,
+        &target.0,
+        CompanyAction::Manage,
+    )
+    .await?;
+    let employee = Employee::open(&app, &account, target).await?;
     employee.expect(&input.issuer, &input.subject)?;
     let book = employee.read().await?;
+    let endpoint = [(input.service_id.as_str(), input.endpoint_id.as_str())];
+    staffing::service_access(&app, &account, &employee.target, &endpoint, false).await?;
     if input.revision != book.revision {
         return Err(CONFLICTING);
     }
@@ -709,5 +763,51 @@ pub(super) async fn check(
             _ => RESTRICTED,
         });
     }
+    staffing::service_access(&app, &account, &employee.target, &endpoint, false).await?;
     Ok(Json(view))
+}
+
+// verus-boundary 7e3388b481e9a70bf7a8c2092a3562c54a154fea294c7faf5e0f7363f929c68e Read the same reference, live NyxID operation scopes and Guild first identity as the employee check. Never attach a key during staffing.
+pub(super) async fn covers(
+    app: &App,
+    account: &CompanyAccount,
+    org: &str,
+    workspace: &str,
+    agent: &str,
+    requirements: &[staffing::ServiceRequirement],
+) -> Result<bool> {
+    if requirements.is_empty() {
+        return Ok(true);
+    }
+    let e = Employee::open(app, account, (org.into(), workspace.into(), agent.into())).await?;
+    let v = e.view(app, e.read().await?, false).await?;
+    if matches!(v.state, KeyState::Unconfirmed) {
+        return Err(UNCERTAIN);
+    }
+    let Some(KeyChange::Assign { grant }) = v.receipt.as_ref().map(|r| &r.update.change) else {
+        return Ok(false);
+    };
+    Ok(matches!(v.state, KeyState::Verified)
+        && requirements.iter().all(|needed| {
+            grant.access.iter().any(|a| {
+                a.service_id == needed.service_id && a.endpoint_ids.contains(&needed.endpoint_id)
+            })
+        }))
+}
+
+// verus-boundary df73d8145a4c393acf1b2c6459972f8ca7bc5cbca8e8c8ed2712a9cb1c2baf83 Report only whether the local employee grant is revoked and no delivery remains pending. This is not a provider-side revocation receipt.
+pub(super) async fn closed(
+    app: &App,
+    account: &CompanyAccount,
+    org: &str,
+    workspace: &str,
+    agent: &str,
+) -> Result<bool> {
+    let e = Employee::open(app, account, (org.into(), workspace.into(), agent.into())).await?;
+    let book = e.read().await?;
+    Ok(book.pending.is_none()
+        && book
+            .journal
+            .last()
+            .is_none_or(|r| matches!(r.update.change, KeyChange::Revoke)))
 }
