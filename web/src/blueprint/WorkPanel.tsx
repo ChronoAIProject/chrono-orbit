@@ -258,7 +258,7 @@ function compareValues(view: StudioView, a: Record<string, unknown>, b: Record<s
 }
 
 function FieldComparison({differences, t, labels}: {
-  differences: ReturnType<typeof compareValues>; t: Labels; labels: [string, string]
+  differences: {field:{key:string;label:string}; first:unknown; second:unknown; changed:boolean}[]; t: Labels; labels: [string, string]
 }) {
   const [onlyChanges, setOnlyChanges] = useState(false)
   const count = differences.filter(d => d.changed).length
@@ -295,6 +295,7 @@ function ListComparison({view, owner, revision, t, locate, label}: {
   const active = selected ?? new Set(records.map(r => r.id))
   const current = recordList(view,owner,match,selected)
   const changes = base && current && compareLists(base.list,current)
+  const stateName = (state:string) => view.captions?.states.get(state) ?? state
   const labels = {added:t.deskAdded,removed:t.deskRemoved,changed:t.deskEdited,same:t.deskEqual}
   const visible = changes?.filter(item => filter ? item.kind === filter : item.kind !== 'same')
   return <section className="desk-compare-rows desk-lists">
@@ -348,16 +349,22 @@ function ListComparison({view, owner, revision, t, locate, label}: {
       </div>
       {changes.some(item => item.kind!=='same') && <p className="desk-list-warning"><ClipboardCheck size={16}/>{t.deskCheckAgain}</p>}
       {!visible?.length && <small role="status">{filter ? t.deskNoMatches : t.deskNoDifferences}</small>}
-      {visible?.map(({key,before,after,kind})=><details key={key} className={'desk-list-item is-'+kind}>
-        <summary><b>{labels[kind]}</b><span>{key}</span><ChevronDown size={15}/></summary>
+      {visible?.map(({key,before,after,kind})=><details key={JSON.stringify([before?.id,after?.id])} className={'desk-list-item is-'+kind}>
+        <summary><b>{labels[kind]}</b><span>{key}
+          {before && after && before.state !== after.state && <strong> · {stateName(before.state)} → {stateName(after.state)}</strong>}
+        </span><ChevronDown size={15}/></summary>
         <div className="desk-row-count">
           {before && <span>{t.deskPinned} · {before.id}</span>}
           {before && after && before.id!==after.id && <strong>{t.deskReplaced}</strong>}
           {after && <button type="button" onClick={()=>locate(after.id)}>{t.deskSource} · {after.id}<ArrowUpRight size={14}/></button>}
         </div>
         {before && after
-          ? <FieldComparison differences={compareValues(view,before.values,after.values)} t={t} labels={[t.deskPinned,t.deskCurrentList]}/>
-          : <Values view={view} layout={null} values={(before ?? after)!.values}/>}
+          ? <FieldComparison differences={[
+              {field:{key:'$state',label:t.deskListState},first:stateName(before.state),second:stateName(after.state),changed:before.state!==after.state},
+              ...compareValues(view,before.values,after.values)
+            ]} t={t} labels={[t.deskPinned,t.deskCurrentList]}/>
+          : <><small>{t.deskListState} · {stateName((before ?? after)!.state)}</small>
+            <Values view={view} layout={null} values={(before ?? after)!.values}/></>}
       </details>)}
     </>}
   </section>

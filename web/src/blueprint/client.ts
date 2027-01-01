@@ -601,7 +601,7 @@ export function approvedWork(run: FlowRun) {
       Number.isSafeInteger(a.fence) && a.fence>0 && citesInput(work.request,a.source)) return a
 }
 
-type ListRow = { id: string; values: Record<string, unknown> }
+type ListRow = { id: string; state: string; values: Record<string, unknown> }
 type RecordList = { scope: string; rows: Map<string, ListRow> }
 
 // Project before taking a copy. A visible label, row position or total is never an identity.
@@ -618,7 +618,7 @@ export function recordList(view: StudioView, owner: string, match: string, selec
     const values = Object.fromEntries(view.columns.filter(f => Object.hasOwn(source,f.key)).map(f => [f.key,source[f.key]]))
     const key = match ? values[match] : row.id
     if (typeof key !== 'string' || !key.trim() || rows.has(key)) return null
-    rows.set(key,{id:row.id, values})
+    rows.set(key,{id:row.id, state:row.state, values})
   }
   if (selected && rows.size !== selected.size) return null
   return {scope:JSON.stringify([owner,view.version,view.key,view.object.key,view.columns.map(f => f.key),match]),rows}
@@ -626,12 +626,26 @@ export function recordList(view: StudioView, owner: string, match: string, selec
 
 export function compareLists(first: RecordList, second: RecordList) {
   if (first.scope !== second.scope) return null
-  return [...new Set([...first.rows.keys(), ...second.rows.keys()])].map(key => {
-    const before = first.rows.get(key), after = second.rows.get(key)
+  const beforeIds = new Set([...first.rows.values()].map(row => row.id))
+  const afterKeysById = new Map([...second.rows].map(([key, row]) => [row.id, key]))
+  const remaining = new Map(second.rows)
+  function difference(key: string, before?: ListRow, after?: ListRow) {
     const kind = !before ? 'added' : !after ? 'removed' :
-      before.id !== after.id || changedPaths(before.values,after.values).length ? 'changed' : 'same'
+      before.id !== after.id || before.state !== after.state || changedPaths(before.values,after.values).length ? 'changed' : 'same'
     return {key, before, after, kind} as const
-  })
+  }
+  const changes = []
+  for (const [key, before] of first.rows) {
+    // Keep a surviving record paired by ID. A matching value may have moved
+    // to a different row, and can only pair a removal with an addition.
+    const sameId = afterKeysById.get(before.id)
+    const match = second.rows.get(key)
+    const afterKey = sameId ?? (match && !beforeIds.has(match.id) ? key : undefined)
+    const after = afterKey === undefined ? undefined : remaining.get(afterKey)
+    if (afterKey !== undefined) remaining.delete(afterKey)
+    changes.push(difference(afterKey ?? key,before,after))
+  }
+  return changes.concat([...remaining].map(([key, after]) => difference(key,undefined,after)))
 }
 
 export function studioRequest(view: StudioView, id: string, label: string, key: string): Change | undefined {

@@ -54,6 +54,30 @@ test('comparison never chooses a different scope, missing reference, duplicate o
   assert.equal(recordList(view,'company',''),null)
 })
 
+test('a surviving ID keeps its history when keys swap, move or get reused', () => {
+  const view = listView()
+  const original = recordList(view,'company','ref')!
+  view.rows[0].values.ref = 'b'
+  view.rows[1].values.ref = 'a'
+  const compare = () => compareLists(original,recordList(view,'company','ref')!)!
+    .map(({before,after,kind}) => [before?.id,after?.id,kind])
+  assert.deepEqual(compare(), [['a','a','changed'],['b','b','changed'],['c','c','same']])
+  view.rows[1].id = 'next'
+  assert.deepEqual(compare(), [['a','a','changed'],['b',undefined,'removed'],['c','c','same'],[undefined,'next','added']])
+  view.rows[0].values.ref = 'other'
+  view.rows[1].values.ref = 'b'
+  assert.deepEqual(compare(), [['a','a','changed'],['b','next','changed'],['c','c','same']])
+})
+
+test('a state transition alone requires review even with identical visible columns', () => {
+  const view = listView()
+  const original = recordList(view,'company','ref')!
+  view.rows[0].state = 'ready'
+  const [change] = compareLists(original,recordList(view,'company','ref')!)!
+  assert.deepEqual([change.kind,change.before?.state,change.after?.state], ['changed','new','ready'])
+  assert.deepEqual(change.before?.values,change.after?.values)
+})
+
 test('company and account are explicit and ambiguous writes use the original scoped receipt', async () => {
   const paths: string[] = []
   const op: Pending = { key: 'original-key', body: { expectedRevision: 3, change: { kind: 'publish', draft: 3 } } }
