@@ -5,6 +5,7 @@ mod backend_policy;
 mod blueprint;
 mod budget;
 mod budget_policy;
+mod capacity_policy;
 mod catalog;
 mod chart_policy;
 mod companies;

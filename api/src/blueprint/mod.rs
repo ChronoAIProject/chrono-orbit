@@ -70,6 +70,7 @@ use accounting::*;
 pub(crate) mod accounting_tests;
 mod strategy;
 use strategy::*;
+pub(crate) use strategy::{capacity_basis, CapacityBasis};
 #[cfg(test)]
 #[path = "../../tests/blueprint_strategy.rs"]
 pub(crate) mod strategy_tests;

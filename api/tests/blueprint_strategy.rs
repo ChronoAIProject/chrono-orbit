@@ -21,6 +21,21 @@ pub(crate) fn plan() -> Value {
     root["readings"] = json!([{"event":"shipment1","value":10,"department":"sales"},{"event":"shipment1","value":10,"department":"ops"},{"event":"shipment2","value":20,"department":"ops"}]);
     json!({"expectedRevision":4,"edition":4,"base":null,"plan":{"year":2027,"framework":"OKR","mission":"Delivery","customer":"retail","assumption":"high demand","evidence":"survey 01","gap":"staff","demand":10,"currency":"USD","capitalMinor":2000,"riskLimit":2,"goals":[root,goal("local",Some("speed"))],"projects":[project("safety","speed","risk",true,0,0),project("grow","local","sales",false,5,4),project("repair","speed","ops",false,20,0)]}})
 }
+pub(crate) fn capacity_seed(subject: &str, year: i32) -> mongodb::bson::Document {
+    let mut d = mandate();
+    d["controls"]["rules"][0]["grants"][0]["subject"] = json!(subject);
+    d["controls"]["rules"][0]["grants"][0]["objects"] = json!([year.to_string()]);
+    let mut w = founded(d);
+    let mut c = plan();
+    c["plan"]["demand"] = json!(120);
+    c["plan"]["year"] = json!(year);
+    for g in c["plan"]["goals"].as_array_mut().unwrap() {
+        g["due"] = json!(format!("{year}-12-31"));
+    }
+    w.freeze_plan(subject, "admin", serde_json::from_value(c).unwrap(), 110)
+        .unwrap();
+    mongodb::bson::serialize_to_document(&w).unwrap()
+}
 fn save(w: &mut Workspace, v: Value) -> Outcome<Receipt> {
     w.freeze_plan(OWNER, "member", serde_json::from_value(v).unwrap(), 110)
 }
