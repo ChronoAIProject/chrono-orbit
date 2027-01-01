@@ -1,15 +1,23 @@
 //! Company-bound offers. Public trust anchors come from deployment, never from a proposal.
 use super::*;
+#[path = "consulting.rs"]
+mod consulting;
+#[cfg(test)]
+pub(crate) use consulting::ENGAGEMENT_AT as PROJECT_TEST_TIME;
+pub(super) use consulting::*;
 #[path = "delivery.rs"]
 mod delivery;
 #[path = "subscription.rs"]
 mod subscription;
+#[path = "support.rs"]
+mod support;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 pub(super) use delivery::*;
 use ring::signature::{UnparsedPublicKey, ED25519};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 pub(super) use subscription::*;
+pub(super) use support::*;
 use utoipa::ToSchema;
 
 const INVALID: Failure = Failure::Conflict("offer_conflict");
@@ -24,12 +32,14 @@ struct Mandate {
     party: String,
     subject: String,
     public_key: String,
+    #[serde(default)]
+    support_reader: Option<String>,
     start: u64,
     until: u64,
 }
 pub(crate) struct Signatories(Vec<Mandate>);
 impl Signatories {
-    // verus-boundary d5a7a5b0c6c0064b2688bf2d00b0829e0dd4c7418e8791fb74129e4141190037 Decodes only deployment-provided public keys. Invalid entries fail startup and an empty set disables execution.
+    // verus-boundary b623b06647295444274de1c7eed58dfe9b69b77a247949cf8b173f7968c77b05 Decodes only deployment-provided public keys. Invalid entries fail startup and an empty set disables execution.
     pub(crate) fn read(env: &crate::Settings) -> Result<Self, Box<dyn std::error::Error>> {
         let rows: Vec<Mandate> = env
             .get("ORBIT_CONTRACT_SIGNERS")
@@ -41,6 +51,7 @@ impl Signatories {
                 || !label(&row.organization)
                 || !label(&row.party)
                 || !label(&row.subject)
+                || row.support_reader.as_deref().is_some_and(|s| !label(s))
                 || row.start >= row.until
                 || STANDARD.decode(&row.public_key)?.len() != 32
             {

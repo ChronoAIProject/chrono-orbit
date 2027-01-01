@@ -1,3 +1,5 @@
+#[path = "fulfillment.rs"]
+mod fulfillment;
 use super::*;
 use staffing::uuid;
 
@@ -413,6 +415,10 @@ async fn operations_undelivered_waybill_retries_partial_returns_and_recall() {
     assert_eq!(rows[0]["inTransit"], 0);
     assert_eq!(rows[1]["quarantined"], 1);
     assert_eq!(rows[1]["scrapped"], 1);
+    assert_eq!(
+        v["stock"]["recalls"][0]["affectedOrders"],
+        json!(["one", "three", "two"])
+    );
     assert_eq!(v["stock"]["counts"][0]["book"], 1);
     println!("operations-stock {v}");
     app.store.db.drop().await.unwrap();
@@ -646,6 +652,70 @@ async fn operations_assets_use_activated_template_licence_and_independent_creden
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn operations_fulfillment_needs_a_real_receipt_even_when_the_lot_name_matches() {
+    let (_n, app, _, h, _, p) = setup().await;
+    let (status,_,v)=call(&app,M::POST,&p,h,action(0,FOUNDER,json!({"kind":"startLot","batch":"order","instance":"same","schedule":1,"purchase":"po","lot":"same","quantity":2,"record":"picked"}))).await;
+    app.store.db.drop().await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{v}");
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn operations_recall_covers_reserved_and_in_transit_without_accepting_a_sale() {
+    let (_n, app, _, h, g, _) = setup().await;
+    let mut b = Floor::new(&app, &h, &g);
+    b.release(&["in-flight", "allocated"]).await;
+    b.change(false, reserve("in-flight", "order1", "first"), 200)
+        .await;
+    b.change(false, reserve("allocated", "order2", "second"), 200)
+        .await;
+    b.change(
+        false,
+        json!({"kind":"ship","serial":"in-flight","order":"order1","waybill":"way"}),
+        200,
+    )
+    .await;
+    b.change(true,json!({"kind":"trace","serial":"in-flight","order":"order1","waybill":"way","record":"carrier"}),200).await;
+    b.change(
+        true,
+        json!({"kind":"recall","batch":"P","reason":"unsafe","record":"stop"}),
+        200,
+    )
+    .await;
+    b.change(
+        true,
+        json!({"kind":"sign","waybill":"way","record":"accept"}),
+        409,
+    )
+    .await;
+    b.change(
+        false,
+        json!({"kind":"ship","serial":"allocated","order":"order2","waybill":"way2"}),
+        409,
+    )
+    .await;
+    b.change(
+        true,
+        json!({"kind":"refuse","waybill":"way","record":"refused"}),
+        200,
+    )
+    .await;
+    b.change(
+        true,
+        json!({"kind":"return","waybill":"way","warehouse":"west","record":"returned"}),
+        200,
+    )
+    .await;
+    let v = b.read().await;
+    assert_eq!(
+        v["stock"]["recalls"][0]["affectedOrders"],
+        json!(["order1", "order2"])
+    );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn operations_paused_keeps_receipts_but_cannot_issue_or_reserve() {
     let (_n, app, _, h, _, path) = setup().await;
     let make = action(0, FOUNDER, route(false));
@@ -654,6 +724,8 @@ async fn operations_paused_keeps_receipts_but_cannot_issue_or_reserve() {
     assert_eq!(initial, expect(&app, M::POST, &path, &h, make, 200).await);
     for change in [
         begin("lot", 1, "pulp", 10),
+        json!({"kind":"startLot","batch":"order","instance":"same","schedule":1,"purchase":"po","lot":"same","quantity":2,"record":"picked"}),
+        json!({"kind":"exchange","waybill":"previous","serial":"refused","replacement":"next","record":"exchange"}),
         reserve("one", "order", "buyer"),
     ] {
         let e = expect(&app, M::POST, &path, &h, action(1, FOUNDER, change), 409).await;

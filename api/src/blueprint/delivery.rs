@@ -170,7 +170,7 @@ impl QuoteRecord {
     }
 }
 impl Workspace {
-    // verus-boundary 9eee516498c530ce111a8de65dd301a1cc3c8469a136cf5de506e14b2f525661 Route a delivery under a current signed order. Validate the ledger, calendar, prerequisite and actor before starting work. Customer receipts use the deployment's buyer mandate only.
+    // verus-boundary b2035ede433912716cf7a051c3bbd45f0358a44b0c4a7328b58a32141db00502 Route a delivery under a current signed order. Validate the ledger, calendar, prerequisite and actor before starting work. Customer receipts use the deployment's buyer mandate only.
     pub(super) fn deliver(
         &mut self,
         db: &Ledger<'_>,
@@ -297,21 +297,8 @@ impl Workspace {
                     .find(|run| Some(&run.id) == b.run.as_ref())
                     .ok_or(BLOCKED)?;
                 let p = run.reports.last().ok_or(BLOCKED)?;
-                let mut fields = p.evidence.split(':');
-                let (Some("guild"), Some(workspace), Some(revision), Some(hash), None) = (
-                    fields.next(),
-                    fields.next(),
-                    fields.next(),
-                    fields.next(),
-                    fields.next(),
-                ) else {
-                    return Err(BLOCKED);
-                };
+                let hash = p.result_digest().ok_or(BLOCKED)?;
                 if !label(&evidence)
-                    || !label(workspace)
-                    || !revision.parse::<i64>().is_ok_and(|n| n > 0)
-                    || hash.len() != 64
-                    || !hash.bytes().all(|x| x.is_ascii_hexdigit())
                     || !policy::inspected(
                         run.result == Some(true),
                         p.state == DispatchState::Completed,
@@ -420,5 +407,23 @@ impl Workspace {
             }
         }
         Ok(())
+    }
+}
+
+impl DeliveryBook {
+    // verus-boundary c0ff38e159e504eecbd614fbde102da12c1c48cded51ad7bd8ca57a959f6798f Bind project close to signed acceptance on each line and the same order's completed handover, without exporting customer evidence.
+    pub(super) fn consulting_handover(&self, order: i64, q: &QuoteRecord) -> bool {
+        self.eligible(order, q.total).is_ok_and(|(n, sum)| {
+            policy::handover_allowed(
+                q.terms.deliverables.iter().all(|x| self.ready(order, x)),
+                q.terms.deliverables.len(),
+                n,
+                sum,
+                q.total,
+                self.handovers
+                    .iter()
+                    .any(|h| h.order == order && h.eligible_total == sum),
+            )
+        })
     }
 }

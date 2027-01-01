@@ -115,10 +115,16 @@ pub struct Operation {
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Workspace {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) editorial: Option<super::EditorialBook>,
     #[serde(default)]
     pub market: super::MarketBook,
     #[serde(default)]
     pub sales: super::SalesBook,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub support: Vec<super::SupportCase>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub releases: Vec<super::Rollout>,
     #[serde(default)]
     pub delivery: super::DeliveryBook,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -156,6 +162,8 @@ pub struct Workspace {
 #[serde(rename_all = "camelCase")]
 pub struct BlueprintSnapshot {
     sales: super::SalesBook,
+    support: super::SupportView,
+    software: super::SoftwareView,
     delivery: super::DeliveryBook,
     subscriptions: Option<Vec<super::ServiceStatus>>,
     services: Vec<super::ServiceEvent>,
@@ -479,8 +487,11 @@ impl Workspace {
         Ok(receipt)
     }
 
-    // verus-boundary 40660227ee3553604f37fd05fa5a4e26eae745ba0682d2dddb8df8684e89b54e Maps policy::open_plan to owned pending request ids, and policy::view_member to the rows and state counts.
-    pub fn snapshot(self, author: &str) -> BlueprintSnapshot {
+    // verus-boundary d46785b6f54e5c3ba5373817ab983c62886f2ccc0b90cd38b60582f45ea5c5e8 Maps policy::open_plan to owned pending request ids, and policy::view_member to the rows and state counts.
+    pub fn snapshot(mut self, author: &str) -> BlueprintSnapshot {
+        let at = crate::identity::now();
+        let software = self.software_view(author, at);
+        let support = self.support_view(author, at);
         let published = self.published();
         let mut views = Vec::new();
         if let Some(version) = published {
@@ -517,6 +528,8 @@ impl Workspace {
             }
         }
         BlueprintSnapshot {
+            support,
+            software,
             revision: self.revision,
             pending_plans: self
                 .plans
@@ -531,7 +544,7 @@ impl Workspace {
                 .map(|p| p.id)
                 .collect(),
             published: published.map(|v| v.revision),
-            subscriptions: self.service_views(crate::identity::now()),
+            subscriptions: self.service_views(at),
             services: self.services,
             market: self.market,
             sales: self.sales,

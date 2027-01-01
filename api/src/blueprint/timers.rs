@@ -148,11 +148,31 @@ impl Workspace {
             instance: None,
         }))
     }
-    // verus-boundary fccb1c18072ef567ce9497a353974288865d639ba95a2f75588a7d9f29aa0ad9 Maps the timer's observed MongoDB revision to policy::next_revision before committing a single wake.
+    // verus-boundary 4be51d032911dcd229105693abddd0c745aa47e753fe1e04f3f15c097bf3eaf1  Project the earlier workflow or service deadline into the existing shared Mongo clock.
+    pub(super) fn next_wake(&self) -> Option<u64> {
+        self.workflows
+            .next_due()
+            .into_iter()
+            .chain(self.support_due())
+            .min()
+    }
+    // verus-boundary 5cfe2d074675dfea4612a55569e46a36678024503b48f551ff3c9e8efc8fac0b Maps the timer's observed MongoDB revision to policy::next_revision before committing a single wake.
     pub(super) fn fire_once(&mut self, expected: i64, due: u64, at: u64) -> Outcome<Receipt> {
         let revision = policy::next_revision(self.revision, expected)
             .ok_or(Failure::Conflict("revision_conflict"))?;
-        let receipt = self.workflows.fire(due, at, revision)?;
+        if !policy::time_due(self.next_wake() == Some(due), due, at) {
+            return Err(Failure::Conflict("clock_changed"));
+        }
+        let receipt = if self.support_due() == Some(due) {
+            self.escalate_support(at);
+            Receipt {
+                revision,
+                version: revision,
+                instance: None,
+            }
+        } else {
+            self.workflows.fire(due, at, revision)?
+        };
         self.revision = revision;
         Ok(receipt)
     }

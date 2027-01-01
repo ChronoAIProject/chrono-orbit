@@ -237,7 +237,7 @@ impl Ledger<'_> {
         Ok(())
     }
 
-    // verus-boundary 34884a9bcdf4286bd77f5fe2779c6cc58b8b7960d6b227d6c7fb62f74402a41f Serializes the candidate for fits_workspace and checks the scoped effect hold before CAS. An operation replay precedes live budget checks and recovers uncertain commits.
+    // verus-boundary ce33cb977eb997ab28d2f2711b01d1aefd489412124ea3981d77b29bf8f42b19 Serializes the candidate for fits_workspace and checks the scoped effect hold before CAS. An operation replay precedes live budget checks and recovers uncertain commits.
     pub(super) async fn transact_funded(
         &self,
         key: &str,
@@ -265,7 +265,7 @@ impl Ledger<'_> {
         let mut row = bson::serialize_to_document(&ledger).map_err(|_| Failure::Unavailable)?;
         version_roles(&mut row, true)?;
         row.insert("_id", self.tenant());
-        if let Some(at) = ledger.workflows.next_due() {
+        if let Some(at) = ledger.next_wake() {
             row.insert("wakeAt", at as i64);
         }
         if !super::policy::fits_workspace(

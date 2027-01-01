@@ -298,3 +298,51 @@ async fn blueprint_bank_debit_lost_ack_only_original_probe_then_reconcile_bounce
     );
     store.db.drop().await.unwrap()
 }
+
+#[test]
+fn support_matches_only_the_same_claim_approval_and_outgoing_posting() {
+    for route in ["syntheticRefund", "syntheticDebit", "syntheticBounce"] {
+        let mut entry = expense("expense");
+        entry["document"] = json!("support-7");
+        let mut w = init(entry);
+        step(&mut w, OWNER, request(route)).unwrap();
+        let resolve = |w: &Workspace| {
+            w.check_refund(11, 7, "supplier", "contract1", "USD", 1000)
+                .unwrap()
+                .1
+        };
+        assert!(w
+            .check_refund(11, 7, "another", "contract1", "USD", 1000)
+            .is_none());
+        assert!(w
+            .check_refund(11, 8, "supplier", "contract1", "USD", 1000)
+            .is_none());
+        assert!(w
+            .check_refund(11, 7, "supplier", "other", "USD", 1000)
+            .is_none());
+        assert!(!resolve(&w).approved);
+        step(&mut w, R, approve()).unwrap();
+        assert!(resolve(&w).approved && !resolve(&w).paid);
+        step(&mut w, OWNER, send()).unwrap();
+        assert!(!resolve(&w).confirmed);
+        let order = w.settlements[0].orders[0].clone();
+        let proof = BankProof {
+            lines: order.simulated_lines().unwrap(),
+            order,
+        };
+        w.settle(
+            CHECK,
+            "member",
+            cmd(13, json!({"kind":"probe","order":11})),
+            120,
+            Some(proof),
+        )
+        .unwrap();
+        assert!(resolve(&w).confirmed && !resolve(&w).posted);
+        clear(&mut w, "bank:11:debit");
+        let status = resolve(&w);
+        assert!(status.synthetic && status.posted && !status.paid);
+        assert_eq!(status.reversed, route != "syntheticDebit");
+        println!("support refund {route} {status:?}")
+    }
+}

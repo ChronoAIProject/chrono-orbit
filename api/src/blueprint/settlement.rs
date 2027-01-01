@@ -1016,3 +1016,96 @@ pub(super) async fn settlement_write(
     }
     Ok(Json(receipt))
 }
+
+/// Only a matching outbound transfer can be evidence for a customer claim.
+/// A bank "refund" in #47 returns the original debit to us.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RefundCheck {
+    pub round: i64,
+    pub payment: i64,
+    pub approved: bool,
+    pub confirmed: bool,
+    pub posted: bool,
+    pub reversed: bool,
+    pub synthetic: bool,
+    pub paid: bool,
+}
+impl Workspace {
+    // verus-boundary 85fa70d7d4791889428609185a5a053853442571980f1c70fff6b1e720323031 Resolve the retained charge, current approval, bank line and posted voucher via #47 match_order and customer_paid. No account, grant or bank reference leaves finance.
+    pub(super) fn check_refund(
+        &self,
+        id: i64,
+        round: i64,
+        party: &str,
+        contract: &str,
+        currency: &str,
+        total: u64,
+    ) -> Option<(u32, RefundCheck)> {
+        let (book, p) = self.settlements.iter().find_map(|b| {
+            b.orders
+                .iter()
+                .find(|o| o.maker.revision == id)
+                .map(|o| (b, o))
+        })?;
+        let j = self.journals.iter().find(|j| j.year == book.year)?;
+        let charge = j.active_entries().find(|v| v.id() == p.invoice)?;
+        let JournalEvent::Charge {
+            category,
+            beneficiary,
+            account,
+            document,
+            contract: agreement,
+            gross,
+            ..
+        } = &charge.input.entry
+        else {
+            return None;
+        };
+        if !policy::claim_matches(
+            !p.inbound && *category == ChargeKind::Expense,
+            document == &format!("support-{round}") && agreement == contract,
+            party == beneficiary && matches_account(p, party, account) && p.amount == *gross,
+            p.currency == currency,
+            *gross,
+            total,
+            p.maker.revision > round && charge.id() > round,
+        ) {
+            return None;
+        }
+        let approved = p.approval.is_some() && (!p.review_required || p.review.is_some());
+        let confirmed = p.sent.is_some() && p.checked.is_some();
+        let mut lines = book
+            .statements
+            .iter()
+            .filter(|m| m.line.data.order == id && m.line.kind == BankKind::Debit);
+        let debit = lines.next();
+        let matched =
+            lines.next().is_none() && debit.is_some_and(|m| book.match_order(m) == Some(p));
+        let posted = debit.is_some_and(|m| {
+            book.paid(j, m) && j.active_entries().any(|v| {
+                Some(v.id()) == m.voucher && matches!(v.input.entry,
+                    JournalEvent::Payout { charge, amount } if charge == p.invoice && amount == p.amount)
+            })
+        });
+        let reversed = book.statements.iter().any(|m| {
+            m.line.data.order == id && matches!(m.line.kind, BankKind::Refund | BankKind::Bounce)
+        });
+        let synthetic = p.route != BankRoute::Application;
+        Some((
+            book.year,
+            RefundCheck {
+                round,
+                payment: id,
+                approved,
+                confirmed,
+                posted,
+                reversed,
+                synthetic,
+                paid: policy::customer_paid(
+                    matched, approved, confirmed, posted, reversed, synthetic,
+                ),
+            },
+        ))
+    }
+}

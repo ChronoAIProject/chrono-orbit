@@ -3,6 +3,9 @@ use super::*;
 use crate::operations_policy as rule;
 use mongodb::bson;
 use std::collections::BTreeSet;
+mod fulfillment;
+pub(super) use fulfillment::check_return;
+use fulfillment::*;
 mod assets;
 mod production;
 use assets::*;
@@ -23,6 +26,26 @@ const STOPPED: ApiError = ApiError(StatusCode::CONFLICT, "production_stopped");
     deny_unknown_fields
 )]
 enum PlantAction {
+    StartLot {
+        batch: String,
+        instance: String,
+        schedule: i64,
+        purchase: String,
+        lot: String,
+        quantity: u32,
+        record: String,
+    },
+    Exchange {
+        waybill: String,
+        serial: String,
+        replacement: String,
+        record: String,
+    },
+    OutsideProof {
+        batch: String,
+        supplier: String,
+        record: String,
+    },
     Offer {
         asset: String,
         owner: String,
@@ -215,6 +238,9 @@ struct PlantCommand {
 struct PlantReceipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     facility: Option<FacilityBasis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(ignore)]
+    allocation: Option<IssuedLot>,
     input: PlantCommand,
     revision: i64,
     at: u64,
@@ -251,13 +277,16 @@ fn named(v: &str) -> bool {
     crate::budget_policy::reference(v.len(), v.trim() == v && !v.chars().any(char::is_control))
 }
 impl PlantAction {
-    // verus-boundary 8ac623d7f655ea1b952bf6f5040df5b4fe21e3889af0355be04f3ad45a59bae5 Each physical receipt is allocated once, including across production and safety decisions.
+    // verus-boundary 1cd8c9d82fc4b2c6a6baf489738948ec734269ab8925782475294300686ce567 Each physical receipt is allocated once, including across production and safety decisions.
     fn evidence(&self) -> Option<&str> {
         use PlantAction::*;
         match self {
             Reserve { .. } | Unreserve { .. } | Ship { .. } => None,
             Route { .. } => None,
-            Offer { record, .. }
+            StartLot { record, .. }
+            | Exchange { record, .. }
+            | OutsideProof { record, .. }
+            | Offer { record, .. }
             | AcceptAsset { record, .. }
             | Book { record, .. }
             | Hazard { record, .. }
@@ -301,7 +330,7 @@ impl OperationsBook {
             None => Ok(None),
         }
     }
-    // verus-boundary ceda608fe14428d677e2f4d146a47fe6fd498387f8d1d5b14fbba2e122ab1502 All live decisions and referenced evidence belong to one scoped revision. A rejected operation discards the entire candidate value.
+    // verus-boundary 5d75dbb920c461b9c76bb88e8d48401edd50c78a8735bb9b2a1fa965d813f31a All live decisions and referenced evidence belong to one scoped revision. A rejected operation discards the entire candidate value.
     async fn apply(&mut self, a: &Actor<'_>, c: PlantCommand) -> Result<PlantReceipt> {
         if !crate::chart_policy::current(c.expected_revision, self.revision) {
             return Err(CONFLICT);
@@ -320,7 +349,20 @@ impl OperationsBook {
         }
         let at = identity::now();
         let mut basis = None;
+        let mut allocation = None;
+        self.order_check(a, &c)?;
         match &c.change {
+            PlantAction::StartLot { .. } => {
+                let (lot, issue) = self.issue(a, &c).await?;
+                basis = self
+                    .facilities
+                    .admit(&self.production, a, &issue, at)
+                    .await?;
+                self.production.change(a, &issue, at).await?;
+                allocation = Some(lot);
+            }
+            PlantAction::OutsideProof { .. } => (),
+            PlantAction::Exchange { .. } => self.exchange(a, &c, at)?,
             PlantAction::Intake { .. }
             | PlantAction::Transfer { .. }
             | PlantAction::Arrive { .. }
@@ -351,6 +393,7 @@ impl OperationsBook {
         self.revision += 1;
         let r = PlantReceipt {
             facility: basis,
+            allocation,
             input: c,
             revision: self.revision,
             at,
@@ -368,7 +411,7 @@ async fn load(rows: &Collection<Document>, id: &Document) -> Result<OperationsBo
         .await?
         .unwrap_or_default())
 }
-// verus-boundary aef8a8a71e293eb3e7c4fabb14fcf6e2c4069196864118fb1f6a21af70c4a683 Store the state and its exact receipt together. An ambiguous acknowledgment is resolved from the original journal without issuing a replacement operation.
+// verus-boundary 914bb3be537e94db343fb51a896e7510f7ce1113e4dd50cc0b7591f40f864fcb Store the state and its exact receipt together. An ambiguous acknowledgment is resolved from the original journal without issuing a replacement operation.
 async fn save(a: &Actor<'_>, b: &OperationsBook, r: PlantReceipt) -> Result<PlantReceipt> {
     let rows = a.app.store.durable_collection("companyOperations");
     let id = tenant(&a.m.issuer, &a.m.organization_id);
@@ -384,7 +427,12 @@ async fn save(a: &Actor<'_>, b: &OperationsBook, r: PlantReceipt) -> Result<Plan
         return Err(DENIED);
     }
     let old = r.input.expected_revision;
-    if let Some(basis) = &r.facility {
+    let blueprint = r
+        .allocation
+        .as_ref()
+        .map(|v| v.blueprint)
+        .or_else(|| r.facility.as_ref().map(|v| v.revision));
+    if let Some(revision) = blueprint {
         use mongodb::options::{Acknowledgment, WriteConcern};
         let db = &a.app.store.db;
         let mut session = db.client().start_session().await?;
@@ -393,7 +441,13 @@ async fn save(a: &Actor<'_>, b: &OperationsBook, r: PlantReceipt) -> Result<Plan
             .journal(true)
             .build();
         session.start_transaction().write_concern(concern).await?;
-        crate::blueprint::guard_revision(a.app, a.m, &mut session, basis.revision).await?;
+        if r.facility.as_ref().is_some_and(|v| v.revision != revision) {
+            return Err(CONFLICT);
+        }
+        crate::blueprint::guard_revision(a.app, a.m, &mut session, revision).await?;
+        if let Some(v) = &r.allocation {
+            v.guard(a, &mut session).await?;
+        }
         let w = db
             .collection::<Document>("companyOperations")
             .replace_one(doc! {"_id":&id,"revision":old}, row)
@@ -403,7 +457,10 @@ async fn save(a: &Actor<'_>, b: &OperationsBook, r: PlantReceipt) -> Result<Plan
         if w.modified_count != 1 && w.upserted_id.is_none() {
             return Err(CONFLICT);
         }
-        if identity::now() >= basis.until {
+        if r.facility
+            .as_ref()
+            .is_some_and(|v| identity::now() >= v.until)
+        {
             session.abort_transaction().await?;
             return Err(STOPPED);
         }
@@ -428,7 +485,7 @@ async fn save(a: &Actor<'_>, b: &OperationsBook, r: PlantReceipt) -> Result<Plan
 }
 #[derive(OpenApi)]
 #[openapi(
-    paths(read, update),
+    paths(read, update, fulfillment::report),
     components(schemas(
         OperationsView,
         OperationsBook,
@@ -459,34 +516,48 @@ async fn save(a: &Actor<'_>, b: &OperationsBook, r: PlantReceipt) -> Result<Plan
         Disposal,
         FacilityBasis,
         ResourceNotice,
+        RawLot,
+        OrderTerms,
+        OrderPlan,
+        LotBalance,
+        Fulfillment,
+        crate::blueprint::Deferral,
         VerifiedWork
     ))
 )]
 pub(crate) struct OperationsApi;
-// verus-boundary 515928e1643d518067a9c04a514e1e226fee0d785406417924d9db88116a6d29 Limit one command and expose a single company operations endpoint for both identities.
+// verus-boundary 59cb9d9b0dbdbe11abab67467d1c4bfc340f7f0c93a10a8b9bd40c218c538596 Limit one command and expose a single company operations endpoint for both identities.
 pub(super) fn routes() -> Router<App> {
     Router::new()
         .route(
             "/api/v1/companies/{organization}/operations",
             get(read).post(update),
         )
+        .route(
+            "/api/v1/companies/{organization}/operations/fulfillment/{instance}",
+            get(fulfillment::report),
+        )
         .layer(axum::extract::DefaultBodyLimit::max(32768))
 }
 #[utoipa::path(get,path="/api/v1/companies/{organization}/operations",operation_id="getCompanyOperations",
  params(("organization"=String,Path)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),
  responses((status=200,body=OperationsView),(status=401,description="Sign in"),(status=403,description="Management required"),(status=404,description="Missing"),(status=503,description="Unconfirmed")))]
-// verus-boundary 56358bc710367bdea485a3b2e4ab22ee3b0fdec91dab38802753ab92301c0f19 Authenticate company administration before resolving any references.
+// verus-boundary b5ebc979799b47be14245d61e204f2e8f6450f8a3ba4884a55decaa8f8b96bc6 Authenticate company administration before resolving any references.
 async fn read(
     State(app): State<App>,
     Path(org): Path<String>,
     h: HeaderMap,
 ) -> Result<Json<OperationsView>> {
     let m = authorize(&app, &h, &Method::GET, &org, CompanyAction::Manage).await?;
-    let book = load(
+    let mut book = load(
         &app.store.durable_collection("companyOperations"),
         &tenant(&m.issuer, &org),
     )
     .await?;
+    // Annual plans and template prices require independent grants on the order endpoint.
+    for receipt in &mut book.history {
+        receipt.allocation = None;
+    }
     Ok(Json(OperationsView {
         notices: book.facilities.notices(&app, &m, identity::now()).await?,
         balances: book.stock.balances(identity::now()),
@@ -499,7 +570,7 @@ async fn read(
 #[utoipa::path(post,path="/api/v1/companies/{organization}/operations",operation_id="updateCompanyOperations",
  params(("organization"=String,Path)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),request_body=PlantCommand,
  responses((status=200,body=PlantReceipt),(status=401,description="Sign in"),(status=403,description="Missing role or personal grant"),(status=404,description="Missing"),(status=409,description="Stale, frozen or missing evidence"),(status=413,description="Journal full"),(status=422,description="Invalid data"),(status=503,description="Check original request")))]
-// verus-boundary 51c806eebae69b675b38517c76a56fe366e5409c2738d122ef6c2375c4df427a Retain the original account for Guild calls and consume a delegated assertion once only.
+// verus-boundary 56c8a2a162a28d0db14a76bd7fb6cf9d8f24cf012a9a353414387b8eaf6b77ad Retain the original account for Guild calls and consume a delegated assertion once only.
 async fn update(
     State(app): State<App>,
     Path(org): Path<String>,
@@ -527,26 +598,31 @@ async fn update(
         &tenant(&m.issuer, &m.organization_id),
     )
     .await?;
-    if let Some(r) = b.replay(&c)? {
-        return Ok(Json(r));
-    }
-    if matches!(
-        &c.change,
-        PlantAction::Begin { .. }
-            | PlantAction::Reserve { .. }
-            | PlantAction::Transfer { .. }
-            | PlantAction::Ship { .. }
-            | PlantAction::Book { .. }
-            | PlantAction::Restart { .. }
-            | PlantAction::Resume { .. }
-    ) {
-        crate::blueprint::admit_new(&app, &m.issuer, &m.organization_id, None).await?;
-    }
     let a = Actor {
         app: &app,
         m: &m,
         account: &account,
     };
-    let r = b.apply(&a, c).await?;
-    Ok(Json(save(&a, &b, r).await?))
+    let mut receipt = if let Some(r) = b.replay(&c)? {
+        r
+    } else {
+        if matches!(
+            &c.change,
+            PlantAction::Begin { .. }
+                | PlantAction::StartLot { .. }
+                | PlantAction::Exchange { .. }
+                | PlantAction::Reserve { .. }
+                | PlantAction::Transfer { .. }
+                | PlantAction::Ship { .. }
+                | PlantAction::Book { .. }
+                | PlantAction::Restart { .. }
+                | PlantAction::Resume { .. }
+        ) {
+            crate::blueprint::admit_new(&app, &m.issuer, &m.organization_id, None).await?;
+        }
+        let r = b.apply(&a, c).await?;
+        save(&a, &b, r).await?
+    };
+    receipt.allocation = None;
+    Ok(Json(receipt))
 }

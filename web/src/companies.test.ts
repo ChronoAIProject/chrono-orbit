@@ -1,4 +1,4 @@
-import { plantAction, operations, pendingPlant } from './operations.ts'
+import { plantAction, operations, pendingPlant, fulfillment } from './operations.ts'
 import { pendingPurchase, procurement, bidRequest, PurchaseRejected } from './procurement.ts'
 import { capacityRecovery, readCapacity, scheduleCapacity } from './capacity.ts'
 import { checkSkill, readManifest } from './skills.ts'
@@ -775,4 +775,36 @@ test('facility bookings use UTC and personal retest defaults to failed', () => {
   assert.equal(plantAction('checkAsset', form).passed, false)
   form.set('passed', 'on')
   assert.equal(plantAction('checkAsset', form).passed, true)
+})
+
+test('order reconciliation pins the exercise, serial balances, currency, posted cash and source revision', async () => {
+  const form = new FormData()
+  for (const [k, v] of Object.entries({ instance: 'order1', purchase: 'bill', schedule: '7', batch: 'B', lot: 'received', quantity: '2', record: 'r' })) form.set(k, v)
+  const input = plantAction('startLot', form)
+  assert.equal(input.schedule, 7)
+  assert.equal(input.quantity, 2)
+  const terms = { instance: 'order1', product: 'press', unitMinor: 30, totalMinor: 120, currency: 'USD' }
+  const plan = { resource: 'press', requested: 4, allocated: 4, productionLimit: 2, currency: 'USD' }
+  const lot = { quantity: 2, lot: 'received', batch: 'B', accepted: 2, rework: 0, scrap: 0, uninspected: 0, stocked: 2,
+    returned: 0, recalled: false, isolated: 0, outstandingRecall: 0, waybills: ['2'], replacements: {}, delivered: 1, costMinor: 24 }
+  const posting = { instance: 'order1', currency: 'USD', net: 120, recognized: 30, receivable: 100, cash: 20, remaining: 90, tax: 0, returned: 0, badDebt: 0 }
+  const result = { issuer, subject, organizationId: a, exercise: true, externalConfirmed: false, revision: 8,
+    supplierReturned: 0, rawLots: [{ lot: 'received', accepted: 4, issued: 2, remaining: 2 }],
+    terms, plan, issued: 2, rawReceived: 4, rawRemaining: 2, heldMinor: 1000, matched: 4, payableMinor: 40, costMinor: 24,
+    delivered: 1, open: 3, deliveryValueMinor: 30, marginMinor: 6, lots: [lot], posting, recognizedDeltaMinor: 0 }
+  const read = (v: unknown) => fulfillment(data, 'order1', 8, signal, async (path, init) => {
+    assert.equal(path, '/api/v1/companies/' + a + '/operations/fulfillment/order1')
+    assert.equal(init?.method, 'GET')
+    assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'), subject)
+    return Response.json(v)
+  })
+  for (const wrong of [{ subject: b }, { issuer: 'other' }, { organizationId: b }, { revision: 9 },
+    { externalConfirmed: true }, { exercise: false }, { terms: { ...terms, instance: 'different' } },
+    { rawLots: [] }, { supplierReturned: 1 }, { plan: { ...plan, productionLimit: 5 } }, { rawRemaining: 3 }, { delivered: 0 }, { marginMinor: 7 }, { lots: [{ ...lot, recalled: true }] },
+    { posting: { ...posting, cash: 80 } }, { posting: { ...posting, currency: 'EUR' } }, { posting: null }]) {
+    await assert.rejects(read({ ...result, ...wrong }), /unconfirmed/)
+  }
+  assert.deepEqual(await read(result), result)
+  const pending = { ...result, posting: null, recognizedDeltaMinor: null }
+  assert.deepEqual(await read(pending), pending)
 })

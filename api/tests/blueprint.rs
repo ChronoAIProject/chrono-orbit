@@ -400,13 +400,32 @@ async fn nyxid_catalog_and_router_expose_the_same_protected_blueprint_operations
     assert!(
         spec["components"]["schemas"]["BlueprintSnapshot"]["properties"]["operations"].is_null()
     );
+    // The subscription and regulated-service steps must never share an OpenAPI definition.
+    let schemas = &spec["components"]["schemas"];
+    assert!(schemas["ServiceStep"]["oneOf"].is_array());
+    assert!(schemas["RegulatedStep"]["enum"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("withdraw")));
+    assert!(schemas["ServiceEvent"]["properties"]["step"].is_object());
+    assert!(schemas["RegulatedEvent"]["properties"]["operation"].is_object());
     for (tail, method, operation) in [
         ("", "get", "getOrbitBlueprint"),
         ("", "post", "commitOrbitBlueprint"),
         ("/preview", "post", "previewOrbitBlueprint"),
         ("/flows/preview", "post", "previewOrbitFlow"),
         ("/desk", "get", "getOrbitDesk"),
+        ("/software", "post", "commitOrbitSoftware"),
+        ("/software/{order}", "get", "getOrbitSoftware"),
+        ("/support", "post", "commitOrbitSupport"),
+        ("/support/{order}", "get", "getOrbitSupport"),
         ("/sales", "post", "commitOrbitSales"),
+        ("/editorial", "get", "getOrbitEditorial"),
+        ("/editorial", "post", "commitOrbitEditorial"),
+        ("/consulting", "get", "getOrbitConsulting"),
+        ("/consulting", "post", "commitOrbitConsulting"),
+        ("/regulated", "get", "getOrbitRegulated"),
+        ("/regulated", "post", "commitOrbitRegulated"),
         ("/lifecycle", "get", "getOrbitLifecycle"),
         ("/lifecycle/relationship", "get", "getOrbitRelationship"),
         ("/lifecycle", "post", "commitOrbitLifecycle"),
@@ -440,6 +459,7 @@ async fn nyxid_catalog_and_router_expose_the_same_protected_blueprint_operations
         assert_eq!(spec["paths"][&path][method]["operationId"], operation);
         let uri = path
             .replace("{organization}", "10000000-0000-4000-8000-000000000001")
+            .replace("{order}", "1")
             .replace("{id}", "1")
             .replace("{key}", "test-key");
         let req = Request::builder()

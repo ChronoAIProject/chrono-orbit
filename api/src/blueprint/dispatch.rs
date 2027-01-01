@@ -162,7 +162,7 @@ fn dispatch_error(failure: Failure) -> ApiError {
         _ => ApiError(StatusCode::SERVICE_UNAVAILABLE, "blueprint_unavailable"),
     }
 }
-// verus-boundary 4ba54a27f4e4c2bf5e9d99029dc3968a9ce13df3e1854f767507cf6d4f1b5be3 Requests the MongoDB tenant document after crate::company_policy::allowed and renders pending Guild steps.
+// verus-boundary 9921b05c5831b4b0b14c3c86a1516873077ad2d11f3d189e38182d0871d65beb Requests the MongoDB tenant document after crate::company_policy::allowed and renders pending Guild steps.
 pub(crate) async fn pending_dispatches(
     app: &App,
     member: &CompanyMember,
@@ -192,13 +192,16 @@ pub(crate) async fn pending_dispatches(
     for run in &book.runs {
         if !workspace.delivery.in_slot(&run.id, at)
             || !workspace.sales.dispatch_current(&run.id, at)
+            || !workspace.support_dispatch(&run.id, at)
             || !workspace.send_allowed(run, at)
             || !run.permitted(&book.versions, at)
         {
             continue;
         }
         if let Some(next) = run.dispatch(&book.versions, at).map_err(dispatch_error)? {
-            out.push(next)
+            if super::service_job(app, member, &next).await? {
+                out.push(next)
+            }
         }
     }
     Ok(out)
@@ -230,4 +233,25 @@ pub(crate) async fn record_dispatch(
         })
         .await
         .map_err(dispatch_error)
+}
+
+impl DispatchReport {
+    // verus-boundary 648f47b01c6a4109f041d0b85d76e05acf27e919b8b223bb936849a46ad9b286 Decode the #36 verified result envelope shared by delivery and support.
+    pub(super) fn result_digest(&self) -> Option<&str> {
+        let mut fields = self.evidence.split(':');
+        let (Some("guild"), Some(workspace), Some(revision), Some(hash), None) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            return None;
+        };
+        (label(workspace)
+            && revision.parse::<i64>().is_ok_and(|v| v > 0)
+            && hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some(hash)
+    }
 }
