@@ -228,6 +228,61 @@ async fn backends_uncertain_move_fences_new_dispatch_and_reconciles_without_rese
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
+async fn backends_show_adapter_limits_without_a_native_registration_or_cost_substitution() {
+    let (_n, _g, app, _o, h, state, path) = setup().await;
+    let v = expect(&app, M::GET, &path, &h, Value::Null, 200).await;
+    let proxy_view = expect(
+        &app,
+        M::GET,
+        &path,
+        &proxy(FOUNDER, "account:read"),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(v, proxy_view);
+    assert_eq!(v["revision"], 0);
+    assert!(v["registration"].is_null());
+    let gaps = &v["unavailable"];
+    assert_eq!(gaps["nyxBot"]["blocker"], "organizationConsent");
+    assert_eq!(gaps["cma"]["blocker"], "workspaceShare");
+    assert_eq!(gaps["heca"]["blocker"], "taskBridge");
+    assert!(gaps["heca"]["contractRevision"].is_null());
+    assert!(gaps.get("guildNative").is_none());
+    state.lock().unwrap().reported = true;
+    for (n, (protocol, missing)) in [
+        ("nyxBot", "organizationExecution"),
+        ("cma", "responsesCancel"),
+        ("heca", "taskRecovery"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let constraint = &gaps[protocol];
+        assert!(constraint["requirements"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(missing)));
+        let mut req = register();
+        req["protocol"] = json!(protocol);
+        req["required"] = json!(["cost", "recovery"]);
+        let report = expect(&app, M::PUT, &path, &h, edit(n as i64, req), 200).await;
+        let plan = &report["registration"];
+        assert_eq!(plan["state"], "blocked");
+        assert_eq!(
+            plan["blockers"],
+            json!(["cost", "recovery", constraint["blocker"]])
+        );
+        assert_eq!(plan["capabilities"]["cost"], "unknown");
+        assert!(plan["spendMicros"].is_null());
+        assert!(plan["spendSource"].is_null());
+    }
+    assert_eq!(state.lock().unwrap().posts, 0);
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
 async fn backends_pending_fences_the_entire_open_claim_even_if_only_the_leader_moves() {
     let (_n, _g, app, _o, h, _, _) = super::staffing::setup().await;
     let target = format!("{DIRECTORY}/{A}/workspaces/{WS}/departments/p0/target?version=2");

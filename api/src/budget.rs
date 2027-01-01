@@ -127,6 +127,13 @@ pub(crate) struct BudgetReceipt {
 pub(crate) struct BudgetBook {
     pub(crate) revision: i64,
     pub(crate) receipts: Vec<BudgetReceipt>,
+    /// Reservations locked by an unresolved workflow. Does not change the monetary revision.
+    #[serde(
+        default,
+        rename = "protectedEffects",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub(crate) protected_effects: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -145,7 +152,7 @@ impl BudgetBook {
         self.receipts.iter().find(|r| r.entry.key == key)
     }
 
-    // verus-boundary d6b97aaf7e9564b6a41be291c2e7ef5249370e9e494fabda19880ecb48a2701b Maps wire variants and linked BSON receipts into within_all, usage, settle and refund inputs.
+    // verus-boundary fffdeca0e3b06286c5f5ce290d1a7159f6bf0bfce18347bdb1f5b27ee7734b40 Maps wire variants and linked BSON receipts into within_all, usage, settle and refund inputs.
     fn deltas(&self, command: &BudgetCommand) -> Result<(BudgetScope, i64, i64)> {
         use BudgetCommand::*;
         match command {
@@ -178,11 +185,18 @@ impl BudgetBook {
                 amount,
             } => {
                 let hold = self.find(reservation).ok_or(CONFLICT)?;
+                let protected = self.protected_effects.contains(reservation);
                 let closed = self
                     .receipts
                     .iter()
                     .any(|r| matches!(&r.entry.command,Settle{reservation:k,..} if k==reservation));
-                let (h, s) = policy::settle(hold.hold_delta, *amount, closed).ok_or(CONFLICT)?;
+                let (h, s) = policy::settle(hold.hold_delta, *amount, closed, protected).ok_or(
+                    if protected {
+                        ApiError(StatusCode::CONFLICT, "budget_effect_pending")
+                    } else {
+                        CONFLICT
+                    },
+                )?;
                 Ok((hold.scope.clone().ok_or(CONFLICT)?, h, s))
             }
             Refund { invoice, amount } => {
@@ -300,7 +314,7 @@ async fn load(collection: &Collection<Document>, id: &Document) -> Result<Budget
         .unwrap_or_default())
 }
 
-// verus-boundary 3fc9a6a3f6968db2ad728286cccb05afd81679b9e7f2cc42a236f382c1cde6bb Appends with an expected MongoDB revision and converts replay and write results to HTTP errors.
+// verus-boundary 9ec8967fe156330e7b2627117b8036d99556d3eb47a4f03129a77f7db3063338 Appends with an expected MongoDB revision and converts replay and write results to HTTP errors.
 async fn apply(
     collection: &Collection<Document>,
     id: &Document,
@@ -319,8 +333,14 @@ async fn apply(
     }
     let next = book.prepare(subject, entry)?;
     let update = doc! {"$inc":{"revision":1_i64},"$push":{"receipts":mongodb::bson::serialize_to_document(&next).map_err(|_|BAD)?}};
+    let mut filter = doc! {"_id":id,"revision":book.revision};
+    if let BudgetCommand::Settle { reservation, .. } = &entry.command {
+        // Guard changes do not append money or alter the financial revision.
+        // The predicate must participate in the write itself, even after a fresh read.
+        filter.insert("protectedEffects", doc! {"$ne":reservation});
+    }
     let written = collection
-        .update_one(doc! {"_id":id,"revision":book.revision}, update)
+        .update_one(filter, update)
         .upsert(book.revision == 0)
         .await;
     match written {
@@ -411,6 +431,47 @@ pub(crate) async fn apply_entry(
         entry,
     )
     .await
+}
+
+/// Reference to an existing reservation, never an amount supplied by the effect caller.
+#[derive(Clone, Debug, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EffectFunding {
+    pub period: u32,
+    pub currency: String,
+    pub reservation: String,
+}
+
+impl EffectFunding {
+    // verus-boundary 19da0383e1e51a78d09539a757ec75ad4e30221d27a5606eeb61763f9c500983 Decodes the authoritative scoped monthly receipts for effect_hold, yielding the exact version required by the transaction.
+    pub(crate) async fn checked_book(
+        &self,
+        store: &store::Store,
+        issuer: &str,
+        org: &str,
+        subject: &str,
+        run: &str,
+        amount: u64,
+    ) -> Result<Document> {
+        let id = key(issuer, org, self.period)?;
+        let book = load(&store.durable_collection("companyBudgets"), &id).await?;
+        let hold = book.find(&self.reservation).ok_or(CONFLICT)?;
+        let currency = matches!(book.receipts.first().map(|r|&r.entry.command),Some(BudgetCommand::Open{currency,..}) if currency==&self.currency);
+        let root =
+            matches!(&hold.entry.command,BudgetCommand::Reserve{scope,..} if scope.root==run);
+        let settled=book.receipts.iter().any(|r|matches!(&r.entry.command,BudgetCommand::Settle{reservation,..} if reservation==&self.reservation));
+        if !policy::effect_hold(
+            hold.subject == subject,
+            currency,
+            root,
+            settled,
+            hold.hold_delta,
+            amount,
+        ) {
+            return Err(CONFLICT);
+        }
+        Ok(doc! {"_id":id,"revision":book.revision})
+    }
 }
 
 #[cfg(test)]

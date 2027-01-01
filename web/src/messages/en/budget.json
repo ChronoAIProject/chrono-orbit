@@ -7,6 +7,7 @@
   "quantity": "Quantity", "amount": "Amount", "invoice": "Original invoice ID", "revision": "No.", "history": "Ledger entries",
   "working": "Checking the ledger…", "confirmed": "Entry confirmed.", "denied": "This account cannot access the ledger. Sign in again or check your administrator role.",
   "invalid_budget": "Check the references, currency and whole-unit amounts.", "budget_limit": "Insufficient capacity. No funds were reserved.",
+  "budget_effect_pending": "Settlement is blocked until the workflow outcome is verified.",
   "budget_changed": "Another entry was posted. Check the ledger before continuing.", "budget_conflict": "Check the ID, original receipt and ledger status.",
   "budget_capacity": "This period has reached capacity. Only outstanding reservations can be settled.", "unavailable": "Ledger unavailable. Check again later.",
   "budget_unconfirmed": "Outcome unknown. Check the original ID before continuing. Never resubmit under a new ID.",

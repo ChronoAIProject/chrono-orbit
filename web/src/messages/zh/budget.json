@@ -7,6 +7,7 @@
   "quantity": "用量", "amount": "金额", "invoice": "原结算编号", "revision": "序号", "history": "收支流水",
   "working": "正在核对账本…", "confirmed": "已核对入账记录。", "denied": "当前账号无法访问此账本。请重新登录或核对管理员资格。",
   "invalid_budget": "请检查编号、币种和整数金额。", "budget_limit": "超过可用限额，未新增预占。",
+  "budget_effect_pending": "以下预占仍有动作待核，暂不能结算。",
   "budget_changed": "另一笔操作已入账。请查账后再提交。", "budget_conflict": "编号、原始凭据或账本状态有冲突。请查账核对。",
   "budget_capacity": "本期记录已满，只能结算待核费用。", "unavailable": "暂时无法读取账本，请稍后查账。",
   "budget_unconfirmed": "结果未确认。请用原编号查账，切勿换号重发。",

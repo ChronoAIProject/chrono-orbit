@@ -85,6 +85,40 @@ mise run app-dev guild-recovery
 
 只在该项目受控的 `api.env` 中配置 `ORBIT_GUILD_ORIGIN=http://localhost:8080`，这个地址位于项目网络命名空间内。执行 `APP_DEV_GUILD_PEOPLE=orbit mise run app-dev guild-up` 和 `mise run app-dev up`。首次创建私有服务时入口会登记 Board、Runner 和通过检查的 Orbit 网页客户端。已有服务不会自动追加客户端，需该实例合成管理员在 NyxID 核对并补齐 `developer_app_ids`。入口比对实时客户端、独立回调、授权范围、服务地址与登记，仅将 Board、Orbit 列作人员客户端。再次部署 Guild 时也要明确选择该模式。用网页独立登录，让 Orbit 核对 Guild 返回的主体、`person_present` 和组织归属。代理确认应被拒绝。不得复制 Board 会话。完成后按上文回收整个测试项目。
 
+## 离线恢复与对账
+
+值班人员可以在独占本地 Docker 引擎上复验 [#80](https://github.com/ChronoAIProject/chrono-orbit/issues/80)。源库和空目标库依次创建，都只开放各自容器内的回环地址。演练不接受业务库地址、外部备份或客户输入。每轮新建数据，无需启动 Compose、Kubernetes 或 Runner。
+
+先确认本机上下文、引擎 ID、可用内存、交换空间及数据盘余量。用任务记录的 ID 与 `docker info --format '{{.ID}}'` 核对。预先缓存 [Compose 清单](../infra/local/compose.yaml) 中的 MongoDB 8.0.26、Redis 8.6.2、Guild 1.0.0 和 NyxID 前端 0.81.0 固定镜像。最后一个镜像只运行 curl。正式 Guild 镜像需要 amd64 支持。另从[官方发布](https://github.com/ChronoAIProject/chrono-guild/releases/tag/v1.0.0)取得与 Mongo 镜像架构相同的 Linux 工具包。入口核对归档 SHA-256。演练同时最多为数据库和 Guild 命令分配 448 和 384 MiB，另留出 Docker、匿名卷、宿主和在用服务余量。避免与构建或故障演练重叠。
+
+```sh
+unset APP_DEV_PORT_BASE APP_DEV_STATE DOCKER_HOST
+export DOCKER_CONTEXT='专属本机上下文'
+export RESTORE_ENGINE='任务登记的引擎ID'
+export GUILD_MOCK_ARCHIVE='合成工具包绝对路径'
+mise run app-dev restore-drill
+```
+
+```text
+官方合成登录建组织工作区、员工及两张工单 ── 停写 ──> 两库同一静止点的归档和摘要
+    | 另存擦除请求、授权撤销、按原键取得的模拟回执和提交记录
+    v
+新容器空库还原 ── 清单残缺 / 未核销差额 ──> 保持隔离，禁止放流与补发
+    | 完整清单、密钥、事件缺口与逐笔对账通过
+    v
+重建视图和冷缓存 ──> 新旧读者并存、回填中断和续跑 ──> 回退并核对
+    | 首次新格式写入
+    v
+拒绝旧格式回退，保留更正记录，核对后回收本轮资源
+```
+
+核对打印目录中的 `revision`、`inputs`、`versions`、`tools` 和 `dumps`。时间按宿主 Unix 秒计。静止点到模拟故障最多 300 秒，故障到离线核对完毕最多 3600 秒，见 `clock.json`。这是一次小样本离线计时。持续时间点恢复能力及真实业务放流时间仍需另测。
+
+1. 按 [Guild 恢复合同](https://github.com/ChronoAIProject/chrono-guild/blob/v1.0.0/docs/operations.md#restore-a-backup)检查 `refused`、`stale.json`、`applied`、`keys`、`absent`、`redacted.json`、`recovered.json` 和 `gap.json`。正式镜像在空目标上只执行维护命令。先验证截断清单被拒，再应用完整清单。确认被擦除者消失、另一张工单保留、事件号跨过失去的游标。对照 `owner.json`、`author.json` 和 `link.json` 检查组织、员工和连接。合成登录由官方 mock 提供，员工不接工，未接真实 NyxID。真实恢复还要隔离旧副本，按工作区重核最新擦除记录、库外主密钥、Valkey 命名空间和备份后新增的运行端及连接。丢失区间的读者须取当前快照。
+2. `frozen.json` 应仅列北公司第一笔。对齐授权引用、资产、工单、业务版本、金额与服务回执后，`differences.json` 的三种差异均为空。同键南公司保持不变，`replay.json` 修改数为零。`missing-view.json` 证明目标未继承派生视图，`rebuilt.json` 和 `rebuilt.cache` 记录逐公司重建。演练台账和服务回执是独立合成样本。两库都用 MongoDB 8，未证明 Orbit 的 MongoDB 7、真实财务和外部系统跨库一致性。
+3. `partial`、`resume`、`again`、`rollback` 的 JSON 修改数应为 1、1、0、2。首批确认后迁移进程按计划退出 75。检查旧读者与兼容读者对同一业务版本的结果，`irreversible.json` 和 `fixed.json` 应保留第 9 版与第 10 版更正关系。此处是存储格式演练。实际混部须验证两个发布镜像。按 [NyxID 加密合同](https://github.com/ChronoAIProject/NyxID/blob/e8d1253c3f46266a55b720b2ca1ba1793a129096/docs/site/shared/concepts/encryption.md)先验证所有读者支持所用密钥，再启新写。禁止用备份授权替代实时撤权核验，身份、密钥或差额未知时继续隔离。
+4. 仅采信 `exit` 为 0 且 `remaining` 为空的整轮结果。工具删除临时归档和本轮匿名卷，保留私有诊断记录。异常中断时核对 `owner`、容器 ID、网络和卷，确认本轮独占且无活动使用方后再回收。复盘和验收结束后清除本轮私有目录，仅交付脱敏摘要。
+
 ## 第一次运行
 
 日常开发继续用 `mise run app-dev`、`mise run app-dev check` 和 `mise run app-dev down`。只有显式选择 `lab-` 动作才会进入实验流程。模板更新和正常 API 启动不会创建实验集群、身份或负载。

@@ -746,9 +746,9 @@ pub fn effect_step(compensating: bool, irreversible: bool) -> u8 {
     }
 }
 
-#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (run && owner && subject)))]
-pub fn effect_replay(run: bool, owner: bool, subject: bool) -> bool {
-    run && owner && subject
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (run && owner && subject && funding)))]
+pub fn effect_replay(run: bool, owner: bool, subject: bool, funding: bool) -> bool {
+    run && owner && subject && funding
 }
 
 #[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (if original {live} else {reason && proofs==1})))]

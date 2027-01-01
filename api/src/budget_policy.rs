@@ -31,11 +31,11 @@ pub fn post(
 
 /// Never release an unresolved reservation from an estimate or usage sample.
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
-    result.is_some() == (reserved > 0 && actual >= 0 && !closed),
+    result.is_some() == (reserved > 0 && actual >= 0 && !closed && !protected),
     result matches Some((h, s)) ==> h as int == -(reserved as int) && s == actual,
 ))]
-pub fn settle(reserved: i64, actual: i64, closed: bool) -> Option<(i64, i64)> {
-    if reserved > 0 && actual >= 0 && !closed {
+pub fn settle(reserved: i64, actual: i64, closed: bool, protected: bool) -> Option<(i64, i64)> {
+    if reserved > 0 && actual >= 0 && !closed && !protected {
         Some((-reserved, actual))
     } else {
         None
@@ -169,4 +169,24 @@ pub fn pending(previous: usize, delta: i64) -> Option<usize> {
 ))]
 pub fn usage(reserved: i64, unit_valid: bool, quantity: i64) -> bool {
     reserved > 0 && unit_valid && positive(quantity)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (same_subject && same_currency && same_run && !settled &&
+        0 < amount <= 9007199254740991int && amount as int == approved as int),
+))]
+pub fn effect_hold(
+    same_subject: bool,
+    same_currency: bool,
+    same_run: bool,
+    settled: bool,
+    amount: i64,
+    approved: u64,
+) -> bool {
+    same_subject
+        && same_currency
+        && same_run
+        && !settled
+        && positive(amount)
+        && amount as u64 == approved
 }

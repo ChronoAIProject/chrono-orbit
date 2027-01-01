@@ -203,7 +203,7 @@ verify.blueprint 覆盖 decision_range、decision_hit、decision_leader、decisi
 浏览器会话或个人代理
   -> commitOrbitBlueprint，外层 Idempotency-Key 固定本次命令
      -> change.kind=flow，action.kind=effect，request.kind 决定操作
-        prepare(run, key, owner) -> 批准的主体、对象、动作、摘要、金额和截止
+        prepare(run, key, owner, funding?) -> 批准的主体、对象、动作、摘要、金额和截止
           + 未接合同 -> frozen，发送次数为零
           + 合成演练 -> prepared
         recover(key) -> 先写 30 秒租约，代次等于本次受理版本
@@ -226,10 +226,30 @@ verify.blueprint 覆盖 decision_range、decision_hit、decision_leader、decisi
 | #38.1 | prd-development、app-frameworks、openchrono:architect、openchrono:verify | blueprint_effects.rs 的 four_interruptions 在发送标记后、送达丢包、服务已确认未入账、入账未回包各中断一次，再各恢复两次。逐次比较两处回执和服务端记录数 |
 | #38.2 | openchrono:interrogate、openchrono:implement | no_contract_expired_lease 核对换键、异参、过期和旧持有者。revocation_racing_send 竞争相同版本，检查撤权后零送达和金额不符拒绝，对应 #37.4 |
 | #38.3 | app-frameworks、openchrono:verify | blind_loss 检查两次原键重放和新请求均无第二次送达。未知真实合同保持冻结，不能通过 API 自报完成 |
-| #38.4 | openchrono:implement、openchrono:verify | MongoDB 拒绝补偿写入后检查原单、金额与待查状态。append_reversal 检查原记录仍在及更正或冲销的引用。只记录涉及金额，未接预算预占、结算、退款，无法证明资金占用变化 |
+| #38.4 | openchrono:implement、openchrono:verify | funded_effect_keeps_the_actual_hold_when_compensation_is_unconfirmed 以月账原件检验补偿失败、已结算、盲发、并发及冲销后的显式结算。append_reversal 检查原记录仍在及更正或冲销的引用。外部付款、退款及真实票据未验 |
 | #38.5 | openchrono:verify、openchrono:ship-change | blueprint_effects_discovered 经 NyxID OpenAPI 发现，在两个入口交换写入、重放、读回，验证越权、跨租户、过期和伪造回执拒绝。真实 NyxID、实际服务回执、生产与落地仍缺 |
 
-verify.blueprint 覆盖 effect_intent、effect_claim、effect_fence、effect_send、effect_compensate、effect_proof、effect_step、effect_replay、effect_authority、delivery_ready。BSON、公司身份、时钟、服务查询和消息映射是行为测试边界。两端通过同一命令和读模型访问，无额外守护进程。
+### 按月账核实占用（#38.4、#45）
+
+审批金额本身不能证明可用额度。要演练占用，申请人在公司预算中先以批准的运行 ID 为根任务，按原金额预占。再在网页登记动作时选择关联预占，或在 prepare 加入 `"funding":{"period":202701,"currency":"USD","reservation":"order-7"}`。不传 funding 的合成演练不动月账，页面会明确显示。业务键和运行一一对应，换月、换预占或把关联改成空值均不能重用。旧请求不含该字段时保留原序列化形式供重放。
+
+```text
+原申请人 -> 登记意图 -> 同签发方、组织、月份、币种、申请人、根任务、金额及未结算状态
+  -> 取得租约 -> 查询原步骤
+     + 已有结果 -> 按原绑定查证，禁止再次发送
+     + 无结果 -> 以月账版本为条件，在同一 MongoDB 事务写入发送标记和结算限制
+        + 结算先提交 -> 账本版本不符，发送 0 次，受理回执不能证明送达
+        + 发送标记先提交 -> 月账保护该编号，后续结算返回 409
+            + 查到正确回执 -> 同一事务记录结果并移除限制，实际预占金额仍保留
+            + 未知或盲发 -> 保留限制和占用，按原键核对
+原结果已证实 -> 申请冲销或更正 -> 同一事务恢复结算限制
+  + 写入失败 -> 原结果不变，保留未决、占用和责任人
+  + 已证实 -> 记录对原回执的引用，财务另凭账单结算
+```
+
+只有涉及关联预占的发送、补偿和回执登记需要多文档事务。部署须支持 MongoDB 事务和多数持久写，并先升级全部预算写入者。月账 GET 返回的 protectedEffects 列出受保护的预占编号，空列表省略。财务 revision 只计收支流水，复查限制要读当次完整结果。结算条件写同时检查版本和限制。结算成功后不能通过这条路径补做冲销，需要另按原结算凭据办理退款。合成服务写入在事务外，查证失败没有自动解除或自动补发。没有合同的真实外发仍冻结。
+
+verify.budget 的 effect_hold、settle 核对金额、归属和受保护时的结算拒绝。MongoDB 事务、会话、条件写与回执读回由副本集行为测试覆盖。verify.blueprint 覆盖 effect_intent、effect_claim、effect_fence、effect_send、effect_compensate、effect_proof、effect_step、effect_replay、effect_authority、delivery_ready。BSON、公司身份、时钟、服务查询和消息映射是行为测试边界。两端通过同一命令和读模型访问，无额外守护进程。
 
 ## 公司驾驶台与会议台账（#39）
 

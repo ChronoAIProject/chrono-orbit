@@ -249,6 +249,7 @@ test('effect commands keep one business key, separate transport replays and no c
     assert.equal(body.change.action.request.key,operation)
     assert.equal('proof' in body.change.action.request,false)
     assert.equal('amountMinor' in body.change.action.request,false)
+    assert.deepEqual(body.change.action.request.funding,key==='funded'?{period:202701,currency:'SGD',reservation:'cap-A'}:undefined)
     return Response.json({instance:'r',revision:body.expectedRevision+1,version:2})
   })
   const send=(op:Pending)=>client.commit(op)
@@ -257,6 +258,9 @@ test('effect commands keep one business key, separate transport replays and no c
   await send({key:'execute',body:{expectedRevision:4,change:{kind:'flow',action:{kind:'effect',request:{kind:'recover',key:operation}}}}})
   await send({key:'repair',body:{expectedRevision:7,change:{kind:'flow',action:{kind:'effect',request:{kind:'compensate',key:operation,reason:'adjust'}}}}})
   assert.deepEqual(seen,['prepare','prepare','execute','repair'])
+  await send({key:'funded',body:{expectedRevision:8,change:{kind:'flow',action:{kind:'effect',request:{
+    kind:'prepare',key:operation,owner:'finance',run:'r',funding:{period:202701,currency:'SGD',reservation:'cap-A'},
+  }}}}})
 })
 
 test('desk fetches a new no-store projection after reconnect and rejects subject, scope and field drift',async()=>{

@@ -22,6 +22,7 @@ fn prepare(run: &str) -> EffectRequest {
         run: run.into(),
         key: "invoice-1".into(),
         owner: "finance".into(),
+        funding: None,
     }
 }
 fn recover() -> EffectRequest {
@@ -50,6 +51,7 @@ fn no_contract_expired_lease_and_revoked_before_execution() {
             run: run.clone(),
             key: key.into(),
             owner: owner.into(),
+            funding: None,
         };
         assert!(request(&mut b, q, 6, 102).is_err())
     }

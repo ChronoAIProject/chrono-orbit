@@ -65,6 +65,40 @@ By default only Board proves a person is present. Before opting in on a fresh, d
 
 Set `ORBIT_GUILD_ORIGIN=http://localhost:8080` only in the project's protected `api.env` for its shared network namespace. Run `APP_DEV_GUILD_PEOPLE=orbit mise run app-dev guild-up` and `mise run app-dev up`. On first provisioning, the private service registers Board, Runner and the verified Orbit client. For an existing service the synthetic administrator must ensure all three are in its NyxID `developer_app_ids`. The entry point checks live client registration, callback, scopes, service URL and membership. Only Board and Orbit are marked for people. Repeat the opt-in on each Guild deployment. Sign in to Orbit independently and verify the Guild subject, `person_present` and organization owner. Proxy confirmation must be refused. Never copy a Board session. Retire this test project as above.
 
+## Offline restore and reconciliation
+
+Use a dedicated local Docker engine for [#80](https://github.com/ChronoAIProject/chrono-orbit/issues/80). The source and empty target run in succession with separate anonymous volumes and loopback networking only. The drill accepts no business URI, customer data or user-supplied database backup. It starts no Compose project, Kubernetes cluster or Runner.
+
+Check the local context, recorded engine ID against `docker info --format '{{.ID}}'`, disk, memory and swap headroom. Preload the [Compose digests](../infra/local/compose.yaml) for MongoDB 8.0.26, Redis 8.6.2, Guild 1.0.0 and NyxID frontend 0.81.0. Only curl runs from the last image. The production Guild image needs amd64 support. Download the [official v1.0.0 Linux mock archive](https://github.com/ChronoAIProject/chrono-guild/releases/tag/v1.0.0) matching the Mongo image architecture. The entry point verifies its SHA-256. Allow 448 MiB for the database container and 384 MiB for the Guild command, plus room for Docker, volumes, the host and existing users. Avoid concurrent builds and fault injection.
+
+```sh
+unset APP_DEV_PORT_BASE APP_DEV_STATE DOCKER_HOST
+export DOCKER_CONTEXT='dedicated-local-context'
+export RESTORE_ENGINE='engine-id-from-task-registration'
+export GUILD_MOCK_ARCHIVE='/absolute/path/to/guild-mock-v1.0.0-linux-arm64.tar.gz'
+mise run app-dev restore-drill
+```
+
+```text
+Synthetic organization workspace, agent and two tickets --> stop writes --> dump both databases
+    | save later erasures, revocations, provider receipts and commits separately
+    v
+Restore into an empty container --> partial list or mismatch --> stay offline, never resend
+    | complete erasures, verified keys, event gap and reconciled entries
+    v
+Rebuild summary and cold cache --> mixed readers, interrupt and resume backfill --> roll back
+    | first incompatible write
+    v
+Refuse rollback, preserve the correction, verify and retire the exercise resources
+```
+
+Use `revision`, `inputs`, `versions`, `tools` and `dumps` in the printed directory. In `clock.json` the host Unix clock measures up to 300 seconds from the quiescent point to simulated loss and 3600 seconds from loss to offline verification. A small offline sample leaves continuous point-in-time coverage and time to live traffic unverified.
+
+1. Follow [Guild's restore contract](https://github.com/ChronoAIProject/chrono-guild/blob/v1.0.0/docs/operations.md#restore-a-backup). Inspect `refused`, `stale.json`, `applied`, `keys`, `absent`, `redacted.json`, `recovered.json` and `gap.json`. The production image runs maintenance commands only on the restored target. Reject a truncated list before applying the complete list. Confirm removal of the erased person, survival of the other ticket and a sequence gap spanning the lost cursor. Verify the organization, agent and connection in `owner.json`, `author.json` and `link.json`. Sign-in uses Guild's official mock. The agent accepts no work. A real recovery also requires fencing old replicas, current erasures and external master keys, a fresh Valkey namespace, checks for later registrations and fresh snapshots for readers in the gap.
+2. Only the first northern entry should appear in `frozen.json`. Match authorization references, assets, work items, business revisions, amounts and provider receipts. All difference lists in `differences.json` must be empty. The southern entry with the same key stays unchanged. `replay.json` must report zero changes. Confirm the view was absent in `missing-view.json`, then check `rebuilt.json` and `rebuilt.cache` by tenant. The ledger, permissions and provider records are synthetic. Both databases run on MongoDB 8. Orbit's MongoDB 7, NyxID, real finance and external provider consistency need separate evidence.
+3. The JSON modification counts for `partial`, `resume`, `again` and `rollback` must be 1, 1, 0 and 2. The first migrator deliberately exits 75 after one committed batch. Compare both readers at the same business revisions. `irreversible.json` and `fixed.json` preserve revision 9 and its correction at 10. This exercises storage formats. Mixed releases need both application images. Under [NyxID's encryption contract](https://github.com/ChronoAIProject/NyxID/blob/e8d1253c3f46266a55b720b2ca1ba1793a129096/docs/site/shared/concepts/encryption.md), verify key compatibility on all readers before new writes. Check current revocations independently. Keep traffic off when authority, keys or differences remain unknown.
+4. Require `exit` equal to 0 and an empty `remaining`. The tool removes temporary archives and anonymous volumes and keeps private diagnostics. After an interruption, verify `owner`, container IDs, network, volumes and active users before retiring only this run's resources. Remove private reports after acceptance and investigation. Share redacted summaries only.
+
 ## First run
 
 For everyday development, keep using `mise run app-dev`, `mise run app-dev check` and `mise run app-dev down`. The lab requires an explicit `lab-` action. Updating the template or starting the API does not create a lab cluster, provision test accounts or start traffic.

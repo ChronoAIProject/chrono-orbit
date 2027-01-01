@@ -8,6 +8,7 @@ import type { BackendCommand, BackendView } from './backends'
 type Props = { employee: Employee; t: Record<string, string>; reload: () => void }
 export function BackendPanel({ employee, t, reload }: Props) {
   const [view, setView] = useState<BackendView>()
+  const [protocol, setProtocol] = useState('guildNative')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [retry, setRetry] = useState<BackendCommand>()
@@ -40,6 +41,7 @@ export function BackendPanel({ employee, t, reload }: Props) {
     if (view && !view.pending && !retry) void run({ requestId: crypto.randomUUID(), expectedRevision: view.revision, change })
   }
   const plan = view?.registration
+  const gap = view?.unavailable[protocol]
   return <details className="employee-key-editor backend-panel">
     <summary><Server size={17} />{t.beTitle}<ChevronDown size={18} /></summary>
     <p>{t.beIntro}</p>
@@ -60,27 +62,34 @@ export function BackendPanel({ employee, t, reload }: Props) {
         e.preventDefault()
         const form = new FormData(e.currentTarget)
         const value = (name: string) => String(form.get(name) ?? '').trim()
+        if (gap) return
         save({ kind: 'register', protocol: value('protocol'), runtimeId: value('runtime'), witnessId: value('witness'),
           runId: value('run'), profileVersion: Number(value('profile')), required: form.getAll('required').map(String) })
       }}>
         <div className="employee-pair">
-          <label>{t.beProtocol}<select name="protocol">
+          <label>{t.beProtocol}<select name="protocol" value={protocol} onChange={event => setProtocol(event.target.value)}>
             {['guildNative','managed','self','nyxBot','cma','heca'].map(p => <option key={p} value={p}>{t['be_' + p]}</option>)}
           </select></label>
-          <label>{t.memProfile}<input required type="number" min="1" name="profile" /></label>
+          {!gap && <label>{t.memProfile}<input required type="number" min="1" name="profile" /></label>}
         </div>
-        <label>{t.beRuntime}<input required name="runtime" placeholder="rtm_…" /></label>
-        <div className="employee-pair">
-          <label>{t.beProbe}<input required name="witness" placeholder="agt_…" /></label>
-          <label>{t.beRun}<input required name="run" placeholder="run_…" /></label>
-        </div>
-        <fieldset className="backend-grid">
-          <legend>{t.beRequired}</legend>
-          {capabilities.map(c => <label key={c}><input type="checkbox" value={c} name="required" />{t['be_' + c]}</label>)}
-        </fieldset>
-        <button className="primary-button">{t.beRegister}</button>
+        {gap ? <section className="staff-summary" role="status">
+          <strong>{t.beBlocked} · {t['be_' + gap.blocker]}</strong>
+          <ul>{gap.requirements.map(item => <li key={item}>{t['be_' + item] ?? item}</li>)}</ul>
+          <p>{t.beReviewed} · <code>{gap.contractRevision ?? t.be_unknown}</code></p>
+        </section> : <>
+          <label>{t.beRuntime}<input required name="runtime" placeholder="rtm_…" /></label>
+          <div className="employee-pair">
+            <label>{t.beProbe}<input required name="witness" placeholder="agt_…" /></label>
+            <label>{t.beRun}<input required name="run" placeholder="run_…" /></label>
+          </div>
+          <fieldset className="backend-grid">
+            <legend>{t.beRequired}</legend>
+            {capabilities.map(c => <label key={c}><input type="checkbox" value={c} name="required" />{t['be_' + c]}</label>)}
+          </fieldset>
+          <button className="primary-button">{t.beRegister}</button>
+        </>}
       </form>}
-      {plan && <section className="staff-summary">
+      {plan && (view.pending || protocol === plan.command.change.protocol) && <section className="staff-summary">
         <h3>{t.beMatrix} · {t['be_' + plan.command.change.protocol]}</h3>
         <p>{t.beBefore} · <code>{plan.source.runtimeId}</code> #{plan.source.revision} · {plan.source.externalId}</p>
         <p>{t.beRuntime} · <code>{plan.command.change.runtimeId}</code> · {plan.scopes.join(', ')}</p>

@@ -111,6 +111,65 @@ struct Ledger {
     moves: Vec<MoveReceipt>,
     registrations: Vec<BackendCommand>,
 }
+/// Static limitations of the integration shipped in Orbit, never claims about a live deployment.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+struct ProtocolGap {
+    /// Reviewed contract revision, if available. This is not a runtime version.
+    contract_revision: Option<&'static str>,
+    blocker: &'static str,
+    requirements: &'static [&'static str],
+}
+// verus-boundary 0132c76510d5f9c606a07d3240e3fd61d8926d652fb987ecac190e28fb29a6e7 Publish the same unsupported protocols used during registration. No provider account, session or remote probe is needed for this contract inventory.
+fn unavailable() -> BTreeMap<&'static str, ProtocolGap> {
+    let guild = "e9af3b3cdb0a13f0f712f9ae825063ab39544f9d";
+    BTreeMap::from([
+        (
+            "nyxBot",
+            ProtocolGap {
+                contract_revision: Some("e8d1253c3f46266a55b720b2ca1ba1793a129096"),
+                blocker: "organizationConsent",
+                requirements: &[
+                    "organizationExecution",
+                    "ownerInvocation",
+                    "shareWithdrawal",
+                ],
+            },
+        ),
+        (
+            "cma",
+            ProtocolGap {
+                contract_revision: Some("8f5ba69408321dce6be7ab5cd1de87f1f1b2b395"),
+                blocker: "workspaceShare",
+                requirements: &["responsesCancel", "approvalTimeout", "shareWithdrawal"],
+            },
+        ),
+        (
+            "heca",
+            ProtocolGap {
+                contract_revision: None,
+                blocker: "taskBridge",
+                requirements: &["tenantTask", "taskRecovery", "lateCompletion"],
+            },
+        ),
+        (
+            "self",
+            ProtocolGap {
+                contract_revision: Some(guild),
+                blocker: "irreversible",
+                requirements: &[],
+            },
+        ),
+        (
+            "managed",
+            ProtocolGap {
+                contract_revision: None,
+                blocker: "protocol",
+                requirements: &[],
+            },
+        ),
+    ])
+}
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct BackendView {
@@ -119,6 +178,7 @@ struct BackendView {
     organization_id: String,
     workspace_id: String,
     agent_id: String,
+    unavailable: BTreeMap<&'static str, ProtocolGap>,
     #[serde(flatten)]
     ledger: Ledger,
 }
@@ -405,7 +465,7 @@ impl Context<'_> {
         Ok((work, safe))
     }
 
-    // verus-boundary 730c46ad1c931b622389e5e1b73eda056937b44edae7b7226fadd27cd0d42068 The independent probe must live on the requested runtime, hold both scopes now and supply a completed Guild receipt. Unverified features never become permissions.
+    // verus-boundary 8bfa09f72d455457ba2a351f33cc7aaa4f63a29ee5e92f6830b20caa49d9a74f The independent probe must live on the requested runtime, hold both scopes now and supply a completed Guild receipt. Unverified features never become permissions.
     async fn inspect(&self, g: &Guild<'_>, input: &BackendCommand) -> Result<Registration> {
         let BackendAction::Register {
             runtime_id,
@@ -422,10 +482,7 @@ impl Context<'_> {
             || !valid(witness_id, "agt_")
             || !valid(run_id, "run_")
             || witness_id == self.agent
-            || !matches!(
-                protocol.as_str(),
-                "guildNative" | "managed" | "self" | "nyxBot" | "cma" | "heca"
-            )
+            || (protocol != "guildNative" && !unavailable().contains_key(protocol.as_str()))
             || required.iter().any(|x| !CAPABILITIES.contains(&x.as_str()))
             || required.len() > CAPABILITIES.len()
         {
@@ -471,6 +528,7 @@ impl Context<'_> {
         let run = self.witness(g, runtime_id, witness_id, run_id).await?;
         let (work, safe) = self.history(g).await?;
         let verified_cost = policy::cost(
+            protocol == "guildNative",
             run.usage.spend_micros.is_some(),
             matches!(run.spend_source.as_deref(), Some("holder" | "reporter")),
             run.usage.spend_micros.unwrap_or_default(),
@@ -487,17 +545,8 @@ impl Context<'_> {
             .filter(|id| capabilities[*id] != "observed")
             .cloned()
             .collect();
-        if protocol != "guildNative" {
-            blockers.push(
-                match protocol.as_str() {
-                    "nyxBot" => "organizationConsent",
-                    "cma" => "workspaceShare",
-                    "heca" => "taskBridge",
-                    "self" => "irreversible",
-                    _ => "protocol",
-                }
-                .into(),
-            )
+        if let Some(gap) = unavailable().get(protocol.as_str()) {
+            blockers.push(gap.blocker.into());
         }
         if !source.key_ids.is_empty() {
             blockers.push("credentials".into())
@@ -534,7 +583,7 @@ impl Context<'_> {
             work,
             capabilities,
             evidence_work_id: run.work_item_id,
-            spend_source: run.spend_source,
+            spend_source: run.spend_source.filter(|_| protocol == "guildNative"),
             spend_micros: run.usage.spend_micros.filter(|_| verified_cost),
             state: if ready { "ready" } else { "blocked" }.into(),
             blockers,
@@ -731,6 +780,7 @@ impl Context<'_> {
     paths(read, update),
     components(schemas(
         BackendView,
+        ProtocolGap,
         BackendCommand,
         BackendAction,
         BindingProof,
@@ -750,7 +800,7 @@ pub(super) fn routes() -> Router<App> {
         )
         .layer(axum::extract::DefaultBodyLimit::max(8192))
 }
-// verus-boundary b8edbd70e68f609c89970687f6496057322554fdc37a675c3fe9c740c1a5d580 Resolve the immutable employee path from the authenticated administrator. A proxy may read local evidence but cannot trigger a Guild operation.
+// verus-boundary 23bfb30558cbcb56d4a022494321f7bb3d79e7569feb4564422f2c15b19ab326 Resolve the immutable employee path from the authenticated administrator. A proxy may read local evidence but cannot trigger a Guild operation.
 async fn handle(
     app: &App,
     headers: &HeaderMap,
@@ -783,10 +833,11 @@ async fn handle(
         organization_id: org,
         workspace_id: ws,
         agent_id: agent,
+        unavailable: unavailable(),
         ledger,
     }))
 }
-/// Return the local move journal only. A pending intent blocks dispatch until reconciled.
+/// Return the local move journal and unresolved protocol requirements without contacting a runtime. A pending intent blocks dispatch until reconciled.
 #[utoipa::path(get,path="/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/backend",operation_id="getEmployeeBackend",
  security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String,Path),("workspace"=String,Path),("agent"=String,Path)),
  responses((status=200,body=BackendView),(status=401,description="Sign in"),(status=403,description="Requires manager authority, personal grant for changes"),(status=404,description="Unavailable"),(status=409,description="Changed or not transferable"),(status=422,description="Invalid registration"),(status=503,description="Unconfirmed, recover original request")))]
