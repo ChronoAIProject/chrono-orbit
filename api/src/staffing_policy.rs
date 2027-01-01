@@ -22,10 +22,10 @@ pub fn position(
         && compatible
 }
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
- ok == (left as int + right as int == answer as int),
+ ok == (expected@ == answer@),
 ))]
-pub fn correct(left: i32, right: i32, answer: i64) -> bool {
-    left as i64 + right as i64 == answer
+pub fn correct(expected: &str, answer: &str) -> bool {
+    expected == answer
 }
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
  ok == (now<until<=253402300799int && answers==samples && evidence && worker),

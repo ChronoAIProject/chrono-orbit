@@ -20,7 +20,6 @@ mod key_policy;
 mod launch_policy;
 mod memory_policy;
 mod pagination;
-mod performance_policy;
 mod permissions;
 mod presence;
 mod profile_policy;

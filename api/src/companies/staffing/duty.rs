@@ -232,7 +232,7 @@ impl DutyBook {
     }
 }
 impl StaffBook {
-    // verus-boundary 16621365f6530475c58c08fe4fd376f1e499ab7246e758ba1bde9b872f5c31b4 Serialize duty decisions with the positions and their open intervals. All transitions preserve the original author in the immutable history.
+    // verus-boundary a2e38214c745905fb2b3084f155c8d29518f545381559cac287c9bc489f9f22b Serialize duty decisions with the positions and their open intervals. All transitions preserve the original author in the immutable history.
     pub(super) fn duty_change(
         &mut self,
         order: &DutyOrder,
@@ -377,15 +377,19 @@ impl StaffBook {
                     at,
                 });
             }
-            DutyOrder::StopOffers {
-                case,
-                guild_revision,
-            } => {
+            DutyOrder::StopOffers { .. } => {
                 actor.guild_grant()?;
-                if self.history.iter().any(|r| matches!(&r.input.change,
-                    StaffingAction::Duty{order:DutyOrder::StopOffers{case:previous,guild_revision:rev}}
-                    if case==previous && guild_revision==rev)) {
-                    return Err(CHANGED);
+                for row in &self.history {
+                    let change = row.input.get_document("change").map_err(|_| LOST)?;
+                    if change.get_str("kind").map_err(|_| LOST)? != "duty" {
+                        continue;
+                    }
+                    let action: StaffingAction =
+                        bson::deserialize_from_document(change.clone()).map_err(|_| LOST)?;
+                    if matches!(action, StaffingAction::Duty { order: previous } if &previous == order)
+                    {
+                        return Err(CHANGED);
+                    }
                 }
             }
             DutyOrder::Assign {

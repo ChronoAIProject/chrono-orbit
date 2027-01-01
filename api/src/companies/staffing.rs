@@ -3,11 +3,10 @@
 use super::*;
 mod duty;
 mod memory;
-pub(super) use memory::published_profile;
-mod performance;
 use crate::{guild::Guild, staffing_policy as policy};
 use axum::extract::{rejection::JsonRejection, Query};
 pub(super) use duty::{guard_service, service_access, KeyUse};
+pub(super) use memory::published_profile;
 use mongodb::bson;
 use std::collections::BTreeSet;
 
@@ -31,8 +30,8 @@ struct SkillRequirement {
 #[derive(Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 struct Sample {
-    left: i32,
-    right: i32,
+    prompt: String,
+    expected: String,
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -50,7 +49,10 @@ struct JobDescription {
     excludes: Vec<String>,
     skills: Vec<SkillRequirement>,
     services: Vec<ServiceRequirement>,
-    samples: Vec<Sample>,
+    // Keep prior sample documents intact when another appointment changes.
+    // Only the current sample contract can be approved or used for a new trial.
+    #[schema(value_type = Vec<Sample>)]
+    samples: Vec<Document>,
     pass: u32,
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -61,9 +63,6 @@ struct JobDescription {
     rename_all_fields = "camelCase"
 )]
 enum StaffingAction {
-    Performance {
-        order: performance::ReviewOrder,
-    },
     Duty {
         order: duty::DutyOrder,
     },
@@ -81,7 +80,7 @@ enum StaffingAction {
         evidence: String,
         #[serde(rename = "validUntil")]
         valid_until: i64,
-        answers: Vec<i64>,
+        answers: Vec<String>,
     },
     Hire {
         trial: String,
@@ -116,7 +115,9 @@ struct StaffingReceipt {
 }
 #[derive(Serialize, Deserialize, ToSchema)]
 struct StaffingRecord {
-    input: StaffingCommand,
+    // A recorded input can outlive its command. Preserve it verbatim, never execute it.
+    #[schema(value_type = Object)]
+    input: Document,
     receipt: StaffingReceipt,
 }
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -154,8 +155,14 @@ struct Appointment {
 #[derive(Serialize, Deserialize, Default, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct StaffBook {
-    #[serde(default)]
-    performance: performance::Performance,
+    // The CAS replaces the whole journal. Retain the old section only on disk.
+    #[serde(
+        default,
+        rename = "performance",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(ignore)]
+    archive: Option<Document>,
     #[serde(default)]
     duty: duty::DutyBook,
     revision: i64,
@@ -201,7 +208,20 @@ fn text(value: &str) -> bool {
     value.trim() == value
         && company_policy::valid_name(value.len(), value.chars().any(char::is_control))
 }
-// verus-boundary e160b0ceb10577aa4fb4edca0b5952c465bc207a6af592167fe62ace03577bf6 Validate each typed job field and reject duplicate skill or operation references before approval.
+// verus-boundary d4fe7cdba49591d1948ca1720ec20260a52d9dde71c773b725e5bb2842758a3d Decode stored synthetic checks using the same bounded text contract for both sides. Reject unrecognized formats instead of deriving an expected answer.
+fn samples(job: &JobDescription) -> Result<Vec<Sample>> {
+    job.samples
+        .iter()
+        .map(|raw| {
+            let sample: Sample = bson::deserialize_from_document(raw.clone()).map_err(|_| BAD)?;
+            if !text(&sample.prompt) || !text(&sample.expected) {
+                return Err(BAD);
+            }
+            Ok(sample)
+        })
+        .collect()
+}
+// verus-boundary b689160acd158e9c9cb39c73dc406caf42ab8f44e110e772a6f446838e9c88a4 Validate each typed job field and reject duplicate skill or operation references before approval.
 fn validate(job: &JobDescription) -> Result<()> {
     let named = [
         &job.id,
@@ -235,6 +255,7 @@ fn validate(job: &JobDescription) -> Result<()> {
     ) {
         return Err(BAD);
     }
+    samples(job)?;
     Ok(())
 }
 
@@ -246,19 +267,21 @@ impl StaffBook {
             .find(|p| p.job.id == id)
             .ok_or(CHANGED)
     }
-    // verus-boundary 3d9c6e77c1db66554c04ab9bcc93876835f4d68796d86461c5781309d0257ae7 Recover the original actor-bound receipt, never a fresh decision based on stale inputs.
+    // verus-boundary d47a35fd59ad688c2224a90d94be1196e4d3f5d4e4e090783c6add21376bebdb Recover the original actor-bound receipt, never a fresh decision based on stale inputs.
     fn replay(&self, input: &StaffingCommand) -> Result<Option<StaffingReceipt>> {
-        let Some(r) = self
-            .history
-            .iter()
-            .find(|r| r.input.request_id == input.request_id)
-        else {
-            return Ok(None);
-        };
-        if &r.input != input {
-            return Err(CHANGED);
+        for r in &self.history {
+            let id = r.input.get_str("requestId").map_err(|_| LOST)?;
+            if id != r.receipt.request_id {
+                return Err(LOST);
+            }
+            if id == input.request_id {
+                if r.input != bson::serialize_to_document(input).map_err(|_| LOST)? {
+                    return Err(CHANGED);
+                }
+                return Ok(Some(r.receipt.clone()));
+            }
         }
-        Ok(Some(r.receipt.clone()))
+        Ok(None)
     }
     // verus-boundary 4507cd6430a3e10d1dcf2e267089e53aee3f15cc55f0e05661970c73d3226860 Scan current appointments once. A person counts against each seat and only their own load. Exclusions are symmetric.
     fn vacancy(&self, p: &Position, t: &Assessment, share: u32, cost: i64, at: i64) -> Result<()> {
@@ -483,7 +506,7 @@ impl Staff<'_> {
 
         Ok(())
     }
-    // verus-boundary 38849b170f52357dfdf324b38395eaf76c63e12c39d6f961116f0f5a8f6827aa Interpret one admin command. The bounded arithmetic trial has no data, service, key or execution interface.
+    // verus-boundary 7d101011112cf1676a6ff0bb1c3e0b29b003aadf14416c8491636dcc761d0190 Interpret one admin command. Compare only the approved synthetic checks via correct, without invoking an employee or issuing credentials.
     async fn change(
         &self,
         book: &mut StaffBook,
@@ -499,24 +522,6 @@ impl Staff<'_> {
             guild_revision: None,
         };
         match &input.change {
-            StaffingAction::Performance {
-                order:
-                    performance::ReviewOrder::Appoint {
-                        nomination,
-                        share,
-                        cost_minor,
-                    },
-            } => {
-                let performance::ReviewOrder::Nominate { result, trial, .. } =
-                    book.review_order(nomination)?
-                else {
-                    return Err(CHANGED);
-                };
-                book.nominee(result, trial, at)?;
-                self.hire(book, &trial.clone(), *share, *cost_minor, &mut receipt)
-                    .await?;
-            }
-            StaffingAction::Performance { order } => book.review(order, input, at)?,
             StaffingAction::Duty { order } => book.duty_change(order, self.account, id, at)?,
             StaffingAction::Approve { position: job } => {
                 validate(job)?;
@@ -572,17 +577,15 @@ impl Staff<'_> {
                     *valid_until,
                     answers.len(),
                     p.job.samples.len(),
-                    text(evidence),
+                    text(evidence) && answers.iter().all(|a| text(a)),
                     guild::employee_ids(self.workspace, agent_id),
                 ) {
                     return Err(BAD);
                 }
-                let score = p
-                    .job
-                    .samples
+                let score = samples(&p.job)?
                     .iter()
                     .zip(answers)
-                    .filter(|(q, a)| policy::correct(q.left, q.right, **a))
+                    .filter(|(q, a)| policy::correct(&q.expected, a))
                     .count() as u32;
                 receipt.score = Some(score);
                 book.trials.push(Assessment {
@@ -651,7 +654,7 @@ impl Staff<'_> {
         }
         Ok(receipt)
     }
-    // verus-boundary fae318e03ec01f6358272302f8a7033e6ca8c4d9b3cae09a9328dd391170b895 Commit a new revision with its exact input and receipt. Uncertain and competing writes are resolved from the same tenant document.
+    // verus-boundary f10875a266d1ac74b5bb1361b9e0ce7e821f7e5eb1101f206630374a66190362 Commit a new revision with its exact input and receipt. Uncertain and competing writes are resolved from the same tenant document.
     async fn commit(&self, input: StaffingCommand) -> Result<StaffingReceipt> {
         let mut book = self.load().await?;
         if let Some(r) = book.replay(&input)? {
@@ -667,7 +670,7 @@ impl Staff<'_> {
         }
         book.revision = receipt.revision;
         book.history.push(StaffingRecord {
-            input,
+            input: bson::serialize_to_document(&input).map_err(|_| LOST)?,
             receipt: receipt.clone(),
         });
         let (c, id) = store_for(self.app, &self.account.issuer, self.org, self.workspace)?;
@@ -687,7 +690,7 @@ impl Staff<'_> {
         };
         self.load()
             .await?
-            .replay(&book.history.last().ok_or(LOST)?.input)?
+            .replay(&input)?
             .ok_or(if conflict { CHANGED } else { LOST })
     }
     // verus-boundary f0cb0c5068bd9f3d55087912f4c8b22a31787c6f1b646463b7d93284a0f2d530 Check the scope, appointment interval, skill and service checklist for the current roster. Do not cache an authorization.
@@ -807,14 +810,6 @@ pub(super) async fn duty_presence(
         memory::MemoryFact,
         memory::MemoryHead,
         memory::MemoryView,
-        performance::ReviewOrder,
-        performance::Performance,
-        performance::Period,
-        performance::Weights,
-        performance::WorkSample,
-        performance::Evaluation,
-        performance::Incentive,
-        performance::Training,
         duty::DutyOrder,
         duty::HandoverAudit,
         duty::GuildSchedule,
@@ -871,7 +866,7 @@ pub(super) fn routes() -> Router<App> {
 #[utoipa::path(get,path="/api/v1/companies/{organization}/workspaces/{workspace}/staffing",operation_id="getCompanyStaffing",
  security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String,Path),("workspace"=String,Path)),
  responses((status=200,body=StaffingView),(status=401,description="Sign in"),(status=403,description="Administrator, scope or personal grant required"),(status=404,description="Unavailable"),(status=409,description="Changed or not ready"),(status=422,description="Invalid staffing command"),(status=503,description="Recover original input")))]
-// verus-boundary 5d641a9b876588f6d1437c6abb23bbfc0befe6948e3d8554242edac7ccfe8fd2 Read approved positions, synthetic assessments, appointments and the decision history. Bind once for this exact path and method.
+// verus-boundary 0227e1d3ac3b57f150e980daef05954e4eec527bd9f519532479a43696ec5696 Read approved positions, synthetic assessments, appointments and the decision history. Bind once for this exact path and method.
 async fn read(
     State(app): State<App>,
     headers: HeaderMap,
@@ -884,7 +879,8 @@ async fn read(
         org: &org,
         workspace: &workspace,
     };
-    let book = staff.load().await?;
+    let mut book = staff.load().await?;
+    book.archive = None;
     Ok(Json(StaffingView {
         issuer: account.issuer,
         subject: account.subject,
@@ -894,8 +890,8 @@ async fn read(
     }))
 }
 
-/// Record staffing, manual performance evidence, shifts and handovers. Performance points are
-/// non-monetary. A nominee must separately qualify for a new appointment and onboarding.
+/// Record staffing, shifts and handovers. Supply a prompt and expected text per synthetic
+/// check when approving a position. A trial compares answers in the same order, exactly.
 /// stopOffers requires the current personal administrator,
 /// a full exit case and the live guildRevision from the handover audit. Repeat the original
 /// command to reconcile a lost response. Disabling offers does not terminate running work.

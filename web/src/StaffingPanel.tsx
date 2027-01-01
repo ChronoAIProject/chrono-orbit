@@ -2,15 +2,32 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { BriefcaseBusiness, ChevronDown } from 'lucide-react'
 import { MemoryPanel } from './MemoryPanel'
-import { PerformancePanel } from './PerformancePanel'
 import { DutyPanel } from './DutyPanel'
 import { CompanyError } from './companies'
 import type { CompanyDetail } from './companies'
-import { staffing, staffingRoute, parseSamples, parsePairs } from './staffing'
+import { staffing, staffingRoute, trialSamples, readChecks, parsePairs } from './staffing'
 import type { Job, StaffingView, StaffingAction, StaffingCommand, Route } from './staffing'
 
 type Props = { company: CompanyDetail; t: Record<string, string>; reload: () => void }
 const date = (unix: number) => new Date(unix * 1000).toLocaleString()
+
+function Checks({ t }: Pick<Props, 't'>) {
+  const [rows, setRows] = useState([0])
+  return <fieldset className="employee-fields">
+    <legend>{t.staffTrial}</legend>
+    {rows.map((id, i) => <div className="chart-entry" key={id}>
+      <label>{t.staff_samples} {i + 1}<input name="prompt" required /></label>
+      <label>{t.staff_expected}<input name="expected" required /></label>
+      <button type="button" className="company-link" disabled={rows.length === 1}
+        onClick={() => setRows(rows.filter(row => row !== id))}>{t.chartRemove}</button>
+    </div>)}
+    <div className="chart-entry">
+      <button type="button" className="company-link" disabled={rows.length >= 32}
+        onClick={() => setRows([...rows, rows[rows.length - 1] + 1])}>{t.chartAdd}</button>
+      <label>{t.staff_pass}<input name="pass" type="number" min={1} max={rows.length} required /></label>
+    </div>
+  </fieldset>
+}
 
 export function StaffingPanel({ company, t, reload }: Props) {
   const [workspace, setWorkspace] = useState('')
@@ -23,7 +40,7 @@ export function StaffingPanel({ company, t, reload }: Props) {
   const active = useRef<AbortController | null>(null)
   useEffect(() => () => active.current?.abort(), [])
 
-  async function run(input?: StaffingCommand, job?: Job) {
+  async function run(input?: StaffingCommand, job?: Pick<Job, 'id' | 'scope'>) {
     if (active.current) return
     const controller = new AbortController()
     active.current = controller
@@ -61,17 +78,18 @@ export function StaffingPanel({ company, t, reload }: Props) {
     if (!view || pending || busy) return
     void run({ requestId: crypto.randomUUID(), expectedRevision: view.revision, change })
   }
-  function form(action: (v: (name: string) => string) => StaffingAction) {
+  function form(action: (v: (name: string) => string, data: FormData) => StaffingAction) {
     return (e: FormEvent<HTMLFormElement>) => {
       e.preventDefault()
       const data = new FormData(e.currentTarget)
-      try { save(action(name => String(data.get(name) ?? '').trim())) } catch { setNotice(t.invalid_staffing) }
+      try { save(action(name => String(data.get(name) ?? '').trim(), data)) } catch { setNotice(t.invalid_staffing) }
     }
   }
   const field = (name: string, type = 'text', min?: number, placeholder?: string, optional = false) =>
     <label key={name}>{t['staff_' + name]}<input name={name} type={type} min={min} placeholder={placeholder} required={!optional} /></label>
   const selected = view?.positions.find(p => p.job.id === jobId)
   const job = selected?.job
+  const checks = job && trialSamples(job.samples) ? job.samples : undefined
   const appointments = view?.appointments.filter(a => a.position === jobId) ?? []
   const trials = view?.trials.filter(v => v.position === jobId) ?? []
   return <details className="employee-keys chart-panel staffing-panel" aria-busy={busy}>
@@ -94,21 +112,21 @@ export function StaffingPanel({ company, t, reload }: Props) {
       <details className="staff-approve" key={view.revision} open={!view.positions.length}>
         <summary>{t.staffApprove}</summary>
         <p>{t.staffCeiling}</p>
-        <form onSubmit={form(v => ({ kind: 'approve', position: {
+        <form onSubmit={form((v, data) => ({ kind: 'approve', position: {
           id: v('id'), node: v('node'), version: Number(v('version')), title: v('title'), scope: v('scope'),
           need: v('need'), seats: Number(v('seats')), budgetMinor: Number(v('budget')), qualification: v('qualification'),
           excludes: v('excludes').split(',').map(id => id.trim()).filter(Boolean),
           skills: parsePairs(v('skills')).map(([name, version]) => ({ name, version })),
           services: parsePairs(v('services')).map(([serviceId, endpointId]) => ({ serviceId, endpointId })),
-          samples: parseSamples(v('samples')), pass: Number(v('pass')),
+          samples: readChecks(data), pass: Number(v('pass')),
         } }))}>
           <div className="chart-entry">
             {field('id')}{field('title')}{field('node')}{field('version', 'number', 1)}
             {field('need')}{field('qualification')}{field('scope')}{field('seats', 'number', 0)}{field('budget', 'number', 1)}
-            {field('excludes', 'text', undefined, 'a,b', true)}{field('skills', 'text', undefined, 'review@1', true)}
+            {field('excludes', 'text', undefined, undefined, true)}{field('skills', 'text', undefined, undefined, true)}
             {field('services', 'text', undefined, 'UUID@UUID', true)}
-            {field('samples', 'text', undefined, '19 + 23, 10 + 3')}{field('pass', 'number', 1)}
           </div>
+          <Checks t={t} />
           <button className="primary-button">{t.staffApprove}</button>
         </form>
       </details>
@@ -129,16 +147,16 @@ export function StaffingPanel({ company, t, reload }: Props) {
             {field('seats', 'number', 0)}<button className="company-link">{t.staffResize}</button>
           </form>
           <h3>{t.staffTrial}</h3>
-          <p>{t.staffSynthetic}</p>
-          <form onSubmit={form(v => ({ kind: 'trial', position: job.id, agentId: v('agent'), evidence: v('evidence'),
-            validUntil: Math.floor(Date.parse(v('expiry')) / 1000), answers: job.samples.map((_, i) => Number(v('sample' + i))),
+          <p>{checks ? t.staffSynthetic : t.staffArchivedTrial}</p>
+          {checks && <form onSubmit={form(v => ({ kind: 'trial', position: job.id, agentId: v('agent'), evidence: v('evidence'),
+            validUntil: Math.floor(Date.parse(v('expiry')) / 1000), answers: checks.map((_, i) => v('sample' + i)),
           }))}>
             <div className="chart-entry">
               {field('agent', 'text', undefined, 'agt_…')}{field('evidence')}{field('expiry', 'datetime-local')}
-              {job.samples.map((s, i) => <label key={i}>{s.left} + {s.right}<input required name={'sample' + i} type="number" /></label>)}
+              {checks.map((s, i) => <label key={i}>{s.prompt}<input required name={'sample' + i} /></label>)}
             </div>
             <button className="company-link">{t.staffScore}</button>
-          </form>
+          </form>}
         </>}
         {trials.map(trial => <article key={trial.id}>
           <strong>{trial.score}/{job.samples.length} · {t.staff_pass} {job.pass}</strong> <code>{trial.agentId}</code>
@@ -168,14 +186,10 @@ export function StaffingPanel({ company, t, reload }: Props) {
         <summary>{t.dutyTitle}</summary>
         <DutyPanel key={view.workspaceId} company={company} view={view} t={t} save={save} reload={reload} replay={input => void run(input)} />
       </details>
-      <details className="perf-details">
-        <summary>{t.perfTitle}</summary>
-        <PerformancePanel key={jobId} view={view} jobId={jobId} t={t} save={save} />
-      </details>
       {!busy && !pending && <MemoryPanel key={[view.workspaceId, view.revision, jobId].join(':')}
         company={company} t={t} view={view} appointments={appointments} reload={reload} />}
       <details><summary>{t.staffHistory}</summary>{view.history.map(({ input, receipt }) => <p key={receipt.requestId}>
-        #{receipt.revision} · {date(receipt.at)} · {input.change.kind === 'duty' || input.change.kind === 'performance' ? input.change.order.kind : input.change.kind} · <code>{input.subject}</code> · <code>{receipt.requestId}</code>
+        #{receipt.revision} · {date(receipt.at)} · {input.change.kind === 'duty' ? input.change.order.kind : input.change.kind} · <code>{input.subject}</code> · <code>{receipt.requestId}</code>
       </p>)}</details>
     </fieldset>}
   </details>

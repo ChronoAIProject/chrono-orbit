@@ -1,21 +1,20 @@
-import type { PerformanceBook, ReviewOrder } from './performance.ts'
 import type { DutyBook, DutyOrder } from './duty.ts'
 import { companyCall, CompanyError, companyPath } from './companies.ts'
 import type { CompanyDetail } from './companies.ts'
-import { validServiceAccountSubject as uuid } from './permissions.ts'
+import { validClaimValue, validServiceAccountSubject as uuid } from './permissions.ts'
 
+type Sample = { prompt: string; expected: string }
 export type Job = {
   id: string; title: string; need: string; qualification: string; scope: string; seats: number
   node: string; version: number; budgetMinor: number; excludes: string[]
   skills: { name: string; version: string }[]; services: { serviceId: string; endpointId: string }[]
-  samples: { left: number; right: number }[]; pass: number
+  samples: Sample[]; pass: number
 }
 export type StaffingAction =
-  | { kind: 'performance'; order: ReviewOrder }
   | { kind: 'duty'; order: DutyOrder }
   | { kind: 'approve'; position: Job }
   | { kind: 'resize'; position: string; seats: number }
-  | { kind: 'trial'; position: string; agentId: string; validUntil: number; evidence: string; answers: number[] }
+  | { kind: 'trial'; position: string; agentId: string; validUntil: number; evidence: string; answers: string[] }
   | { kind: 'hire'; trial: string; share: number; costMinor: number }
   | { kind: 'onboard'; appointment: string }
   | { kind: 'retire'; position: string }
@@ -26,9 +25,8 @@ export type Appointment = {
 }
 type Context = Pick<CompanyDetail, 'issuer' | 'subject' | 'organizationId'> & { workspaceId: string; revision: number }
 export type StaffingView = Context & {
-  performance: PerformanceBook
   duty: DutyBook
-  positions: { job: Job; departmentId: string; retired: boolean }[]
+  positions: { job: Omit<Job, 'samples'> & { samples: unknown[] }; departmentId: string; retired: boolean }[]
   trials: { id: string; agentId: string; position: string; score: number; validUntil: number; evidence: string }[]
   appointments: Appointment[]
   history: { input: StaffingCommand & { subject: string }; receipt: { requestId: string; revision: number; at: number } }[]
@@ -38,12 +36,17 @@ export type Route = Context & Selection & { state: 'waiting' | 'ready'; handler:
 
 function invalid(): never { throw new CompanyError(400, 'invalid_staffing') }
 function uncertain(): never { throw new CompanyError(503, 'staffing_unconfirmed') }
-export function parseSamples(value: string) {
-  return value.split(',').map(v => {
-    const match = v.trim().match(/^(-?\d+)\s*\+\s*(-?\d+)$/)
-    if (!match) return invalid()
-    return { left: Number(match[1]), right: Number(match[2]) }
-  })
+export function trialSamples(samples: unknown[]): samples is Sample[] {
+  return samples.length > 0 && samples.length <= 32 && samples.every(s => !!s && typeof s === 'object' &&
+    'prompt' in s && validClaimValue(s.prompt) && 'expected' in s && validClaimValue(s.expected))
+}
+export function readChecks(data: FormData): Sample[] {
+  const expected = data.getAll('expected')
+  const samples = data.getAll('prompt').map((prompt, index) => ({
+    prompt: String(prompt).trim(), expected: String(expected[index] ?? '').trim(),
+  }))
+  if (samples.length !== expected.length || !trialSamples(samples)) return invalid()
+  return samples
 }
 export function parsePairs(value: string) {
   return value ? value.split(',').map(row => {
@@ -71,7 +74,7 @@ export async function staffing(company: CompanyDetail, workspace: string, signal
   }
   const result: StaffingView = await companyCall(path, subject, signal, request)
   if (!current(result, company, workspace) || !Array.isArray(result.positions) || !Array.isArray(result.trials) ||
-    !Array.isArray(result.performance?.results) || !Array.isArray(result.performance.incentives) || !Array.isArray(result.performance.training) ||
+    !result.positions.every(p => Array.isArray(p.job?.samples)) ||
     !Array.isArray(result.duty?.cases) || !Array.isArray(result.duty.slots) || !Array.isArray(result.duty.suspended) ||
     !Array.isArray(result.duty.departed) || !Array.isArray(result.appointments) || !Array.isArray(result.history) ||
     (input && !result.history.some(r => r.receipt.requestId === input.requestId && r.receipt.revision === input.expectedRevision + 1))) return uncertain()
