@@ -1,5 +1,11 @@
 use super::*;
 
+#[path = "chart.rs"]
+mod chart;
+#[path = "departments.rs"]
+mod departments;
+#[path = "dispatch.rs"]
+mod dispatch;
 #[path = "employee_keys.rs"]
 mod employee_keys;
 #[path = "employee_profiles.rs"]

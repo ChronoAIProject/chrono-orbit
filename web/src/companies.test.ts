@@ -1,6 +1,9 @@
+import { department, assignments } from './departments.ts'
+import { dispatches } from './dispatch.ts'
 import { changeKey, employeeKey, keyRequest, parseAccess, pendingEmployeeKey } from './employeeKeys.ts'
 import { profileChange, profileHistory, profileReceipt } from './employeeProfile.ts'
 import { prepareLaunch, launch } from './launch.ts'
+import { organizationChart, localDate, unix } from './chart.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { bindingReceipt, companyOpening, listCompanies, pendingBinding, pendingKey, readCompany, readCompanyService } from './companies.ts'
@@ -14,6 +17,60 @@ const requestId = 'd695b67f-c254-4141-b6f9-b44b1845af29'
 const company = { name: 'Northwind', revision: 1 }
 const signal = new AbortController().signal
 const data = { issuer, subject, company, role: 'admin', organizationId: a }
+
+test('dispatch uses a scoped read after every write and never copies status fields into a command', async () => {
+  const op = { key: 'flow-1-1', chartVersion: 10, workspaceId: 'wsp_01j00000000000000000000000', action: 'reconcile' as const }
+  const ticket = { ...op, ticket: 'work', status: 'completed', runs: ['run'], movements: ['backlog'] }
+  const queue = { ...data, pending: [], tickets: [ticket] }
+  const methods: string[] = []
+  const request: typeof fetch = async (url, init) => {
+    methods.push(String(init?.method))
+    assert.equal(url, '/api/v1/companies/' + a + '/dispatches')
+    assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'), subject)
+    if (init?.method === 'GET') return Response.json(queue)
+    assert.deepEqual(JSON.parse(String(init?.body)), { ...op, issuer, subject })
+    return Response.json(ticket)
+  }
+  assert.deepEqual(await dispatches(data, signal, ticket, request), queue)
+  assert.deepEqual(methods, ['PUT', 'GET'])
+  for (const wrong of [{ subject: b }, { issuer: 'other' }, { organizationId: b }, { tickets: [] }, { tickets: [{ ...ticket, chartVersion: 9 }] }]) {
+    await assert.rejects(dispatches(data, signal, op, async (_, init) =>
+      Response.json(init?.method === 'GET' ? { ...queue, ...wrong } : ticket)), /dispatch_unconfirmed/)
+  }
+  await assert.rejects(dispatches(data, signal, op, async () => { throw Error('lost') }), /lost/)
+  assert.deepEqual(await dispatches(data, signal, undefined, request), queue)
+  assert.deepEqual(methods, ['PUT', 'GET', 'GET'])
+})
+
+test('a chart publication is scoped to the company, one revision and the requested instant', async () => {
+  const at = 1800000000
+  assert.equal(unix(localDate(at)), at)
+  const controller = new AbortController()
+  const snapshot = { issuer, subject, organizationId: a, revision: 2, version: 2, at, active: {}, schedule: [] }
+  const edit = { requestId, expectedRevision: 1, change: { kind: 'publish', draft: 1, effectiveAt: at } }
+  let sent = 0
+  const result = await organizationChart(data, controller.signal, at, edit, async (path, init) => {
+    assert.equal(init.headers['X-Orbit-Subject'], subject)
+    const base = '/api/v1/companies/' + a + '/chart'
+    if (init.method === 'PUT') {
+      assert.equal(path, base)
+      assert.deepEqual(JSON.parse(init.body), { ...edit, issuer, subject })
+      sent++
+      return Response.json({ requestId, revision: 2 })
+    }
+    assert.equal(path, base + '?at=' + at)
+    return Response.json(snapshot)
+  })
+  assert.equal(sent, 1)
+  assert.deepEqual(result, snapshot)
+  for (const mismatch of [{ organizationId: b }, { subject: b }, { at: at + 1 }]) {
+    await assert.rejects(organizationChart(data, controller.signal, at, undefined,
+      async () => Response.json({ ...snapshot, ...mismatch })), /chart_unconfirmed/)
+  }
+  await assert.rejects(organizationChart(data, controller.signal, at, edit, async () =>
+    Response.json({ error: 'chart_cycle', path: '/edges/2' }, { status: 422 })),
+  { status: 422, path: '/edges/2', message: 'chart_cycle' })
+})
 const op = { issuer, subject, organizationId: a, requestId, name: company.name }
 
 test('employee profile previews do not commit, foreign and conflicting receipts never confirm', async () => {
@@ -279,4 +336,30 @@ test('launch reads the same fixed plan after a lost confirmation without sending
     await assert.rejects(launch(data, signal, 'draft', launchInput, async () => Response.json({ ...frozen, ...change })), /launch_unconfirmed/)
   }
   await assert.rejects(launch({ ...data, subject: b }, signal, 'cancel', launchInput), /account_changed/)
+})
+
+test('a department update fixes the publication, roster, actor and Guild revision', async () => {
+  const workspace = employee.workspaceId
+  const mapping = { leaderRelation: 'lead', memberRelation: 'staff', routing: 'open',
+    parties: [{ node: 'lead-role', id: employee.agentId }] }
+  const command = { requestId, expectedRevision: 1, version: 4, mapping }
+  const result = { issuer, subject, organizationId: a, workspaceId: workspace,
+    node: '甲/一组', revision: 2, version: 4, mappedVersion: 4, state: 'matched', requestId,
+    mapping, departmentId: 'dep_01j00000000000000000000000', differences: [], members: [], ready: false, work: [] }
+  const read = await department(data, workspace, result.node, signal, command, async (path, init) => {
+    assert.equal(path, '/api/v1/companies/' + a + '/workspaces/' + workspace + '/departments/' + encodeURIComponent(result.node))
+    assert.equal(init.method, 'PUT')
+    assert.deepEqual(JSON.parse(init.body), { ...command, issuer, subject })
+    return Response.json(result)
+  })
+  assert.deepEqual(read, result)
+  for (const mismatch of [{ subject: b }, { organizationId: b }, { workspaceId: b }, { node: 'other' },
+    { state: 'unknown' }, { requestId: b }, { revision: -1 }, { ready: true, differences: ['members'] }]) {
+    await assert.rejects(department(data, workspace, result.node, signal, command, async () =>
+      Response.json({ ...result, ...mismatch })), /department_unconfirmed/)
+  }
+  await assert.rejects(department(data, workspace, '..', signal), /invalid_department/)
+  const pair = { source: 'lead-role', target: result.node, kind: 'lead' }
+  const edges = [pair, { ...pair, source: 'unrelated', kind: 'help' }, { ...pair, target: 'other' }]
+  assert.deepEqual(assignments(edges, result.node, 'lead', 'staff'), ['lead-role'])
 })

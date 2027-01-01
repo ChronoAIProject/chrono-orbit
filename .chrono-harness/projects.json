@@ -339,6 +339,72 @@
             "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
           }
         },
+        "verify_departments": {
+          "operation": "verify.departments",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/api/verify.departments.rlib,dep-info=.chrono-harness/state/api/verify.departments.rlib.d",
+            "api/src/departments_policy.rs",
+            "-o",
+            ".chrono-harness/state/api/verify.departments.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "verify_chart": {
+          "operation": "verify.chart",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/api/verify.chart.rlib,dep-info=.chrono-harness/state/api/verify.chart.rlib.d",
+            "api/src/chart_policy.rs",
+            "-o",
+            ".chrono-harness/state/api/verify.chart.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
+        "verify_dispatch": {
+          "operation": "verify.dispatch",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/api/verify.dispatch.rlib,dep-info=.chrono-harness/state/api/verify.dispatch.rlib.d",
+            "api/src/dispatch_policy.rs",
+            "-o",
+            ".chrono-harness/state/api/verify.dispatch.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
         "verify_employee_profile": {
           "operation": "verify.employee-profile",
           "tool": "verus",

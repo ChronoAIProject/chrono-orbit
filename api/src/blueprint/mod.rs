@@ -1,9 +1,21 @@
+mod dispatch;
+mod execution;
+mod flow;
+#[cfg(test)]
+#[path = "../../tests/blueprint_flows.rs"]
+mod flow_tests;
 mod model;
 mod planning;
 mod policy;
 mod preview;
 mod storage;
+mod timers;
+mod upgrade;
 mod workspace;
+use upgrade::*;
+#[cfg(test)]
+#[path = "../../tests/blueprint_upgrades.rs"]
+mod upgrade_tests;
 
 use crate::{
     companies::{self, CompanyAction, CompanyMember},
@@ -17,13 +29,21 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+pub(crate) use dispatch::{
+    pending_dispatches, record_dispatch, Dispatch, DispatchReport, DispatchState,
+};
+use execution::*;
+use flow::*;
 use model::*;
 use planning::*;
 use preview::{Preview, Scenario};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use storage::Ledger;
+pub(crate) use timers::with_clock;
+use timers::*;
 use utoipa::OpenApi;
+pub(crate) use workspace::Receipt;
 use workspace::*;
 
 #[derive(Debug)]
@@ -69,7 +89,7 @@ impl IntoResponse for Failure {
     }
 }
 
-// verus-boundary 32443cbef3b6aee5892444762ae1b1a3027fa6116b37ee047f5c31891b0d6479 mechanical: mounts the five Axum operations with their request body limit.
+// verus-boundary e12d24ba757acb50a8f97d4d59b9ee8ba2c17c2c8cfdbc1e16b17b1f39ae170e mechanical: mounts the seven Axum operations with their request body limit.
 pub fn routes() -> Router<App> {
     Router::new()
         .route(
@@ -88,6 +108,14 @@ pub fn routes() -> Router<App> {
             "/api/v1/companies/{organization}/blueprint/plans/{id}",
             get(plan_work),
         )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/flows/preview",
+            post(preview_flow),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/upgrades/preview",
+            post(preview_upgrade),
+        )
         .layer(DefaultBodyLimit::max(128 * 1024))
 }
 
@@ -101,7 +129,7 @@ fn ledger<'a>(a: &'a App, member: &'a CompanyMember) -> Ledger<'a> {
     }
 }
 
-// verus-boundary 3fcb3e50da284a492f94f767d5b830a6f77893df0e3cf3e09cd02df8fc465177 mechanical: decodes HTTP content type and JSON bytes while retaining nested graph error locations.
+// verus-boundary 1d07bc3f80bce0348708c26a625e43cf63886fef80826cfb96db58b28f308fff mechanical: decodes HTTP content type and JSON bytes while retaining nested graph error locations.
 fn parse<T: DeserializeOwned>(headers: &HeaderMap, bytes: &Bytes) -> Outcome<T> {
     if !headers
         .get("content-type")
@@ -120,6 +148,12 @@ fn parse<T: DeserializeOwned>(headers: &HeaderMap, bytes: &Bytes) -> Outcome<T> 
     // separately to retain the precise array index of a bad rule.
     if let Some(graph) = data.pointer("/change/definition") {
         decode::<Definition>(graph, "/change/definition")?;
+    }
+    if let Some(graph) = data.pointer("/change/action/graph") {
+        decode::<FlowGraph>(graph, "/change/action/graph")?;
+    }
+    if let Some(definition) = data.pointer("/change/action/definition") {
+        decode::<Definition>(definition, "/change/action/definition")?;
     }
     decode(&data, "")
 }
@@ -275,8 +309,54 @@ async fn plan_work(
     scope.load().await?.work(&member.subject, id).map(Json)
 }
 
+/// Simulate a graph against pinned company dependencies. Never dispatches or writes a run.
+#[utoipa::path(post,path="/api/v1/companies/{organization}/blueprint/flows/preview",operation_id="previewOrbitFlow",
+ params(("organization"=String, Path, description="Bound organization UUID")),
+ security(("NyxIDProxy"=[]),("BrowserSession"=[])),request_body=FlowSample,
+ responses((status=200,body=FlowRun),(status=401,description="Sign in required"),(status=403,description="Administrator required"),(status=409,description="Unexpected event"),(status=422,description="Invalid graph")))]
+// verus-boundary ec56e4b20487a8e8123177f260aaa664f41717a198b7a819c703ba708d8d699e mechanical: authorizes a company administrator and renders an in-memory simulation using the tenant's pinned dependencies.
+async fn preview_flow(
+    State(a): State<App>,
+    Path(org): Path<String>,
+    h: HeaderMap,
+    bytes: Bytes,
+) -> Outcome<Json<FlowRun>> {
+    let member = companies::authorize(&a, &h, &Method::POST, &org, CompanyAction::Manage)
+        .await
+        .map_err(Failure::Auth)?;
+    let input = parse(&h, &bytes)?;
+    ledger(&a, &member)
+        .load()
+        .await?
+        .workflows
+        .simulate_flow(input)
+        .map(Json)
+}
+
+/// Compare the template ancestor, local publication and imported target with a complete instance inventory.
+#[utoipa::path(post,path="/api/v1/companies/{organization}/blueprint/upgrades/preview",operation_id="previewOrbitUpgrade",
+ params(("organization"=String, Path, description="Bound organization UUID")),
+ security(("NyxIDProxy"=[]),("BrowserSession"=[])),request_body=UpgradePlan,
+ responses((status=200,body=UpgradeReport),(status=401,description="Sign in required"),(status=403,description="Administrator required"),(status=409,description="Unknown ancestry"),(status=422,description="Invalid plan")))]
+// verus-boundary 56d3af85ad3e83f2495f02ba7ba8359219d576f82ef873809d0385623f6fd5d2 mechanical: authenticates an administrator and serializes a tenant-scoped read-only upgrade report.
+async fn preview_upgrade(
+    State(a): State<App>,
+    Path(org): Path<String>,
+    h: HeaderMap,
+    bytes: Bytes,
+) -> Outcome<Json<UpgradeReport>> {
+    let m = companies::authorize(&a, &h, &Method::POST, &org, CompanyAction::Manage)
+        .await
+        .map_err(Failure::Auth)?;
+    let plan = parse(&h, &bytes)?;
+    ledger(&a, &m).load().await?.upgrade_report(&plan).map(Json)
+}
+
 #[derive(OpenApi)]
-#[openapi(paths(read, commit, receipt, preview, plan_work), components(schemas(
+#[openapi(paths(read, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
+    TemplateAction,TemplateBook,Origin,Retirement,UpgradePlan,Choice,Disposition,Phase,UpgradeJob,UpgradeReport,Difference,MemberRow,UpgradeProblem,
+    FlowSample,SampleEvent,FlowBook,FlowVersion,FlowGraph,FlowNode,FlowAction,FlowInput,Limits,Action,Branch,Trigger,JoinMode,
+    Calendar,Schedule,FlowRun,Frame,Vote,Trace,Signal,DispatchReport,DispatchState,
     PlanRequest, PlanMode, Goal, Outline, GeneratedPlan, PlanUsage, PlanJob, PlanWork,
     Command, Change, Definition, BlueprintObject, Field, FieldType, Edge, View, Node, Condition, Transition,
     RecordInput, Link, Version, Instance, Step, Receipt, Scenario, Preview, Problem, BlueprintSnapshot, BlueprintView, BlueprintRow

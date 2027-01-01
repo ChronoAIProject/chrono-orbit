@@ -18,6 +18,8 @@ nyxid-client = { git = "https://github.com/ChronoAIProject/NyxID", rev = "d55fc3
 nyxid-api = { git = "https://github.com/ChronoAIProject/NyxID", rev = "d55fc381dc11729aca00881e7f4af6819f121fe8", default-features = false, features = ["aws-lc-rs"] }
 chrono-app-runtime = { git = "https://github.com/ChronoAIProject/chrono-app-runtime", rev = "52d947849e89f43cd702556e1184dd4afe92a28c" }
 chrono-kameo-es = { git = "https://github.com/ChronoAIProject/chrono-kameo-es", tag = "v0.7.0" }
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono-tz = "0.10"
 axum = "0.8"
 base64 = "0.23"
 kameo = { version = "0.22", default-features = false, features = ["macros"] }

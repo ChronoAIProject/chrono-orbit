@@ -9,6 +9,9 @@ import { pageHref } from './locale'
 import { messages } from './messages'
 import { validClaimValue } from './permissions'
 import { LaunchPanel } from './LaunchPanel'
+import { DepartmentsPanel } from './DepartmentsPanel'
+import { DispatchPanel } from './DispatchPanel'
+import { ChartPanel } from './ChartPanel'
 import { EmployeeKeys } from './EmployeeKeyPanel'
 import { EmployeeProfile } from './EmployeeProfilePanel'
 import './companies.css'
@@ -355,6 +358,9 @@ function CompanyView({ locale, subject, t, id, bind, refresh }: Context & { id: 
         {company.role === 'admin' && <EmployeeKeys company={company} t={t} reload={reload}
           renderEmployee={employee => <EmployeeProfile employee={employee} t={t} reload={reload} />} />}
         {company.role === 'admin' && <LaunchPanel company={company} t={t} reload={reload} />}
+        {company.role === 'admin' && <ChartPanel company={company} t={t} reload={reload} />}
+        {company.role === 'admin' && <DepartmentsPanel company={company} t={t} reload={reload} />}
+        {company.role === 'admin' && <DispatchPanel company={company} t={t} reload={reload} />}
         <ServiceCheck company={company} t={t} reload={reload} /></>
       : !directory ? <p role="status">{t.loading}</p>
       : !id ? <Directory directory={directory} locale={locale} t={t} reload={reload} />

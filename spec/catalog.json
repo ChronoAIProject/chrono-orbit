@@ -121,6 +121,36 @@
       "evidence": ["https://github.com/ChronoAIProject/chrono-orbit/issues/45"]
     },
     {
+      "id": "orbit/company-chart",
+      "title": "Design and schedule the organization chart",
+      "behavior": "Bound company administrators define node types, assignments, collaboration rules and effective intervals. Published history is immutable. No chart entry grants access.",
+      "acceptance": [
+        "The editor and updateCompanyChart save a checked draft and publish its exact revision now or at a future Unix second. The same actor with the original request UUID and input can recover the same receipt. Changed inputs and stale revisions conflict.",
+        "getCompanyChart selects the latest effective time and then the highest publication revision. Intervals include their start and exclude their end. A relationship must fit both endpoint lifetimes. Each relation type independently controls cycles and incoming and outgoing limits.",
+        "A collaboration is visible on the active chart only while both organizations publish reciprocal declarations with identical ID, scope and interval. It confers no membership, administrative access or work authorization."
+      ]
+    },
+    {
+      "id": "orbit/company-departments",
+      "title": "Reconcile a published department with Guild",
+      "behavior": "An administrator with a personal Guild grant maps explicit incoming chart relations to one department in the active organization workspace. Other relationships stay in Orbit.",
+      "acceptance": [
+        "getCompanyDepartment resolves the stable external ID and current revision. updateCompanyDepartment records the original command before creation or a conditional change. Reuse its request UUID and original input to recover within seven days.",
+        "A changed revision, unsupported relationship, stale publication, unconfirmed response or roster mismatch blocks getCompanyDepartmentTarget. Require a leader and an independent eligible worker. The final assignment decision belongs to Guild.",
+        "Explicitly archive a node that has left the effective chart with mapping null. Reconcile work by ID, distinguishing active runs, waiting decisions, confirmed reassignment and terminal states."
+      ]
+    },
+    {
+      "id": "orbit/company-dispatches",
+      "title": "Dispatch a workflow step and reconcile the original Guild ticket",
+      "behavior": "The company administrator reads pending work and verified receipts with getCompanyDispatches. The initiator uses a personal grant for syncCompanyDispatch. Guild owns claims, runs, submissions and reviews.",
+      "acceptance": [
+        "Create one backlog item from a live step and a matched department. Preserve the parent and blockers separately. Persist the workspace, chart version, business key and input before sending. A lost response permits only the original request within the seven-day replay window.",
+        "Start the same backlog ticket with its revision after checking the mapping and deadline. Reconcile by reading that ticket, ordered moves and runs. A completed item needs a matching submission and an independent approved review. A gap or an uncertain reply leaves the step pending.",
+        "Record the terminal branch once. Keep customer acceptance as a separate workflow decision. A proxy can read the journal but cannot act as a person or submit a result."
+      ]
+    },
+    {
       "id": "orbit/company-launch",
       "title": "Confirm and resume a company launch",
       "behavior": "A company administrator reviews the published blueprint and budget, then confirms the launch in person. The company has one primary Guild workspace owned by its NyxID organization.",

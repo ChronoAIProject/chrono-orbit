@@ -1,0 +1,592 @@
+use super::*;
+
+fn graph(index: usize) -> Value {
+    serde_json::from_str::<Value>(include_str!("blueprint_flows.json")).unwrap()[index].clone()
+}
+fn input(amount: u64) -> Value {
+    json!({"amountMinor":amount,"values":{"brief":"synthetic"}})
+}
+fn apply(w: &mut Workspace, actor: &str, action: Value) -> Outcome<Receipt> {
+    let command = serde_json::from_value(
+        json!({"expectedRevision":w.revision,"change":{"kind":"flow","action":action}}),
+    )
+    .unwrap();
+    w.apply(actor, command)
+}
+fn publish(w: &mut Workspace, graph: Value, base: Option<i64>) -> i64 {
+    let r = apply(
+        w,
+        "designer",
+        json!({"kind":"save","graph":graph,"base":base}),
+    )
+    .unwrap();
+    apply(w, "designer", json!({"kind":"publish","draft":r.version}))
+        .unwrap()
+        .version
+}
+fn start(w: &mut Workspace, version: i64, key: &str) -> String {
+    apply(
+        w,
+        "designer",
+        json!({"kind":"start","version":version,"trigger":"manual","key":key,"input":input(20)}),
+    )
+    .unwrap()
+    .instance
+    .unwrap()
+}
+
+#[test]
+fn rejects_dangling_cycles_impossible_join_unreachable_missing_result_and_script() {
+    let mut w = Workspace::default();
+    for (idx, pointer, bad) in [
+        (0, "/nodes/0/action/next", json!("absent")),
+        (0, "/nodes/0/action/next", json!("begin")),
+        (2, "/nodes/0/action/required", json!(4)),
+        (0, "/entry", json!("check")),
+        (5, "/nodes/0/action/version", json!(1)),
+        (9, "/nodes/0/action/blockers", json!(["b", "b"])),
+    ] {
+        let mut g = graph(idx);
+        *g.pointer_mut(pointer).unwrap() = bad;
+        let Err(Failure::Invalid(errors)) =
+            apply(&mut w, "admin", json!({"kind":"save","graph":g}))
+        else {
+            panic!("{pointer}")
+        };
+        assert!(
+            errors.iter().any(|p| p.path.contains("/nodes/")),
+            "{errors:?}"
+        );
+        println!("{pointer}: {errors:?}");
+    }
+    for action in [
+        json!({"kind":"script"}),
+        json!({"kind":"step","next":"done","url":"https://example.test"}),
+        json!({"kind":"wait","event":"accepted","seconds":2,"next":"done"}),
+    ] {
+        let mut g = graph(7);
+        g["nodes"][0]["action"] = action;
+        let mut h = HeaderMap::new();
+        h.insert("content-type", "application/json".parse().unwrap());
+        let Err(Failure::Invalid(errors))=parse::<Command>(&h,&Bytes::from(json!({"expectedRevision":0,"change":{"kind":"flow","action":{"kind":"save","graph":g}}}).to_string())) else {panic!()};
+        assert!(
+            errors[0]
+                .path
+                .starts_with("/change/action/graph/nodes/0/action"),
+            "{errors:?}"
+        );
+        println!("{errors:?}");
+    }
+    assert_eq!(w.revision, 0);
+}
+
+fn vote(index: usize, approved: bool) -> Value {
+    json!({"kind":"signal","subject":format!("admin{index}"),"signal":{"kind":"vote","branch":(["author","finance","quality"][index]),"approved":approved}})
+}
+fn preview(w: &Workspace, g: Value, amount: u64, events: Value) -> Outcome<FlowRun> {
+    let s =
+        serde_json::from_value(json!({"graph":g,"input":input(amount),"events":events})).unwrap();
+    w.workflows.clone().simulate_flow(s)
+}
+fn check_exit(w: &Workspace, index: usize, amount: u64, events: Value, exit: &str) {
+    let r = preview(w, graph(index), amount, events.clone()).unwrap();
+    assert_eq!(r.current().step, exit);
+    assert_eq!(r.result, Some(exit == "done"));
+    println!(
+        "graph {} events {} run {}",
+        index,
+        events,
+        serde_json::to_string(&r).unwrap()
+    );
+}
+
+#[test]
+fn eight_graphs_rehearse_every_edge_against_pinned_dependencies() {
+    let mut w = Workspace::default();
+    assert_eq!(publish(&mut w, graph(0), None), 2);
+    let mut new = graph(0);
+    new["nodes"][1]["action"]["thresholdMinor"] = json!(1);
+    publish(&mut w, new, Some(2));
+    for i in [0, 1, 5, 6] {
+        check_exit(&w, i, 49, json!([]), "done");
+        check_exit(&w, i, 50, json!([]), "refused");
+    }
+    let loop_run = preview(&w, graph(5), 20, json!([])).unwrap();
+    assert_eq!((loop_run.starts, loop_run.spent_minor), (4, 32));
+    for i in [2, 3, 4, 8] {
+        let n = graph(i)["nodes"][0]["action"]["required"].as_u64().unwrap() as usize;
+        check_exit(
+            &w,
+            i,
+            0,
+            json!((0..n).map(|k| vote(k, true)).collect::<Vec<_>>()),
+            "done",
+        );
+        check_exit(
+            &w,
+            i,
+            0,
+            json!((0..4 - n).map(|k| vote(k, false)).collect::<Vec<_>>()),
+            "refused",
+        );
+        check_exit(&w, i, 0, json!([{"kind":"timeout"}]), "late");
+    }
+    check_exit(
+        &w,
+        7,
+        0,
+        json!([{"kind":"signal","subject":"admin","signal":{"kind":"event","name":"customer"}}]),
+        "done",
+    );
+    check_exit(&w, 7, 0, json!([{"kind":"timeout"}]), "late");
+    assert_eq!(w.revision, 4);
+    assert!(w.workflows.runs.is_empty());
+}
+
+fn signal(
+    w: &mut Workspace,
+    id: &str,
+    activation: u32,
+    subject: &str,
+    key: &str,
+    signal: Value,
+) -> Outcome<Receipt> {
+    apply(
+        w,
+        subject,
+        json!({"kind":"signal","run":id,"activation":activation,"key":key,"signal":signal}),
+    )
+}
+#[test]
+fn three_branches_with_one_failure_release_outstanding_work_after_exactly_one_join() {
+    for (idx, result) in [(2, false), (3, true), (8, true)] {
+        let mut w = Workspace::default();
+        let v = publish(&mut w, graph(idx), None);
+        let id = start(&mut w, v, "business");
+        for i in 0..3 {
+            let item = vote(i, i != 0);
+            let done = w.workflows.runs[0].result.is_some();
+            let ok = signal(
+                &mut w,
+                &id,
+                1,
+                "admin",
+                &format!("v{i}"),
+                item["signal"].clone(),
+            );
+            assert_eq!(ok.is_ok(), !done);
+            assert!(signal(&mut w, &id, 1, "admin", "retry", item["signal"].clone()).is_err());
+        }
+        let run = &w.workflows.runs[0];
+        assert_eq!(run.result, Some(result));
+        assert_eq!(run.deadline, None);
+        assert_eq!(
+            run.trace
+                .iter()
+                .filter(|e| e.outcome.starts_with("join"))
+                .count(),
+            1
+        );
+        println!("join {idx} {}", serde_json::to_string(run).unwrap());
+    }
+    let mut w = Workspace::default();
+    let mut g = graph(4);
+    g["nodes"][0]["action"]["branches"][0]["subject"] = json!("alice");
+    publish(&mut w, g, None);
+    let id = start(&mut w, 2, "sign");
+    assert!(signal(&mut w, &id, 1, "bob", "a", vote(0, true)["signal"].clone()).is_err());
+    signal(
+        &mut w,
+        &id,
+        1,
+        "alice",
+        "a",
+        vote(0, true)["signal"].clone(),
+    )
+    .unwrap();
+    assert!(signal(
+        &mut w,
+        &id,
+        1,
+        "alice",
+        "b",
+        vote(1, true)["signal"].clone()
+    )
+    .is_err());
+    assert!(signal(&mut w, &id, 1, "bob", "a", vote(1, true)["signal"].clone()).is_err());
+}
+#[test]
+fn old_wait_can_finish_or_pause_without_changing_its_original_deadline() {
+    let mut w = Workspace::default();
+    let v = publish(&mut w, graph(7), None);
+    let old = start(&mut w, v, "old");
+    let migrate = start(&mut w, v, "pause");
+    let until = w.workflows.runs[1].deadline;
+    let mut g = graph(2);
+    g["key"] = json!("reply");
+    g["entry"] = json!("other");
+    g["nodes"][0]["key"] = json!("other");
+    let next = publish(&mut w, g, Some(v));
+    let fresh = start(&mut w, next, "fresh");
+    assert!(apply(
+        &mut w,
+        "admin",
+        json!({"kind":"start","version":v,"key":"wrong","trigger":"manual","input":input(1)})
+    )
+    .is_err());
+    let reply = json!({"kind":"event","name":"customer"});
+    signal(&mut w, &old, 1, "admin", "a", reply.clone()).unwrap();
+    assert_eq!(w.workflows.runs[0].result, Some(true));
+    assert_eq!(w.workflows.runs[0].version, v);
+    apply(
+        &mut w,
+        "admin",
+        json!({"kind":"migrate","run":migrate,"version":next}),
+    )
+    .unwrap();
+    let row = &w.workflows.runs[1];
+    assert_eq!(row.paused, ["v2/begin"]);
+    assert_eq!(row.deadline, until);
+    assert!(signal(&mut w, &migrate, 1, "admin", "b", reply.clone()).is_err());
+    println!(
+        "paused {}",
+        serde_json::to_string(&w.workflows.runs).unwrap()
+    );
+    apply(&mut w, "admin", json!({"kind":"resume","run":migrate})).unwrap();
+    signal(&mut w, &migrate, 1, "admin", "b", reply).unwrap();
+    assert_eq!(w.workflows.runs[2].version, next);
+    assert_eq!(w.workflows.runs[2].id, fresh);
+    assert_eq!(w.workflows.runs[2].result, None);
+}
+#[test]
+fn migrate_compatible_wait_rejects_old_activation_and_keeps_the_deadline() {
+    let mut w = Workspace::default();
+    let v = publish(&mut w, graph(7), None);
+    let id = start(&mut w, v, "old");
+    let until = w.workflows.runs[0].deadline;
+    let mut g = graph(7);
+    g["nodes"][1]["action"]["ok"] = json!(false);
+    let next = publish(&mut w, g, Some(v));
+    apply(
+        &mut w,
+        "admin",
+        json!({"kind":"migrate","run":id,"version":next}),
+    )
+    .unwrap();
+    assert_eq!(w.workflows.runs[0].deadline, until);
+    let reply = json!({"kind":"event","name":"customer"});
+    assert!(signal(&mut w, &id, 1, "admin", "a", reply.clone()).is_err());
+    signal(&mut w, &id, 2, "admin", "b", reply).unwrap();
+    assert_eq!(w.workflows.runs[0].result, Some(false));
+}
+#[test]
+fn caps_stop_nested_runs_before_the_excess_start_or_debit() {
+    let mut w = Workspace::default();
+    publish(&mut w, graph(0), None);
+    for (name, cap, reason, starts, spent) in [
+        ("depth", 1, "launch_limit", 1, 5),
+        ("starts", 2, "launch_limit", 2, 14),
+        ("budgetMinor", 10, "budget_exhausted", 2, 10),
+    ] {
+        let mut g = graph(5);
+        g["limits"][name] = json!(cap);
+        let run = preview(&w, g, 1, json!([])).unwrap();
+        assert_eq!(run.reason.as_deref(), Some(reason));
+        assert_eq!((run.starts, run.spent_minor), (starts, spent));
+    }
+}
+
+#[test]
+fn manual_event_callback_deduplicate_and_daily_skips_gaps_and_picks_first_fold() {
+    let mut w = Workspace::default();
+    let mut g = graph(0);
+    g["triggers"] = json!(["manual", "callback", "event", "daily"]);
+    let v = publish(&mut w, g, None);
+    start(&mut w, v, "first");
+    for kind in ["manual", "callback", "event"] {
+        let start = |key: &str, sequence: Option<u64>| json!({"kind":"start","version":v,"key":key,"trigger":kind,"sequence":sequence,"input":input(12)});
+        if kind == "manual" {
+            assert!(apply(&mut w, "ops", start("first", None)).is_err());
+            continue;
+        }
+        apply(&mut w, "ops", start("first", Some(4))).unwrap();
+        for (key, seq) in [("first", 5), ("other", 3), ("other", 4)] {
+            assert!(apply(&mut w, "ops", start(key, Some(seq))).is_err())
+        }
+        apply(&mut w, "ops", start("second", Some(5))).unwrap();
+    }
+    assert_eq!(w.workflows.runs.len(), 5);
+    let cal = |zone: &str, first: &str, hour: u32| Calendar {
+        zone: zone.into(),
+        first: first.into(),
+        hour,
+        minute: 30,
+        days: 3,
+    };
+    let gap = cal("America/New_York", "2030-03-09", 2).slots().unwrap();
+    let fold = cal("America/New_York", "2030-11-02", 1).slots().unwrap();
+    let utc = cal("UTC", "2030-11-02", 5).slots().unwrap();
+    assert_eq!(gap.len(), 2);
+    assert_eq!(gap[1] - gap[0], 47 * 3600);
+    assert_eq!(fold.len(), 3);
+    assert_eq!(fold[1], utc[1]);
+    assert_eq!(fold[2] - fold[1], 25 * 3600);
+    assert!(cal("unknown", "2030-03-09", 2).slots().is_err());
+    let action = json!({"kind":"schedule","version":v,"calendar":cal("America/New_York","2030-11-02",1),"input":input(10)});
+    let mut r = Receipt {
+        revision: w.revision + 1,
+        instance: None,
+        version: 0,
+    };
+    w.workflows
+        .change(
+            "admin",
+            serde_json::from_value(action.clone()).unwrap(),
+            &mut r,
+            0,
+        )
+        .unwrap();
+    assert!(w
+        .workflows
+        .change("admin", serde_json::from_value(action).unwrap(), &mut r, 0)
+        .is_err());
+    for due in &fold {
+        let rev = w.revision;
+        w.fire_once(rev, *due, *due).unwrap();
+        assert!(w.fire_once(rev, *due, *due).is_err());
+    }
+    assert_eq!(w.workflows.runs.len(), 8);
+    assert_eq!(w.workflows.next_due(), None);
+    println!(
+        "gap {gap:?}, fold {fold:?}, utc {utc:?}, triggers {}",
+        serde_json::to_string(&w.workflows.runs).unwrap()
+    );
+}
+
+#[test]
+fn guild_wait_only_accepts_server_side_evidence_and_routes_all_terminal_states() {
+    for (state, exit) in [
+        (DispatchState::Completed, "done"),
+        (DispatchState::Failed, "failure"),
+        (DispatchState::Canceled, "closed"),
+        (DispatchState::Rejected, "revise"),
+    ] {
+        let mut w = Workspace::default();
+        publish(&mut w, graph(9), None);
+        let id = start(&mut w, 2, "ticket");
+        assert!(signal(
+            &mut w,
+            &id,
+            1,
+            "admin",
+            "fake",
+            json!({"kind":"event","name":"completed"})
+        )
+        .is_err());
+        assert!(
+            serde_json::from_value::<Signal>(json!({"kind":"guild","state":"completed"})).is_err()
+        );
+        let run = &w.workflows.runs[0];
+        let pending = run.dispatch(&w.workflows.versions, 0).unwrap().unwrap();
+        assert_eq!(pending.parent.as_deref(), Some("p1"));
+        assert_eq!(pending.blockers, ["b1"]);
+        assert!(run
+            .dispatch(&w.workflows.versions, pending.deadline)
+            .unwrap()
+            .is_none());
+        let report = DispatchReport {
+            key: pending.key,
+            ticket: "t1".into(),
+            state,
+            evidence: "artifact-v2".into(),
+        };
+        assert!(w.record_guild("viewer", false, report.clone(), 0).is_err());
+        assert!(w
+            .record_guild(
+                "ops",
+                true,
+                DispatchReport {
+                    evidence: String::new(),
+                    ..report.clone()
+                },
+                0
+            )
+            .is_err());
+        w.record_guild("ops", true, report.clone(), 0).unwrap();
+        assert_eq!(w.workflows.runs[0].current().step, exit);
+        assert!(w.record_guild("ops", true, report, 0).is_err());
+    }
+}
+
+fn scope(app: &App) -> Ledger<'_> {
+    Ledger {
+        store: &app.store,
+        issuer: "https://synthetic.invalid",
+        organization: "workflow",
+        author: "designer",
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI replica set"]
+async fn restart_wait_from_bson_and_race_two_replica_clocks() {
+    use futures_util::TryStreamExt;
+    use mongodb::bson::doc;
+    let restore = std::env::var("TEST_FLOW_RESTORE").ok();
+    let token = restore.clone().unwrap_or_else(instance_id);
+    assert!(object_id(&token));
+    let env = crate::Settings::from([
+        (
+            "MONGODB_URI".into(),
+            std::env::var("TEST_MONGODB_STREAM_URI")
+                .or_else(|_| std::env::var("TEST_MONGODB_URI"))
+                .unwrap(),
+        ),
+        (
+            "MONGODB_DATABASE".into(),
+            format!("blueprint_restart_{token}"),
+        ),
+    ]);
+    let app = || {
+        crate::Application::new(
+            serde_json::from_str(include_str!("../../app.config.json")).unwrap(),
+            &env,
+        )
+    };
+    if restore.is_none() {
+        let initial = app().await.unwrap();
+        let mut g = graph(7);
+        g["nodes"][0]["action"]["seconds"] = json!(2);
+        for (i,action) in [json!({"kind":"save","graph":g}),json!({"kind":"publish","draft":1}),
+ json!({"kind":"start","version":2,"trigger":"manual","key":"recover","input":input(10)})].into_iter().enumerate(){
+    let cmd=serde_json::from_value(json!({"expectedRevision":i,"change":{"kind":"flow","action":action}})).unwrap();
+    scope(&initial).commit(&format!("key-{i}"),cmd).await.unwrap();
+ }
+        let original = scope(&initial).load().await.unwrap();
+        assert_eq!(original.workflows.runs[0].current().step, "begin");
+        assert_eq!(original.workflows.runs[0].result, None);
+        println!(
+            "stopped {} {}",
+            std::process::id(),
+            serde_json::to_string(&original.workflows.runs).unwrap()
+        );
+        if std::env::var_os("TEST_FLOW_STOP").is_some() {
+            println!("restore-id {token}");
+            return;
+        }
+    }
+    let a = app().await.unwrap();
+    let b = app().await.unwrap();
+    let stored = scope(&a).load().await.unwrap();
+    assert_eq!(stored.revision, 3);
+    assert!(stored.workflows.next_due().is_some());
+    let mut changes = a
+        .store
+        .durable_collection("orbitBlueprints")
+        .watch()
+        .pipeline(vec![doc! {"$match":{"fullDocument.revision":4}}])
+        .await
+        .unwrap();
+    let once = async {
+        tokio::select! {
+        event=changes.try_next()=>{event.unwrap().unwrap();},
+        result=clock(&a)=>panic!("clock a stopped {result:?}"),
+        result=clock(&b)=>panic!("clock b stopped {result:?}"),
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(12), once)
+        .await
+        .unwrap();
+    let after = scope(&b).load().await.unwrap();
+    assert_eq!(after.revision, 4);
+    assert_eq!(after.workflows.next_due(), None);
+    assert_eq!(after.workflows.runs.len(), 1);
+    let r = &after.workflows.runs[0];
+    assert_eq!(r.id, stored.workflows.runs[0].id);
+    assert_eq!(r.current().step, "late");
+    assert_eq!(r.trace.iter().filter(|t| t.outcome == "timeout").count(), 1);
+    assert_eq!(r.result, Some(false));
+    assert_eq!(r.starts, 1);
+    println!(
+        "restored {} {}",
+        std::process::id(),
+        serde_json::to_string(r).unwrap()
+    );
+    a.store.db.drop().await.unwrap();
+}
+
+#[test]
+fn edit_one_approval_into_three_reorders_roles_changes_form_threshold_timeout_and_keeps_old_work() {
+    let mut w = Workspace::default();
+    let mut first = graph(2);
+    let action = &mut first["nodes"][0]["action"];
+    action["branches"] = json!([{"key":"writer","role":"author"}]);
+    action["required"] = json!(1);
+    let v = publish(&mut w, first, None);
+    let old = start(&mut w, v, "offer-1");
+    let mut changed = graph(2);
+    changed["fields"] = json!(["brief", "contract"]);
+    changed["entry"] = json!("classify");
+    changed["nodes"][0]["action"]["branches"] = json!([{"key":"quality","role":"verification"},{"key":"owner","role":"founder"},{"key":"finance","role":"controller"}]);
+    changed["nodes"][0]["action"]["seconds"] = json!(150);
+    changed["nodes"][0]["action"]["timeout"] = json!("escalate");
+    changed["nodes"][3]["key"] = json!("escalate");
+    changed["nodes"].as_array_mut().unwrap().push(json!({"key":"classify","costMinor":0,"action":{"kind":"condition","thresholdMinor":1000,"below":"done","otherwise":"begin"}}));
+    let newer = publish(&mut w, changed.clone(), Some(v));
+    assert!(apply(
+        &mut w,
+        "designer",
+        json!({"kind":"save","base":v,"graph":changed})
+    )
+    .is_err());
+    assert!(apply(
+        &mut w,
+        "designer",
+        json!({"kind":"start","version":newer,"input":input(1),"key":"offer-2","trigger":"manual"})
+    )
+    .is_err());
+    let cmd = json!({"kind":"start","version":newer,"trigger":"manual","input":{"amountMinor":1000,"values":{"brief":"sample","contract":"synthetic"}},"key":"offer-2"});
+    apply(&mut w, "designer", cmd).unwrap();
+    signal(
+        &mut w,
+        &old,
+        1,
+        "admin",
+        "ok",
+        json!({"kind":"vote","branch":"writer","approved":true}),
+    )
+    .unwrap();
+    assert_eq!(w.workflows.runs[0].result, Some(true));
+    let second = &w.workflows.runs[1];
+    let until = second.deadline.unwrap();
+    assert_eq!(until - second.trace[0].at, 150);
+    assert!(w.fire_once(w.revision, until, until - 1).is_err());
+    w.fire_once(w.revision, until, until).unwrap();
+    assert_eq!(w.workflows.runs[1].current().step, "escalate");
+    println!(
+        "version edit {}",
+        serde_json::to_string(&w.workflows).unwrap()
+    );
+}
+#[test]
+fn daily_future_starts_follow_a_new_publication_and_hold_on_incompatible_form() {
+    let mut w = Workspace::default();
+    let mut g = graph(0);
+    g["triggers"] = json!(["daily"]);
+    let v = publish(&mut w, g.clone(), None);
+    apply(&mut w,"admin",json!({"kind":"schedule","version":v,"calendar":{"zone":"UTC","first":"2099-01-01","days":3,"hour":5,"minute":30},"input":input(5)})).unwrap();
+    let first = w.workflows.next_due().unwrap();
+    w.fire_once(w.revision, first, first).unwrap();
+    g["nodes"][1]["action"]["thresholdMinor"] = json!(1);
+    let second = publish(&mut w, g.clone(), Some(v));
+    let next = w.workflows.next_due().unwrap();
+    w.fire_once(w.revision, next, next).unwrap();
+    assert_eq!(w.workflows.runs[0].version, v);
+    assert_eq!(w.workflows.runs[0].result, Some(true));
+    assert_eq!(w.workflows.runs[1].version, second);
+    assert_eq!(w.workflows.runs[1].result, Some(false));
+    g["fields"] = json!(["new_form"]);
+    publish(&mut w, g, Some(second));
+    assert!(w.workflows.schedules[0].paused);
+    assert!(w.workflows.next_due().is_none());
+}

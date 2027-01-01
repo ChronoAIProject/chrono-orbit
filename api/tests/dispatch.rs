@@ -1,0 +1,254 @@
+use super::*;
+use crate::dispatch_policy as rules;
+
+#[test]
+fn assignment_needs_a_live_node_and_verified_run() {
+    for n in 0..64 {
+        let b = |i| n & (1 << i) != 0;
+        assert_eq!(
+            rules::completed(b(0), b(1), b(2), b(3), b(4), b(5)),
+            n == 63
+        );
+        assert_eq!(
+            rules::linked(b(0), b(1), b(2), b(3), b(4), b(5), (23, 12)),
+            n == 63
+        );
+    }
+    assert!(!rules::linked(true, true, true, true, true, true, (7, 8)));
+    assert!(rules::may_start(true, true, true, 13));
+    assert!(!rules::may_start(true, true, false, 13));
+    assert!(!rules::may_start(false, true, true, 13));
+    assert!(!rules::may_send(true, true, true, 10, 10, 1, 1));
+    assert!(!rules::may_send(true, false, true, 9, 10, 1, 1));
+    assert!(!rules::may_send(true, true, true, 9, 10, 0, 1));
+    assert!(rules::may_send(true, true, true, 9, 10, 1, 1));
+    assert!(rules::may_replay(1, 604792));
+    assert!(!rules::may_replay(1, 604793));
+    assert!(!rules::may_replay(1, 0));
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn no_public_dispatch_status_or_ticket_and_no_anonymous_receipt() {
+    let state = Arc::new(Mutex::new(Authority::default()));
+    let server = authority(state).await;
+    let db = format!("dispatch_{}", ObjectId::new());
+    let app = replica(&server, &db).await;
+    let admin = login(&app, FOUNDER).await;
+    let path = format!("{DIRECTORY}/{A}/dispatches");
+    expect(&app, M::GET, &path, &HeaderMap::new(), Value::Null, 401).await;
+    expect(&app, M::GET, &path, &admin, Value::Null, 404).await;
+    expect(
+        &app,
+        M::PUT,
+        &format!("{DIRECTORY}/{A}/bindings/{REQUEST}"),
+        &admin,
+        input(),
+        200,
+    )
+    .await;
+    let original = expect(&app, M::GET, &path, &admin, Value::Null, 200).await;
+    assert_eq!(original["pending"], json!([]));
+    assert_eq!(original["tickets"], json!([]));
+    assert_eq!(
+        original,
+        expect(
+            &app,
+            M::GET,
+            &path,
+            &proxy(FOUNDER, "account:read"),
+            Value::Null,
+            200
+        )
+        .await
+    );
+    let op = json!({"issuer":ISSUER,"subject":FOUNDER,"key":"flow-unknown-1","chartVersion":1,"workspaceId":"wsp_01j00000000000000000000000","action":"create"});
+    let mut fake = op.clone();
+    fake["state"] = json!("completed");
+    fake["ticket"] = json!("made-up");
+    expect(&app, M::PUT, &path, &admin, fake, 400).await;
+    expect(
+        &app,
+        M::PUT,
+        &path,
+        &proxy(FOUNDER, "account:read"),
+        op.clone(),
+        403,
+    )
+    .await;
+    expect(&app, M::PUT, &path, &admin, op, 404).await;
+    assert_eq!(
+        original,
+        expect(&app, M::GET, &path, &admin, Value::Null, 200).await
+    );
+    app.store.db.drop().await.unwrap();
+}
+
+const WS: &str = "wsp_01j00000000000000000000000";
+const ITEM: &str = "wrk_01j00000000000000000000009";
+
+#[derive(Default)]
+struct Evidence {
+    post: Vec<(String, Vec<u8>)>,
+    starts: usize,
+    item: Value,
+    review: Option<&'static str>,
+    gap: bool,
+}
+
+fn board(state: Arc<Mutex<Evidence>>) -> Router {
+    let base = "/v1/workspaces/{workspace}/work-items";
+    let one = format!("{base}/{ITEM}");
+    let save = state.clone();
+    let read = state.clone();
+    let start = state.clone();
+    let history = state.clone();
+    let runs = state.clone();
+    Router::new()
+    .route(base,axum::routing::post(move |h:HeaderMap, bytes:axum::body::Bytes|async move{
+        let mut s=save.lock().unwrap();
+        let mut item:Value=serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(item["assignee"]["type"],"department");
+        assert_eq!(item["start"],false);
+        assert_eq!(item["review"]["type"],"leader");
+        assert_eq!(item["blocked_by"],json!([]));
+        assert!(item.get("parent_id").is_none());
+        s.post.push((h["idempotency-key"].to_str().unwrap().into(),bytes.to_vec()));
+        if s.item.is_null(){
+            item["id"]=json!(ITEM);
+            item["workspace_id"]=json!(WS);
+            item["revision"]=json!(1);
+            item["status"]=json!("backlog");
+            s.item=item;
+            return (StatusCode::SERVICE_UNAVAILABLE,Json(Value::Null));
+        }
+        assert_eq!(s.post[0],s.post[1]);
+        (StatusCode::CREATED, Json(s.item.clone()))
+    }))
+    .route(&one,get(move||async move{Json(read.lock().unwrap().item.clone())}))
+    .route(&format!("{one}/start"),axum::routing::post(move|h:HeaderMap,bytes:axum::body::Bytes|async move{
+        assert!(bytes.is_empty());
+        assert_eq!(h["if-match"],"\"1\"");
+        let mut s=start.lock().unwrap();
+        assert_eq!(h["idempotency-key"],format!("start-{}",s.post[0].0));
+        s.starts+=1;
+        s.item["revision"]=json!(2);
+        s.item["status"]=json!("queued");
+        StatusCode::SERVICE_UNAVAILABLE
+    }))
+    .route(&format!("{one}/history"),get(move ||async move{
+        let s=history.lock().unwrap();
+        let states=["backlog","queued","working","in_review","completed"];
+        let mut items=vec![json!({"sequence":"0000000000000000001","change":{"type":"created"}})];
+        for (i,pair) in states.windows(2).enumerate(){
+            if s.item["status"]==pair[0]{break}
+            if s.gap && i==1 {continue}
+            items.push(json!({"sequence":format!("{:019}",i+2),"change":{"type":"moved","from":pair[0],"to":pair[1]}}));
+        }
+        items.reverse();
+        Json(json!({"items":items}))
+    }))
+    .route(&format!("{one}/runs"),get(move ||async move{
+        let s=runs.lock().unwrap();
+        let items=if s.item["status"]=="completed"{vec![json!({"work_item_id":ITEM,"id":"run_1","holder":{"id":"worker"},"fence":1,"state":"submitted","result":s.item["result"]})]}else{vec![]};
+        Json(json!({"items":items}))
+    }))
+    .route("/v1/workspaces/{workspace}/asks",get(move |axum::extract::Query(query):axum::extract::Query<HashMap<String,String>>|async move{
+        assert_eq!(query["state"],"answered");
+        assert_eq!(query["work_item_id"],ITEM);
+        let items=state.lock().unwrap().review.map(|by|json!({"id":"ask_1","work_item_id":ITEM,"state":"answered",
+        "body":{"kind":"review","round":1,"run_id":"run_1"},"answer":{"kind":"review","verdict":"approve"},
+        "answered_by":{"id":by},"answered_at":"2026-12-01T12:00:00Z"})).into_iter().collect::<Vec<_>>();
+        Json(json!({"items":items}))
+    }))
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn lost_guild_responses_use_one_key_and_require_intact_independent_review() {
+    let server = authority(Default::default()).await;
+    let state = Arc::new(Mutex::new(Evidence::default()));
+    let external = departments::board_with_work(board(state.clone())).await;
+    let db = format!("dispatch_{}", ObjectId::new());
+    let mut app = replica(&server, &db).await;
+    Arc::get_mut(&mut app).unwrap().guild_origin = Some(external.url.clone());
+    let h = login(&app, FOUNDER).await;
+    departments::assign(&app, &h).await;
+    let root = format!("{DIRECTORY}/{A}/blueprint");
+    let path = format!("{DIRECTORY}/{A}/dispatches");
+    let graphs: Value = serde_json::from_str(include_str!("blueprint_flows.json")).unwrap();
+    let mut graph = graphs[9].clone();
+    let node = &mut graph["nodes"][0]["action"];
+    node["role"] = json!("p0");
+    node["parent"] = Value::Null;
+    node["blockers"] = json!([]);
+    let actions = [
+        json!({"kind":"save","graph":graph}),
+        json!({"kind":"publish","draft":1}),
+        json!({"kind":"start","trigger":"manual","key":"article","input":{"amountMinor":1,"values":{"brief":"synthetic"}},"version":2}),
+    ];
+    for (i, action) in actions.into_iter().enumerate() {
+        let mut headers = h.clone();
+        headers.insert("idempotency-key", format!("dispatch-{i}").parse().unwrap());
+        expect(
+            &app,
+            M::POST,
+            &root,
+            &headers,
+            json!({"expectedRevision":i,"change":{"kind":"flow","action":action}}),
+            200,
+        )
+        .await;
+    }
+    let delegated = || proxy(FOUNDER, "account:read");
+    let q = expect(&app, M::GET, &path, &delegated(), Value::Null, 200).await;
+    let mut op = json!({"issuer":ISSUER,"subject":FOUNDER,"key":q["pending"][0]["key"],"chartVersion":2,"workspaceId":WS,"action":"create"});
+    expect(&app, M::PUT, &path, &h, op.clone(), 503).await;
+    let q = expect(&app, M::GET, &path, &delegated(), Value::Null, 200).await;
+    assert_eq!(q["tickets"][0]["status"], "unconfirmed");
+    let mut changed = op.clone();
+    changed["chartVersion"] = json!(3);
+    expect(&app, M::PUT, &path, &h, changed, 409).await;
+    let saved = expect(&app, M::PUT, &path, &h, op.clone(), 200).await;
+    assert_eq!(saved["ticket"], ITEM);
+    assert_eq!(saved["status"], "backlog");
+    op["action"] = json!("start");
+    expect(&app, M::PUT, &path, &h, op.clone(), 503).await;
+    let queued = expect(&app, M::PUT, &path, &h, op.clone(), 200).await;
+    assert_eq!(queued["status"], "queued");
+    op["action"] = json!("reconcile");
+    {
+        let mut s = state.lock().unwrap();
+        assert_eq!(s.post.len(), 2);
+        assert_eq!(s.starts, 1);
+        s.item["status"] = json!("completed");
+        s.item["revision"] = json!(5);
+        s.item["result"] = json!({"summary":"reviewed"});
+    }
+    for (who, gap) in [(None, false), (Some("worker"), false), (Some("lead"), true)] {
+        {
+            let mut s = state.lock().unwrap();
+            s.review = who;
+            s.gap = gap;
+        }
+        expect(&app, M::PUT, &path, &h, op.clone(), 503).await;
+        assert_eq!(
+            expect(&app, M::GET, &root, &h, Value::Null, 200).await["revision"],
+            3
+        );
+    }
+    state.lock().unwrap().gap = false;
+    let done = expect(&app, M::PUT, &path, &h, op.clone(), 200).await;
+    assert_eq!(done["approval"], "ask_1");
+    assert_eq!(
+        done["movements"],
+        json!(["backlog", "queued", "working", "in_review", "completed"])
+    );
+    assert_eq!(done["runs"], json!(["run_1"]));
+    assert_eq!(done["receipt"]["revision"], 4);
+    assert_eq!(done, expect(&app, M::PUT, &path, &h, op, 200).await);
+    let q = expect(&app, M::GET, &path, &delegated(), Value::Null, 200).await;
+    assert_eq!(q["pending"], json!([]));
+    assert_eq!(q["tickets"], json!([done]));
+    app.store.db.drop().await.unwrap();
+}

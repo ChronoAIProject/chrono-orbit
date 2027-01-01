@@ -16,6 +16,7 @@ export type ObjectType = {
   transitions: { key: string; from: string; to: string; when: { kind: 'always' } | { kind: 'fieldPresent'; field: string } }[]
 }
 export type Definition = {
+  roles?: string[]
   objects: ObjectType[]
   edges: { key: string; from: string; to: string; maxTargets: number }[]
   views: { key: string; object: string; columns: string[]; countByState: boolean }[]
@@ -50,6 +51,8 @@ export type Instance = {
   history: { revision: number; author: string; transition: string; state: string }[]
 }
 export type Workspace = {
+  templates: TemplateBook
+  workflows: FlowBook
   revision: number
   pendingPlans: number[]
   published: number | null
@@ -58,6 +61,8 @@ export type Workspace = {
   views: { key: string; counts: Record<string, number>; rows: { id: string; state: string; values: Record<string, unknown> }[] }[]
 }
 export type Change =
+  | { kind: 'flow'; action: FlowAction }
+  | { kind: 'template'; action: TemplateAction }
   | { kind: 'requestPlan'; request: PlanRequest }
   | { kind: 'revisePlan'; base: number; outline: Outline }
   | { kind: 'edit'; base: number; definition: Definition }
@@ -109,6 +114,8 @@ export function blueprintClient(subject: string, organization: string, signal: A
     reconcile: (key: string) => send<Receipt>('/operations/' + encodeURIComponent(key)),
     job: (id: number, wait = false) => send<{ job: { id: number; result: number | null } }>(
       '/plans/' + id + (wait ? '?wait=true' : '')),
+    previewUpgrade: (plan: UpgradePlan) => send<UpgradeReport>('/upgrades/preview', plan),
+    previewFlow: (input: FlowSample) => send<FlowRun>('/flows/preview', input),
     preview: (input: unknown) => send<Preview>('/preview', input),
   }
 }
@@ -215,4 +222,138 @@ export function formatField(value: unknown): string {
   if ('minor' in value && 'currency' in value) return String(value.minor) + ' ' + String(value.currency)
   if ('media' in value && 'text' in value) return String(value.text)
   return Object.entries(value).map(([key, item]) => key + ' · ' + item).join(' / ')
+}
+
+export type FlowTrigger = 'manual' | 'event' | 'callback' | 'daily'
+export type FlowBranch = { key: string; role: string; subject?: string | null }
+export type StepKind = 'step' | 'condition' | 'join' | 'wait' | 'call' | 'guild' | 'exit'
+export type StepRule = { kind: StepKind; branches?: FlowBranch[]; [key: string]: string | string[] | number | boolean | FlowBranch[] | null | undefined }
+export type FlowNode = { key: string; costMinor: number; action: StepRule }
+export type FlowGraph = {
+  key: string; entry: string; fields: string[]; triggers: FlowTrigger[]
+  limits: { starts: number; depth: number; budgetMinor: number }; nodes: FlowNode[]
+}
+export type FlowInput = { amountMinor: number; values: Record<string, string> }
+export type FlowVersion = { revision: number; published: boolean; base: number | null; author: string; graph: FlowGraph }
+export type FlowSignal = { kind: 'event'; name: string } | { kind: 'vote'; branch: string; approved: boolean }
+export type SampleEvent = { kind: 'timeout' } | { kind: 'signal'; subject: string; signal: FlowSignal }
+export type FlowSample = { graph: FlowGraph; input: FlowInput; events: SampleEvent[] }
+export type FlowRun = {
+  id: string; flow: string; version: number; activation: number; starts: number; spentMinor: number
+  key: string; input: FlowInput; trigger: FlowTrigger; sequence: number | null; result: boolean | null
+  deadline: number | null; reason: string | null; paused: string[]; stack: { version: number; step: string }[]
+  votes: { subject: string; branch: string; approved: boolean }[]
+  trace: { version: number; activation: number; step: string; at: number; outcome: string; author: string }[]
+  reports: { ticket: string; state: string; evidence: string }[]
+}
+type Calendar = { zone: string; first: string; days: number; hour: number; minute: number }
+export type FlowBook = {
+  versions: FlowVersion[]; runs: FlowRun[]
+  schedules: { version: number; flow: string; consumed: number; slots: number[]; calendar: Calendar; paused: boolean }[]
+}
+export type FlowAction =
+  | { kind: 'save'; graph: FlowGraph; base: number | null }
+  | { kind: 'publish'; draft: number }
+  | { kind: 'start'; version: number; input: FlowInput; trigger: FlowTrigger; key: string; sequence: number | null }
+  | { kind: 'schedule'; version: number; input: FlowInput; calendar: Calendar }
+  | { kind: 'signal'; run: string; activation: number; key: string; signal: FlowSignal }
+  | { kind: 'migrate'; run: string; version: number }
+  | { kind: 'resume'; run: string }
+
+export function stepRule(kind: StepKind): StepRule {
+  const exits = { success: 'done', failure: 'refused' }
+  const wait = { seconds: 3600, timeout: 'late' }
+  switch (kind) {
+    case 'condition': return { kind, thresholdMinor: 1000, below: 'done', otherwise: 'review' }
+    case 'join': return { kind, branches: [{ key: 'check', role: 'reviewer' }], mode: 'all', required: 1, distinct: true, ...wait, ...exits }
+    case 'call': return { kind, version: 0, times: 1, ...exits }
+    case 'wait': return { kind, event: 'confirmed', next: 'done', ...wait }
+    case 'guild': return { kind, role: 'author', goal: '', acceptance: '', parent: null, blockers: [], ...wait,
+      completed: 'done', rejected: 'refused', failed: 'refused', canceled: 'refused' }
+    case 'exit': return { kind, ok: true }
+    case 'step': return { kind, next: 'done' }
+  }
+}
+
+export function workflowExample(kind: 'purchase' | 'brief' | 'blank', zh: boolean): FlowGraph {
+  const node = (key: string, action: StepRule): FlowNode => ({ key, costMinor: 0, action })
+  const done = node('done', stepRule('exit'))
+  const ends = [done, node('refused', { kind: 'exit', ok: false }), node('late', { kind: 'exit', ok: false })]
+  const base: FlowGraph = { key: kind, entry: 'begin', fields: ['brief'], triggers: ['manual', 'event', 'callback', 'daily'],
+    limits: { depth: 4, starts: 16, budgetMinor: 5000 }, nodes: [] }
+  if (kind === 'blank') return { ...base, nodes: [node('begin', stepRule('step')), done] }
+  if (kind === 'purchase') return { ...base, nodes: [node('begin', stepRule('condition')), node('review', stepRule('join')), ...ends] }
+  const assignment = (key: string, role: string, goal: string, acceptance: string, completed: string, rejected = 'refused') =>
+    node(key, { ...stepRule('guild'), role, goal, acceptance, completed, rejected })
+  const check = zh ? '核对来源与事实' : 'Verify sources and facts'
+  const signed = zh ? '附核验记录' : 'Review record attached'
+  const sources = zh ? '附可核对的来源' : 'Verifiable sources attached'
+  return { ...base, nodes: [
+    assignment('begin', 'author', zh ? '起草简报' : 'Write the brief', sources, 'verify', 'revise'),
+    assignment('verify', 'reviewer', check, signed, 'confirm', 'revise'),
+    assignment('revise', 'author', zh ? '按核验意见修订一次' : 'Revise once using the review', sources, 'recheck'),
+    assignment('recheck', 'reviewer', check, signed, 'confirm'),
+    node('confirm', stepRule('wait')), ...ends,
+  ] }
+}
+
+export function workflowStart(version: number, input: FlowInput, data: FormData): FlowAction {
+  const read = (key: string) => String(data.get(key) ?? '').trim()
+  const trigger = read('trigger') as FlowTrigger
+  if (trigger === 'daily') {
+    const [hour, minute] = read('time').split(':').map(Number)
+    return { kind: 'schedule', version, input, calendar: { zone: read('zone'), first: read('first'), days: Number(read('days')), hour, minute } }
+  }
+  return { kind: 'start', version, input, trigger, key: read('key'), sequence: trigger === 'manual' ? null : Number(read('sequence')) }
+}
+
+export type MigrationChoice = { id: string; disposition: 'keep' | 'map' | 'pause'; state?: string | null
+  rename?: Record<string, string>; fill?: Record<string, unknown> }
+export type UpgradePlan = { base: number; local: number; target: number; choices: MigrationChoice[] }
+export type UpgradeReport = {
+  definition: Definition; affected: number
+  changes: { path: string; origin: string }[]
+  problems: { path: string; code: string; instances: string[]; runs: string[] }[]
+  inventory: { id: string; version: number; state: string; destination: string | null; disposition: MigrationChoice['disposition'] }[]
+}
+export type TemplateBook = {
+  origins: { revision: number; source: string; release: string }[]
+  retired: { version: number; author: string; revision: number }[]
+  jobs: { id: number; author: string; plan: UpgradePlan; phase: 'staged' | 'active' | 'reverted' | 'finished'
+    publication: number | null; closed: number | null; before: Instance[]; copies: Instance[] }[]
+  paused: string[]
+}
+export type TemplateAction =
+  | { kind: 'import'; source: string; release: string; definition: Definition }
+  | { kind: 'fork' | 'deprecate'; version: number }
+  | { kind: 'stage'; plan: UpgradePlan }
+  | { kind: 'activate' | 'finish' | 'rollback'; job: number }
+  | { kind: 'backfill'; job: number; offset: number; batch: number }
+  | { kind: 'resume'; instance: string }
+
+export function sourceRevision(workspace: Pick<Workspace, 'templates' | 'versions' | 'published'>) {
+  let version = workspace.published
+  while (version) {
+    const job = workspace.templates.jobs.find(j => j.phase === 'finished' && j.publication === version)
+    if (job) return job.plan.target
+    const parent = workspace.versions.find(v => v.revision === version)?.parent
+    if (!parent || parent >= version) break
+    version = parent
+  }
+  return version
+}
+
+export function migrationPlan(data: Workspace, form: FormData): UpgradePlan {
+  const base = sourceRevision(data)
+  const local = data.published
+  const target = data.versions.at(-1)?.revision
+  if (!base || !local || !target) throw new BlueprintError('upgrade_source_changed', 409)
+  const choices = data.instances.map(({ id }): MigrationChoice => {
+    const disposition = form.get('mode-' + id)
+    if (disposition === 'map') return { id, disposition, state: String(form.get('state-' + id) ?? ''),
+      rename: JSON.parse(String(form.get('rename-' + id) || '{}')), fill: JSON.parse(String(form.get('fill-' + id) || '{}')) }
+    if (disposition === 'keep' || disposition === 'pause') return { id, disposition }
+    throw new BlueprintError('missing_instance', 422)
+  })
+  return { base, local, target, choices }
 }

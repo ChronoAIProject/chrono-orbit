@@ -280,3 +280,238 @@ pub fn open_plan(current: bool, owner: bool, pending: bool) -> bool {
 pub fn graph_edit(managed: bool, same_steps: bool) -> bool {
     !managed || same_steps
 }
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (nodes >= 1 && nodes <= 64 && fields <= 16 && depth >= 1 && depth <= 8 && starts >= 1 && starts <= 64 && budget <= 9007199254740991int)))]
+pub fn flow_limits(nodes: usize, fields: usize, depth: u32, starts: u32, budget: u64) -> bool {
+    simulation_limit(nodes)
+        && fields <= 16
+        && depth > 0
+        && depth <= 8
+        && starts > 0
+        && starts <= 64
+        && safe_minor(budget)
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (seconds > 0 && seconds <= 31536000)))]
+pub fn deadline_valid(seconds: u32) -> bool {
+    seconds > 0 && seconds <= 31536000
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (n>0 && n<=16 && required>0 && required<=n && (!all || required==n) && (!any || required==1) && distinct)))]
+pub fn join_possible(n: usize, required: usize, all: bool, any: bool, distinct: bool) -> bool {
+    n > 0
+        && n <= 16
+        && required > 0
+        && required <= n
+        && (!all || required == n)
+        && (!any || required == 1)
+        && distinct
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(result => ensures
+ (result==1) == (yes >= required),
+ (result==2) == (yes < required && (yes as int + remaining as int) < required),
+ (result==0) == (yes < required && (yes as int + remaining as int) >= required)))]
+pub fn resolve_join(yes: usize, remaining: usize, required: usize) -> u8 {
+    if yes >= required {
+        1
+    } else if remaining < required - yes {
+        2
+    } else {
+        0
+    }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (unclaimed && assigned && (!distinct || fresh))))]
+pub fn branch_allowed(unclaimed: bool, assigned: bool, distinct: bool, fresh: bool) -> bool {
+    unclaimed && assigned && (!distinct || fresh)
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (pending && !paused && activation==expected && now < until && fresh)))]
+pub fn can_wake(
+    pending: bool,
+    paused: bool,
+    activation: u32,
+    expected: u32,
+    now: u64,
+    until: u64,
+    fresh: bool,
+) -> bool {
+    pending && !paused && activation == expected && now < until && fresh
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (allowed && fresh && ((manual && !numbered) || (!manual && numbered && sequence > previous && sequence <= 9007199254740991int)))))]
+pub fn accept_trigger(
+    allowed: bool,
+    fresh: bool,
+    manual: bool,
+    numbered: bool,
+    sequence: u64,
+    previous: u64,
+) -> bool {
+    allowed
+        && fresh
+        && if manual {
+            !numbered
+        } else {
+            numbered && sequence > previous && safe_minor(sequence)
+        }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (same_wait && compatible && !nested && !dispatched && !expired)))]
+pub fn can_migrate(
+    same_wait: bool,
+    compatible: bool,
+    nested: bool,
+    dispatched: bool,
+    expired: bool,
+) -> bool {
+    same_wait && compatible && !nested && !dispatched && !expired
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (depth < max_depth && starts < max_starts)))]
+pub fn can_call(depth: usize, max_depth: u32, starts: u32, max_starts: u32) -> bool {
+    depth < max_depth as usize && starts < max_starts
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (amount < threshold)))]
+pub fn lower_path(amount: u64, threshold: u64) -> bool {
+    amount < threshold
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (active && due <= now)))]
+pub fn time_due(active: bool, due: u64, now: u64) -> bool {
+    active && due <= now
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (admin && pending && fresh && valid)))]
+pub fn guild_receipt(admin: bool, pending: bool, fresh: bool, valid: bool) -> bool {
+    admin && pending && fresh && valid
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (days > 0 && days <= 31 && hour < 24 && minute < 60)))]
+pub fn schedule_range(days: u32, hour: u32, minute: u32) -> bool {
+    days > 0 && days <= 31 && hour < 24 && minute < 60
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(code => ensures
+ (code == 0) == (reachable && bounded),
+ (code == 1) == !reachable,
+ (code == 2) == (reachable && !bounded)))]
+pub fn path_problem(reachable: bool, bounded: bool) -> u8 {
+    if !reachable {
+        1
+    } else if !bounded {
+        2
+    } else {
+        0
+    }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(valid => ensures valid == (minor <= 9007199254740991int && fields == values && complete)))]
+pub fn flow_form(minor: u64, fields: usize, values: usize, complete: bool) -> bool {
+    safe_minor(minor) && fields == values && complete
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(allowed => ensures allowed == (valid && enabled && future && !overlap)))]
+pub fn daily_allowed(valid: bool, enabled: bool, future: bool, overlap: bool) -> bool {
+    valid && enabled && future && !overlap
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (same_flow && target>original && waiting && !dispatched && !expired)))]
+pub fn migration_requested(
+    same_flow: bool,
+    target: i64,
+    original: i64,
+    waiting: bool,
+    dispatched: bool,
+    expired: bool,
+) -> bool {
+    same_flow && target > original && waiting && !dispatched && !expired
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(result => ensures
+  (result == 0) == (passed && count < times),
+  (result == 1) == (passed && count >= times),
+  (result == 2) == !passed))]
+pub fn return_from_call(passed: bool, count: u32, times: u32) -> u8 {
+    if !passed {
+        2
+    } else if count < times {
+        0
+    } else {
+        1
+    }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (fresh_key && (!distinct || !already_voted))))]
+pub fn remaining_branch(fresh_key: bool, distinct: bool, already_voted: bool) -> bool {
+    fresh_key && (!distinct || !already_voted)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(side => ensures
+    (side == 0) == local_same,
+    (side == 1) == (!local_same && (target_same || agree)),
+    (side == 2) == (!local_same && !target_same && !agree && structured),
+    (side == 3) == (!local_same && !target_same && !agree && !structured)))]
+pub fn merge_side(local_same: bool, target_same: bool, agree: bool, structured: bool) -> u8 {
+    if local_same {
+        0
+    } else if target_same || agree {
+        1
+    } else if structured {
+        2
+    } else {
+        3
+    }
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=> ensures ok == (published && lineage && latest && !retired && distinct)))]
+pub fn upgrade_source(
+    published: bool,
+    lineage: bool,
+    latest: bool,
+    retired: bool,
+    distinct: bool,
+) -> bool {
+    published && lineage && latest && !retired && distinct
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=> ensures ok == (found && terminal==destination && valid && same_scope)))]
+pub fn map_instance(
+    found: bool,
+    terminal: bool,
+    destination: bool,
+    valid: bool,
+    same_scope: bool,
+) -> bool {
+    found && terminal == destination && valid && same_scope
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=> ensures ok == (active && offset == progress && batch > 0 && batch <= 32 && progress < total)))]
+pub fn fill_batch(
+    active: bool,
+    offset: usize,
+    progress: usize,
+    batch: usize,
+    total: usize,
+) -> bool {
+    active && offset == progress && (1..=32).contains(&batch) && progress < total
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=> ensures ok == (active && progress==total && equal)))]
+pub fn reconcile_upgrade(active: bool, progress: usize, total: usize, equal: bool) -> bool {
+    active && progress == total && equal
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=> ensures ok == ((staged || active) && !written)))]
+pub fn may_revert(staged: bool, active: bool, written: bool) -> bool {
+    (staged || active) && !written
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=> ensures ok == (!paused && (!busy || (active && (new_record || keep))))))]
+pub fn during_upgrade(
+    paused: bool,
+    busy: bool,
+    active: bool,
+    new_record: bool,
+    keep: bool,
+) -> bool {
+    !paused && (!busy || (active && (new_record || keep)))
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=> ensures ok == (!removed || (!pending && !referenced))))]
+pub fn role_preserved(removed: bool, pending: bool, referenced: bool) -> bool {
+    !removed || (!pending && !referenced)
+}

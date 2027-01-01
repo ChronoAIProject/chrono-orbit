@@ -12,12 +12,16 @@ use permissions::decision::service_account_bytes as canonical_uuid;
 use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
 
+pub(crate) mod chart;
+pub(crate) mod departments;
 mod launch;
 use launch::{
     FrozenPlan, Launch, LaunchInput, LaunchInstance, LaunchResource, LaunchState, LaunchStep,
     LaunchTask,
 };
+mod dispatch;
 mod employee_keys;
+use dispatch::{DispatchAction, DispatchCommand, DispatchQueue, DispatchTicket};
 mod employee_profiles;
 use employee_keys::{
     GuildSync, KeyAction, KeyChange, KeyCheck, KeyGrant, KeyReceipt, KeyState, KeyUpdate, KeyView,
@@ -45,6 +49,8 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
         openings::confirm,
         openings::check,
         launch::get_launch,
+        dispatch::list,
+        dispatch::sync,
         launch::draft,
         launch::confirm,
         launch::cancel,
@@ -58,6 +64,11 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
     ),
     components(schemas(
         ProfileEntry,
+        DispatchAction,
+        DispatchCommand,
+        DispatchTicket,
+        DispatchQueue,
+        blueprint::Dispatch,
         ProfileEdit,
         ProfileHistory,
         ProfileView,
@@ -93,9 +104,10 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
 )]
 pub(crate) struct CompanyApi;
 
-// verus-boundary a8b67cd66d0cd041b37b297157d1deeca0708cc005cccbfa15bc250c03c6a65a Registers the directory, scoped company and idempotent binding resources on Axum.
+// verus-boundary 48ca0912545e833b7c50ef74cc6d1cb8d2520e033dbfa67ef4c63f9194c8f976 Registers the directory, scoped company and idempotent binding resources on Axum.
 pub fn routes() -> Router<App> {
     Router::new()
+        .route("/api/v1/companies/{organization}/dispatches", get(dispatch::list).put(dispatch::sync))
         .route(
             "/api/v1/companies/{organization}/launch",
             get(launch::get_launch).put(launch::draft),
@@ -148,6 +160,8 @@ pub fn routes() -> Router<App> {
             get(lookup).put(bind),
         )
         .layer(axum::extract::DefaultBodyLimit::max(4096))
+        .merge(chart::routes())
+        .merge(departments::routes())
 }
 
 #[derive(Serialize, ToSchema)]
