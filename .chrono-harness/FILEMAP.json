@@ -112,6 +112,7 @@
     {"path": "infra/local/restore-guild.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:lab-load-tests"}]},
     {"path": "infra/local/restore-ledger.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:lab-load-tests"}]},
     {"path": "infra/local/guild.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:lab-load-tests"}]},
+    {"path": "infra/local/nyxbot.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:lab-load-tests"}]},
     {"path": "infra/local/ports.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:lab-load-tests"}]},
     {"path": "infra/local/synthetic.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:lab-load-tests"}]},
     {"path": "infra/local/test.sh", "owner": "host", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:lab-load-tests"}]},

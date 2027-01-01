@@ -25,10 +25,12 @@ case ${1:-up} in
         exec lockf -t 0 "$locks/run.lock" "$@" ;;
 esac
 case ${1:-up} in
+    model-up|model-check|model-down)
+        : "${APP_DEV_PORT_BASE:?model actions require an isolated local project}" ;;
     up|check|identity|down|purge|browser|login|guild-up|guild-check|guild-connect|guild-runner|guild-order|guild-result|guild-offline|guild-recovery) ;;
     web-only)
         : "${APP_DEV_PORT_BASE:?web-only requires isolated ports}" "${APP_DEV_REVISION:?specify a fixed revision}" ;;
-    *) echo 'Expected up, check, identity, down or a guild action' >&2; exit 2 ;;
+    *) echo 'Expected up, check, identity, down, a model action or a guild action' >&2; exit 2 ;;
 esac
 . infra/local/ports.sh
 compose_ports
@@ -59,6 +61,13 @@ if [ -n "${APP_DEV_PORT_BASE:-}" ]; then
     COMPOSE_FILE="$COMPOSE_FILE:$PWD/infra/local/guild-port.yaml"
     check_compose_target "${1:-up}"
 fi
+case ${1:-up} in
+    model-*) exec lockf -t 0 "$APP_DEV_STATE/nyxbot.lock" sh infra/local/nyxbot.sh "$1" ;;
+    down|purge)
+        if [ -e "$APP_DEV_STATE/nyxbot.id" ]; then
+            lockf -t 0 "$APP_DEV_STATE/nyxbot.lock" sh infra/local/nyxbot.sh model-down
+        fi ;;
+esac
 case ${1:-up} in
     down) compose --profile guild down; exit ;;
     purge)

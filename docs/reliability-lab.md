@@ -2,6 +2,25 @@
 
 **English** · [简体中文](reliability-lab.zh.md) · [Acceptance criteria](../spec/catalog.json)
 
+## Use the local Codex API key in an existing isolated project
+
+Use a dedicated local Docker engine with synthetic work only. Verify the private NyxBot service, owner and service address in the shared network first. Keep its port unpublished. Worker identity, tool grants and publication approval remain separate.
+
+Under the original `APP_DEV_PORT_BASE`, put the five non-secret settings in `.chrono-harness/state/app-dev/$APP_DEV_PORT_BASE/nyxbot.json`. Substitute the verified local image ID, approved model and registered service settings. The exercised NyxAgent source revision was `8ff25cbdd82ead0607a8f9e9510cb9ebc4e961a8`. The HTTPS URL must match the named provider in the local Codex configuration exactly. This entry point supports double-quoted top-level `model_provider` and the corresponding `[model_providers.…]` section.
+
+```json
+{"image":"sha256:<64 hex digits>","model":"<approved model>","baseUrl":"https://provider.example/","slug":"<registered slug>","port":8495}
+```
+
+```sh
+mise run app-dev model-up
+mise run app-dev model-check
+```
+
+On initial startup or after a stop or restart, `model-up` reads `OPENAI_API_KEY` once from `~/.codex/auth.json` and streams it into the container over stdin. A running service is checked in place. Keep the original ID if startup is uncertain. These commands verify configuration and readiness only. Verify actual model calls against the work item, employee, skill, response and independent review.
+
+Sessions live in memory and end on restart. Reconcile pending requests by their original IDs. For key rotation or shutdown, collect outstanding receipts and run `mise run app-dev model-down` to stop and remove the verified container. Project `down` and `purge` also stop it first. Keep the key out of configuration, images, environment files, work items and logs.
+
 ## Reproduce a local Guild work item
 
 Use a dedicated local Docker context with seven free contiguous ports, loopback only. Use a Docker Compose version with optional env files, Buildx, openssl 3+, curl, jq, Git, tar, shasum, lsof and timeout. The [Compose manifest](../infra/local/compose.yaml) pins NyxID 0.81.0 and Guild 1.0.0. Guild needs linux/amd64 support, its own MongoDB 8 replica set and Valkey 8 with TLS. The isolated NyxID development proxy can reach services in its loopback namespace. Use synthetic accounts only.

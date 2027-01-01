@@ -2,6 +2,25 @@
 
 [English](reliability-lab.md) · **简体中文** · [产品验收标准](../spec/catalog.zh.md)
 
+## 在已有的隔离环境中使用本机 Codex API Key
+
+这一步只启动本机 NyxBot 的模型服务。只在本人的专用 Docker 引擎和合成工作区使用。先核对已登记的私有服务、端口、服务标识和允许使用模型的本人。服务地址为共享网络内的 `http://localhost:<port>`，不要向宿主发布这个端口。工单身份、业务服务权限和发帖授权各自独立。
+
+在原 `APP_DEV_PORT_BASE` 对应的 `.chrono-harness/state/app-dev/$APP_DEV_PORT_BASE/nyxbot.json` 中只保存以下五项。将示例值换成当前受信配置。镜像使用已核对的本机 NyxAgent 镜像完整 ID，使用过的源码修订是 `8ff25cbdd82ead0607a8f9e9510cb9ebc4e961a8`。只支持 Codex 顶层 `model_provider` 和同名 `[model_providers.…]` 节中的双引号 HTTPS 地址。模型由本机指定，服务地址必须逐字相同。
+
+```json
+{"image":"sha256:<本机镜像的64位十六进制ID>","model":"<已核模型>","baseUrl":"https://provider.example/","slug":"<已登记的服务标识>","port":8495}
+```
+
+```sh
+mise run app-dev model-up
+mise run app-dev model-check
+```
+
+`model-up` 在首次启动、停止后启动或容器重启后，从 `~/.codex/auth.json` 读取一次 `OPENAI_API_KEY`，通过标准输入送入容器内存。已运行的服务只核对原容器、策略与就绪状态。检查失败时保留原编号和错误，排查后沿用同一入口。检查不会调用模型、发工单或增加权限。实际执行还要核对原工单、经办者、技能、模型回执和独立复核。
+
+服务会话在内存中。重启不会恢复对话。未知结果先按原请求号查证。需要换密钥或停机时，先收妥所有运行回执，再用 `mise run app-dev model-down` 停止并移除已核对的模型容器。项目的 `down` 和 `purge` 也会先停用它。不要把密钥写进上述配置、镜像、环境文件、工单或日志。
+
 ## 隔离 Compose 与正式 Guild 首单
 
 开发者可在专用本机 Docker 引擎上复建两次。下例适用于 Apple Silicon、Linux 容器和可信的本地开发环境。需要 Docker Compose（支持可选 env_file）、Buildx、openssl 3 以上、jq、curl、lsof、shasum、timeout、Git 和 tar。镜像完整摘要见 [Compose](../infra/local/compose.yaml) 和 [API 构建文件](../infra/local/api.Dockerfile)。NyxID 0.81.0 和 Orbit 共用 MongoDB 7 的不同数据库，Orbit 另用 Redis。Guild 1.0.0 使用自己的 MongoDB 8.0.26 副本集、加密主密钥和只开放 TLS 的 Valkey 8.0.6。正式服务镜像只有 amd64，ARM 主机必须已具备兼容执行能力。Runner 在宿主运行。

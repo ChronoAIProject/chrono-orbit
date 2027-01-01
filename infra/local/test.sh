@@ -294,3 +294,81 @@ echo 'Guild request, status, timeout and receipt checks passed.'
     [ "$selected" = interactive ]
     echo 'Board default, interactive opt-in and client rejection checks passed.'
 )
+# A model service may only be initialized in its original local project.
+# All Docker, timeout and random generator calls below are command doubles.
+(
+    unset DOCKER_HOST
+    model_temp=$(mktemp -d)
+    trap 'rm -rf "$model_temp"' EXIT
+    APP_DEV_STATE=$model_temp
+    HOME=$model_temp
+    APP_DEV_PORT_BASE=30000
+    NYX_PORT=30005
+    COMPOSE_PROJECT_NAME=owned
+    mkdir "$HOME/.codex"
+    printf '%s\n' 'model_provider = "selected"' '[model_providers.selected]' 'base_url = "https://model.test/"' >"$HOME/.codex/config.toml"
+    mock_id=$(printf '%064d' 1)
+    printf '%s\n' "$mock_id" >"$model_temp/nyxbot.id"
+    jq -n --arg image "sha256:$mock_id" '{model:"example",baseUrl:"https://model.test/",image:$image,slug:"demo",port:8495}' >"$model_temp/nyxbot.json"
+    # Never pass even the synthetic credential as a CLI argument or log line.
+    key_fixture=only-for-initialization
+    docker() {
+        case "$*" in *"$key_fixture"*) echo leaked >"$model_temp/leak"; exit 99 ;; esac
+        case "$*" in
+            'context show') echo testing ;;
+            'context inspect testing --format {{.Endpoints.docker.Host}}') echo "$endpoint" ;;
+            'inspect --type container owned-nyxid-1')
+                echo '[{"Id":"local","Config":{"Labels":{"com.docker.compose.project":"owned","com.docker.compose.service":"nyxid"}}}]' ;;
+            "inspect --type container $mock_id")
+                jq -n --arg id "$mock_id" --arg image "$pinned" --arg boot "$boot" '
+                    [{Id:$id,Image:$image,Mounts:[],State:{Status:"running"},
+                      HostConfig:{NetworkMode:"container:local",Tmpfs:{"/tmp":"mode=1777"},CapDrop:["ALL"],SecurityOpt:["no-new-privileges"]},
+                      Config:{User:"10001:10001",Entrypoint:["/usr/bin/tini"],Cmd:["--","/bin/sh","-ec",$boot],
+                        Env:["PORT=8495","NYXID_BASE_URL=http://localhost:30005","NYXAGENT_SERVICE_SLUG=demo",
+                            "POLICY_FILE=/tmp/policy.json","ENVIRONMENT=development","STORAGE_BACKEND=memory"]}}]' ;;
+            "exec $mock_id test -p /tmp/init") test "$phase" = waiting ;;
+            "cp $mock_id:/app/config/policy.json -") echo '{}' ;;
+            "exec -i $mock_id sh -ec test -p /tmp/init; umask 077; cat >/tmp/policy.json") cat >"$model_temp/policy" ;;
+            "exec $mock_id cat /tmp/policy.json") cat "$model_temp/policy" ;;
+            "inspect --format {{.State.StartedAt}} $mock_id") echo now ;;
+            "exec local curl -q --noproxy * -fsS --max-time 5 http://127.0.0.1:8495/readyz") echo "$readiness" ;;
+            *) echo unexpected >"$model_temp/unexpected"; exit 99 ;;
+        esac
+    }
+    tar() { [ "$*" = '-xOf -' ] && cat; }
+    openssl() { [ "$*" = 'rand -base64 32' ] && echo ephemeral; }
+    timeout() {
+        case "$*" in
+            "15 docker exec -i $mock_id sh -ec "*)
+                IFS= read -r a && IFS= read -r b && IFS= read -r secret || return 2
+                [ "$a:$b:$secret" = "ephemeral:ephemeral:$key_fixture" ] || return 2
+                echo accepted >>"$model_temp/inputs" ;;
+            "60 docker logs --since now --follow $mock_id") echo '{"target":"nyxagent","fields":{"message":"NyxAgent ready"}}' ;;
+            *) echo unexpected >"$model_temp/unexpected"; exit 99 ;;
+        esac
+    }
+    run_model() ( . infra/local/nyxbot.sh )
+    refused_model() {
+        result=0
+        run_model "$1" >"$model_temp/log" 2>&1 || result=$?
+        [ "$result" = 2 ] && ! grep -Fq "$key_fixture" "$model_temp/log" || exit 1
+        grep -Fq "$2" "$model_temp/log" || { cat "$model_temp/log" >&2; exit 1; }
+    }
+    phase=waiting endpoint=unix:///local pinned="sha256:$mock_id" readiness='{"status":"ready"}'
+    refused_model model-check 'waiting for local credentials'
+    refused_model model-up 'Missing key'
+    printf '{"OPENAI_API_KEY":"%s"}\n' "$key_fixture" >"$HOME/.codex/auth.json"
+    (endpoint=tcp://remote; refused_model model-up 'dedicated local Docker socket')
+    (pinned=other; refused_model model-up 'Unexpected model container')
+    [ ! -e "$model_temp/inputs" ]
+    run_model model-up
+    phase=running
+    rm "$HOME/.codex/auth.json"
+    run_model model-up
+    run_model model-check
+    (readiness='{"status":"starting"}'; refused_model model-check 'service not ready')
+    echo '{}' >"$model_temp/policy"
+    refused_model model-up 'Active model policy differs'
+    [ "$(cat "$model_temp/inputs")" = accepted ] && [ ! -e "$model_temp/leak" ] && [ ! -e "$model_temp/unexpected" ] || exit 1
+    echo 'Local model identity, secret input, readiness, reuse and failure checks passed.'
+)
