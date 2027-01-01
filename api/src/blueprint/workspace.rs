@@ -113,6 +113,7 @@ pub struct Operation {
 }
 
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Workspace {
     #[serde(default)]
     pub market: super::MarketBook,
@@ -139,6 +140,9 @@ pub struct Workspace {
     pub revision: i64,
     pub versions: Vec<Version>,
     pub instances: Vec<Instance>,
+    // Pre-fence writers require "operations" and would silently drop later modules.
+    // Read their receipts, but make those writers fail closed after the first new CAS.
+    #[serde(rename = "operationsV2", alias = "operations")]
     pub operations: Vec<Operation>,
 }
 

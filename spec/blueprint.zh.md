@@ -577,3 +577,9 @@ verify.company 证明 company_pair。verify.blueprint 证明 internal_origin、g
 | 5 | openchrono:deploy-local、ship-change | 合成浏览器会话与代理发现三操作，拒绝未登录、令牌失效、无权、跨组织、重复改值及伪造工单。同键竞争回执相同。Chrome 回放拒采纳、重开和历史。真实 NyxID、外部 Guild、联合副本重启与生产仍待证 |
 
 verify.blueprint 在实际生产根证明 metric_window、metric_event、metric_known、refund_within、refund_stable、improvement_due、improvement_pass、trial_order、trial_execution、trial_reviewer、trial_revision、trial_decision、trial_clearance、trial_goal、trial_input、trial_dispatch。去掉退款率不恶化条件的变异未通过。时间、授权与工作流记录提取、来源索引、序列化及数据库提交依赖源码摘要和行为测试。
+
+## #81 旧写者和新版业务记录
+
+`openchrono:whythishappened` 用旧结构从 MongoDB 重新读取修订 2 后整行编码，复现遗漏 market。仅比较修订号挡不住这一写法。部署方先排空所有旧写者和定时处理，再切换整组 API，保留可恢复原件。新版首次提交随业务修订一起将内部回执字段 operations 写为 operationsV2。未改动的旧行仍可读取。原键、作者、业务修订与网页和代理返回值不变。没有全库预写。
+
+`openchrono:implement` 与 `openchrono:verify` 在 blueprint_prevents_stale_whole_document_writers_and_preserves_prior_receipts 用真实 MongoDB 验证旧回执可复查、旧程序缺少必需字段不能再读新版文档、在途旧写者匹配零条。新程序仅剥离文档主键和派生索引 wakeAt，遇到未知顶层业务模块返回不可用，原行保持不变。新增嵌套字段仍需各自验证。已转换的租户不能直接回切旧二进制，旧节点会返回 503。恢复时使用能读该格式的版本，核对原始回执与切换后已接受的写入，再放流。此测试不覆盖生产滚动升级。

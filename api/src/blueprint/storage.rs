@@ -77,7 +77,7 @@ impl Ledger<'_> {
         doc! { "issuer": self.issuer, "organization": self.organization }
     }
 
-    // verus-boundary 8c7d038daf8b4994da8640993a1156e7f240286d206d664824558bc9cd806a7f mechanical: reads the majority-committed tenant document and decodes its stored BSON.
+    // verus-boundary e0ef6b288d79956e498207fdc421159ee861c6cec22c269f2c75f79f57b9e4d1 mechanical: reads the majority-committed tenant document and decodes its stored BSON.
     pub async fn load(&self) -> Outcome<Workspace> {
         let row = self
             .store
@@ -86,6 +86,9 @@ impl Ledger<'_> {
             .await?;
         match row {
             Some(mut row) => {
+                // Only Mongo's document key and the derived wake-up index are outside Workspace.
+                row.remove("_id");
+                row.remove("wakeAt");
                 version_roles(&mut row, false)?;
                 bson::deserialize_from_document(row).map_err(|_| Failure::Unavailable)
             }
