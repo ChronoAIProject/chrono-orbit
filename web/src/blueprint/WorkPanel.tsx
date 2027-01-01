@@ -3,6 +3,7 @@ import { ChartMap } from '../ChartMap'
 import { chartHistory, compareStructure, organizationChart } from '../chart'
 import type { Chart, ChartView, StructureItem } from '../chart'
 import type { CompanyDetail } from '../companies'
+import { CompanyError } from '../companies'
 import { readDelivery, submissionCost, submissionTokens } from '../dispatch'
 import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useRef, useState } from 'react'
@@ -385,24 +386,33 @@ export function History({rows, view, t, chartCopy}: HistoryProps) {
 function DeliveryPanel({company, ticket, run, view, t, chartCopy, accessFailed}: Omit<HistoryProps,'rows'> & {
   company: CompanyDetail; ticket: Ticket; run: FlowRun; accessFailed?: (error: unknown) => void
 }) {
-  const [state, setState] = useState<HistoryProps['rows'] | 'loading' | 'failed'>()
+  const [state, setState] = useState<HistoryProps['rows'] | 'loading' | 'delivery_busy' | 'delivery_unavailable' | 'dispatch_unconfirmed'>()
   const active = useRef<AbortController | null>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
   useEffect(() => {
-    const close = () => { active.current?.abort(); setState(undefined) }
+    const close = () => { active.current?.abort(); active.current = null; setState(undefined) }
+    const panel = trigger.current?.closest('details')
+    const collapse = () => { if (!panel?.open) close() }
     const hide = () => { if (document.hidden) close() }
+    panel?.addEventListener('toggle', collapse)
     document.addEventListener('visibilitychange', hide)
     window.addEventListener('pagehide', close)
     window.addEventListener('offline', close)
     return () => {
       active.current?.abort()
+      panel?.removeEventListener('toggle', collapse)
       document.removeEventListener('visibilitychange', hide)
       window.removeEventListener('pagehide', close)
       window.removeEventListener('offline', close)
     }
   }, [])
   async function show() {
-    if (active.current) return
-    if (Array.isArray(state)) { setState(undefined); return }
+    if (active.current || Array.isArray(state)) {
+      active.current?.abort()
+      active.current = null
+      setState(undefined)
+      return
+    }
     const control = new AbortController()
     active.current = control
     setState('loading')
@@ -411,16 +421,17 @@ function DeliveryPanel({company, ticket, run, view, t, chartCopy, accessFailed}:
       if (!control.signal.aborted) setState(projectDelivery(run, view, delivery))
     } catch (error) {
       if (!control.signal.aborted) {
-        setState('failed')
+        setState(error instanceof CompanyError && error.status === 429 ? 'delivery_busy' :
+          error instanceof CompanyError && error.status === 503 ? 'delivery_unavailable' : 'dispatch_unconfirmed')
         accessFailed?.(error)
       }
-    } finally { active.current = null }
+    } finally { if (active.current === control) active.current = null }
   }
   return <>
-    <button type="button" aria-expanded={Array.isArray(state)} disabled={state === 'loading'} onClick={() => void show()}>
-      {state === 'loading' ? t.loading : Array.isArray(state) ? chartCopy.dispatchHide : t.studioRead}
+    <button ref={trigger} type="button" aria-expanded={Array.isArray(state)} onClick={() => void show()}>
+      {state === 'loading' ? chartCopy.dispatchCancelRead : Array.isArray(state) ? chartCopy.dispatchHide : t.studioRead}
     </button>
-    {state === 'failed' && <p role="alert">{chartCopy.dispatch_unconfirmed}</p>}
+    {typeof state === 'string' && state !== 'loading' && <p role="alert">{chartCopy[state]}</p>}
     {Array.isArray(state) && <History rows={state} view={view} t={t} chartCopy={chartCopy}/>}
   </>
 }

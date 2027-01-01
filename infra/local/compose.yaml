@@ -185,6 +185,8 @@ services:
     environment:
       OPENUI_TELEMETRY_DISABLED: "1"
       APP_DEV_API_PORTS: 3001,3002,3003
+      # One delivery needs several live checks against the same 10 requests/s provider.
+      APP_DEV_DELIVERY_INTERVAL_MS: "700"
     command: [sh, -ec, "npm ci --no-audit --no-fund && exec npm run dev -- --host 0.0.0.0 --strictPort"]
     depends_on:
       api-a: {condition: service_healthy}

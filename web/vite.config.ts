@@ -3,7 +3,7 @@ import { relative } from 'node:path'
 import { Agent } from 'node:http'
 import { connect } from 'node:net'
 import { fileURLToPath } from 'node:url'
-import { defineConfig } from 'vite'
+import { defineConfig, type Connect } from 'vite'
 import react from '@vitejs/plugin-react'
 import { compileGuide, guideEdition } from './src/guideMarkdown.ts'
 
@@ -38,9 +38,57 @@ export function apiProxy(ports: number[]) {
 
 const ports = (process.env.APP_DEV_API_PORTS ?? process.env.PORT ?? '3001').split(',').map(Number)
 
+// All tabs and replicas in the local cluster share one identity service.
+// Schedule admission only. The original request still goes through live authorization.
+export function deliveryReads(setting?: string): Connect.NextHandleFunction {
+  if (setting === undefined) return (_req, _res, next) => next()
+  const interval = Number(setting)
+  const maxWait = 3000
+  if (!Number.isSafeInteger(interval) || interval < 1 || interval > maxWait)
+    throw new Error('APP_DEV_DELIVERY_INTERVAL_MS must be an integer from 1 to 3000')
+  const pending = new Set<() => void>()
+  let cooling = false
+  function release() {
+    const first = pending.values().next().value
+    if (first) first()
+    else cooling = false
+  }
+  return (req, res, next) => {
+    if (req.method !== 'GET' ||
+        !/^\/api\/v1\/companies\/[^/?]+\/dispatches\/[^/?]+\/delivery(?:\?|$)/.test(req.url ?? '')) {
+      return next()
+    }
+    if (res.destroyed) return
+    const cancel = () => pending.delete(send)
+    const send = () => {
+      res.off('close', cancel)
+      pending.delete(send)
+      cooling = true
+      setTimeout(release, interval)
+      next()
+    }
+    if (!cooling) return send()
+    if ((pending.size + 1) * interval > maxWait) {
+      res.statusCode = 429
+      res.setHeader('Cache-Control', 'no-store')
+      res.setHeader('Content-Type', 'application/json')
+      res.end(JSON.stringify({error: 'delivery_busy'}))
+      return
+    }
+    res.once('close', cancel)
+    pending.add(send)
+  }
+}
+
 export default defineConfig({
   define: { 'import.meta.env.VITE_SOURCE_URL': JSON.stringify(sourceUrl) },
   plugins: [react(), {
+    name: 'local-delivery-reads',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use(deliveryReads(process.env.APP_DEV_DELIVERY_INTERVAL_MS))
+    },
+  }, {
     name: 'repository-developer-guides',
     enforce: 'pre',
     async load(id) {

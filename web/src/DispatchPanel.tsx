@@ -12,15 +12,37 @@ export function DispatchPanel({ company, t, reload }: Props) {
   const [delivery, setDelivery] = useState<Delivery>()
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
+  const [reading, setReading] = useState<string>()
   const active = useRef<AbortController | null>(null)
+  const reader = useRef<AbortController | null>(null)
   const panel = useRef<HTMLDetailsElement>(null)
+  function dismiss() {
+    setDelivery(undefined)
+    if (!reader.current) return
+    reader.current.abort()
+    reader.current = null
+    active.current = null
+    setReading(undefined)
+    setBusy(false)
+  }
   useEffect(() => {
     if (location.hash === '#dispatch' && panel.current) {
       panel.current.open = true
       panel.current.scrollIntoView()
     }
   }, [])
-  useEffect(() => () => active.current?.abort(), [])
+  useEffect(() => {
+    const hide = () => { if (document.hidden) dismiss() }
+    document.addEventListener('visibilitychange', hide)
+    window.addEventListener('pagehide', dismiss)
+    window.addEventListener('offline', dismiss)
+    return () => {
+      active.current?.abort()
+      document.removeEventListener('visibilitychange', hide)
+      window.removeEventListener('pagehide', dismiss)
+      window.removeEventListener('offline', dismiss)
+    }
+  }, [])
 
   async function load(op?: Operation, ticket?: Queue['tickets'][number]) {
     if (active.current) return
@@ -31,6 +53,8 @@ export function DispatchPanel({ company, t, reload }: Props) {
     setDelivery(undefined)
     try {
       if (ticket) {
+        reader.current = controller
+        setReading(ticket.key)
         const report = await readDelivery(company, ticket, controller.signal)
         if (!controller.signal.aborted) setDelivery(report)
         return
@@ -39,6 +63,10 @@ export function DispatchPanel({ company, t, reload }: Props) {
       if (!controller.signal.aborted) setQueue(next)
     } catch (error) {
       if (controller.signal.aborted) return
+      if (ticket && error instanceof CompanyError && error.status === 429) {
+        setNotice(t.delivery_busy)
+        return
+      }
       setQueue(undefined)
       if (error instanceof CompanyError && (error.status === 401 || error.message === 'account_changed' ||
           error.status === 404 || (error.status === 403 && error.message !== 'guild_person_required'))) {
@@ -47,15 +75,19 @@ export function DispatchPanel({ company, t, reload }: Props) {
       }
       setNotice(error instanceof CompanyError && t[error.message] ? t[error.message] : t.dispatch_unconfirmed)
     } finally {
-      active.current = null
-      if (!controller.signal.aborted) setBusy(false)
+      if (active.current === controller) {
+        active.current = null
+        reader.current = null
+        if (!controller.signal.aborted) { setBusy(false); setReading(undefined) }
+      }
     }
   }
 
   const jobs = new Map(queue?.pending.map(job => [job.key, job]))
   const tickets = new Map(queue?.tickets.map(row => [row.key, row]))
   const keys = new Set([...jobs.keys(), ...tickets.keys()])
-  return <details ref={panel} id="dispatch" className="employee-keys chart-panel dispatch-panel" aria-busy={busy}>
+  return <details ref={panel} id="dispatch" className="employee-keys chart-panel dispatch-panel" aria-busy={busy}
+    onToggle={event => { if (!event.currentTarget.open) dismiss() }}>
     <summary><ListChecks size={19} />{t.dispatchTitle}<ChevronDown size={18} /></summary>
     <p>{t.dispatchIntro}</p>
     <button className="company-link" disabled={busy} onClick={() => void load()}>{busy ? t.working : t.dispatchRead}</button>
@@ -94,9 +126,9 @@ export function DispatchPanel({ company, t, reload }: Props) {
             {row.approval && <div><dt>{t.dispatchApproval}</dt><dd>{row.approval} · <code>{row.resultDigest}</code></dd></div>}
             {row.receipt && <div><dt>{t.dispatchReceipt}</dt><dd>{row.receipt.instance} · #{row.receipt.revision}</dd></div>}
           </dl>
-          {row.receipt && row.approval && <button className="company-link" disabled={busy}
-            onClick={() => delivery?.key === key ? setDelivery(undefined) : void load(undefined, row)}>
-            {delivery?.key === key ? t.dispatchHide : t.dispatchReadDelivery}
+          {row.receipt && row.approval && <button className="company-link" disabled={busy && reading !== key}
+            onClick={() => delivery?.key === key || reading === key ? dismiss() : void load(undefined, row)}>
+            {reading === key ? t.dispatchCancelRead : delivery?.key === key ? t.dispatchHide : t.dispatchReadDelivery}
           </button>}
           {delivery?.key === key && <section className="dispatch-delivery">
             <p>{t.dispatchCostPending} · {t.dispatchUnpriced} {delivery.runsOfUnknownCost ?? '—'}</p>

@@ -25,6 +25,8 @@ mise run app-dev model-check
 
 本机 Compose 中，Orbit 与身份服务共用的 MongoDB 7 每 10 毫秒提交一批日志。较短的间隔减少连续核权的等待，也可能增加磁盘同步次数。读取交付内容仍逐次核对当前身份、组织和工作区。对照性能时记录本机日志间隔、并发数和原始耗时，分别统计读稿和模型调用。
 
+本机网页按 `APP_DEV_DELIVERY_INTERVAL_MS` 间隔转交查稿请求。首次立即转交，随后同一入口的所有标签页共用队列。按身份服务每秒 10 次的默认额度和一次查稿的多次实时核权，Compose 采用 700 毫秒。预计等待超过 3 秒时返回 429，取消后从队列移除。已发请求仍可能完成。页面不自动重试或缓存稿件。测量从点击到收完稿件的总时间，单列排队影响及所有失败。未设该值时不排队。直接 API 客户端和其他业务请求仍受各自原限额约束。
+
 开发者可在专用本机 Docker 引擎上复建两次。下例适用于 Apple Silicon、Linux 容器和可信的本地开发环境。需要 Docker Compose（支持可选 env_file）、Buildx、openssl 3 以上、jq、curl、lsof、shasum、timeout、Git 和 tar。镜像完整摘要见 [Compose](../infra/local/compose.yaml) 和 [API 构建文件](../infra/local/api.Dockerfile)。NyxID 0.81.0 和 Orbit 共用 MongoDB 7 的不同数据库，Orbit 另用 Redis。Guild 1.0.0 使用自己的 MongoDB 8.0.26 副本集、加密主密钥和只开放 TLS 的 Valkey 8.0.6。正式服务镜像只有 amd64，ARM 主机必须已具备兼容执行能力。Runner 在宿主运行。
 
 ```text
