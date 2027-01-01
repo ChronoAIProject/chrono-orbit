@@ -42,7 +42,12 @@ if [ "$mode" = record ]; then
         def scalar: (type=="string" and length>0) or
             (type=="number" and fabs<=9007199254740991 and floor==.);
         has("maxBytes") and (.capture |
-            keys==["fields","key","match","rows","version","view"]
+            (del(.links)|keys)==["fields","key","match","rows","version","view"]
+            and ((has("links")|not) or (.links|type=="array" and length>0 and length<=64
+                and (unique_by(.edge,.target)|length)==length
+                and all(.[]; keys==["edge","state","target","view"] and
+                    (.target|type=="string" and test("^[a-f0-9]{24}\\z")) and
+                    ([.edge,.view,.state]|all(type=="string" and length>0)))))
             and (.key|test("^[A-Za-z0-9_-]{1,100}\\z"))
             and (.version|type=="number" and .>=1 and floor==. and .<=9007199254740991)
             and (.view|type=="string" and length>0)
@@ -226,12 +231,28 @@ else
     get browser destination "$blueprint" 'type=="object"'
     jq -e --slurpfile plan "$plan" '
         def unique_row: if length==1 then .[0] else error("ambiguous") end;
-        $plan[0].capture as $c | select(.published==$c.version) | .revision as $revision
-        | [.versions[]|select(.revision==$c.version and .draft!=null)] | unique_row | .definition
+        $plan[0].capture as $c | select(.published==$c.version) | . as $workspace
+        | [.versions[]|select(.revision==$c.version)] | unique_row | select(.draft!=null) | .definition
+        | . as $definition
         | ([.views[]|select(.key==$c.view)] | unique_row) as $v
         | [.objects[]|select(.key==$v.object)] | unique_row
         | . as $o | select(all(.fields[]; .key as $k | .required==false or ($c.fields|has($k))))
-        | {revision:$revision,object:$o.key,fields:[$c.fields|keys[] as $k |
+        | ($c.links // []) as $links
+        | select(all($links[]; . as $link
+            | ([$definition.edges[]|select(.key==$link.edge)] | unique_row) as $edge
+            | ([$definition.views[]|select(.key==$link.view)] | unique_row) as $view
+            | ([$definition.objects[]|select(.key==$edge.to)] | unique_row) as $type
+            | ([$workspace.instances[]|select(.id==$link.target)] | unique_row) as $target
+            | ([$workspace.views[]|select(.key==$link.view)] | unique_row
+                | [.rows[]|select(.id==$link.target)] | unique_row) as $row
+            | $edge.from==$o.key and $edge.to==$view.object and $edge.to==$target.record.object
+              and ($edge.maxTargets|type=="number" and floor==. and .>0 and .<=64)
+              and ([$links[]|select(.edge==$link.edge)]|length)<=$edge.maxTargets
+              and $target.version==$c.version and $target.state==$link.state and $row.state==$link.state
+              and ([$type.states[]|select(.key==$link.state)]|length)==1
+              and all($view.columns[]; . as $k | ($target.record.values|has($k))==($row.values|has($k))
+                  and $target.record.values[$k]==$row.values[$k])))
+        | {revision:$workspace.revision,object:$o.key,links:[$links[]|{edge,target}],fields:[$c.fields|keys[] as $k |
             select([$v.columns[]|select(.==$k)]|length==1)
             | [$o.fields[]|select(.key==$k)] | unique_row
             | select(.fieldType.kind|IN("text","dateTime","choice"))]}
@@ -256,7 +277,7 @@ else
                 else select(test("\\S") and utf8bytelength<=2000) end))
         | select(keys==($c.fields|keys))
         | {expectedRevision:$d.revision,change:{kind:"create",version:$c.version,
-            record:{object:$d.object,values:.,links:[]}}}
+            record:{object:$d.object,values:.,links:$d.links}}}
     ' "$stage/response" >"$stage/command" 2>/dev/null || deny projection
     authorize
     read_config binding >"$stage/current"

@@ -68,12 +68,13 @@ case "$url" in
     */blueprint)
         if [ -n "${command_file:-}" ]; then
             echo write >>"$dir/writes"
-            jq -e '.expectedRevision==12 and .change.kind=="create" and .change.version==8
-                and .change.record=={object:"entry",links:[],values:{title:"本文",origin:("编号 7 · "+.change.record.values.when),when:.change.record.values.when}}
+            jq -e --arg fault "$FAULT" '.expectedRevision==12 and .change.kind=="create" and .change.version==8
+                and .change.record=={object:"entry",links:(if $fault=="linked" then [{edge:"basis",target:("a"*24)}] else [] end),
+                    values:{title:"本文",origin:("编号 7 · "+.change.record.values.when),when:.change.record.values.when}}
                 and (.change.record.values.when|fromdateiso8601)<=now' "$command_file" >/dev/null
             jq -n '{instance:("b"*24),version:8,revision:13}' >"$dir/receipt"
-            jq --slurpfile op "$command_file" '.revision=13|.instances=[{id:("b"*24),version:8,record:$op[0].change.record}]
-                |.views[0].rows=[{id:.instances[0].id,values:.instances[0].record.values}]' "$dir/workspace" >"$dir/saved"
+            jq --slurpfile op "$command_file" '.revision=13|.instances+=[{id:("b"*24),version:8,record:$op[0].change.record}]
+                |.views[0].rows=[{id:.instances[-1].id,values:.instances[-1].record.values}]' "$dir/workspace" >"$dir/saved"
             mv "$dir/saved" "$dir/workspace"
             if [ "$FAULT" = disconnect ];then exit 52;fi
             cp "$dir/receipt" "$out"
@@ -289,3 +290,45 @@ jq -e '.=={instance:("b"*24),version:8,revision:13}' "$d/out" >/dev/null
 test "$(wc -l <"$d/sent")" -eq 2
 test "$(wc -l <"$d/writes")" -eq 2
 echo 'Employee capture passed: scoped fields, exact match, reauthorization, disconnect, readback, no resubmission'
+
+# The source of a relationship is the private binding, never the selector or returned row.
+rm "$d/receipt"
+jq '.capture.key="snapshot-3" | .capture.links=[{edge:"basis",target:("a"*24),view:"sets",state:"open"}]' "$d/approved" >"$d/linked"
+jq '.versions[0].definition |= (
+        .edges=[{key:"basis",from:"entry",to:"set",maxTargets:1}] |
+        .objects+=[{key:"set",states:[{key:"open"}]}] |
+        .views+=[{key:"sets",object:"set",columns:["label"]}]) |
+    .instances=[{id:("a"*24),version:8,state:"open",record:{object:"set",values:{label:"A"}}}] |
+    .views+=[{key:"sets",rows:[{id:("a"*24),state:"open",values:{label:"A"}}]}]' "$d/before" >"$d/with-set"
+cp "$d/with-set" "$d/workspace"
+for bad in 'null' '[]' '.+.' '.[0].target="not-a-record"' '.[0].extra="field"'; do
+    jq ".capture.links|=($bad)" "$d/linked" >"$d/binding.json"
+    refuse_record invalid capture
+done
+cp "$d/linked" "$d/binding.json"
+for bad in '.instances=[]' '.instances[0].version=7' '.instances[0].state="closed"' '.instances+=.instances' \
+           '.views[1].rows=[]' '.views[1].rows[0].state="closed"' '.views[1].rows[0].values.label="B"' \
+           '.versions[0].definition.edges[0].from="set"' '.versions[0].definition.edges[0].to="entry"' \
+           '.versions[0].definition.edges[0].maxTargets=0' '.versions[0].definition.edges+=.versions[0].definition.edges'; do
+    jq "$bad" "$d/with-set" >"$d/workspace"
+    refuse_record invalid destination
+done
+jq '.capture.links+=[(.capture.links[0] | .target=("d"*24))]' "$d/linked" >"$d/binding.json"
+jq '.instances+=[(.instances[0]|.id=("d"*24))] |
+    .views[1].rows+=[(.views[1].rows[0]|.id=("d"*24))]' "$d/with-set" >"$d/workspace"
+refuse_record invalid destination
+cp "$d/linked" "$d/binding.json"
+test "$(wc -l <"$d/sent")" -eq 2
+test "$(wc -l <"$d/writes")" -eq 2
+cp "$d/with-set" "$d/workspace"
+record linked || { cat "$d/err"; exit 1; }
+record recovered || { cat "$d/err"; exit 1; }
+jq '.capture.links[0].target=("c"*24)' "$d/linked" >"$d/binding.json"
+refuse_record invalid conflict
+cp "$d/linked" "$d/binding.json"
+jq '.instances[-1].record.links=[]' "$d/workspace" >"$d/without-link"
+mv "$d/without-link" "$d/workspace"
+refuse_record invalid readback
+test "$(wc -l <"$d/sent")" -eq 3
+test "$(wc -l <"$d/writes")" -eq 3
+echo 'Approved links passed: target, scope, projection, state, stale version, replay, missing link'
