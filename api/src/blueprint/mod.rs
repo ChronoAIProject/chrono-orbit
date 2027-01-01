@@ -104,7 +104,14 @@ use planning::*;
 use preview::{Preview, Scenario};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
+pub(crate) use storage::guard_revision;
 use storage::Ledger;
+mod integrity;
+mod private;
+use integrity::*;
+#[cfg(test)]
+#[path = "../../tests/blueprint_integrity.rs"]
+pub(crate) mod integrity_tests;
 pub(crate) use timers::with_clock;
 use timers::*;
 use utoipa::OpenApi;
@@ -154,7 +161,7 @@ impl IntoResponse for Failure {
     }
 }
 
-// verus-boundary aee3c44d734ae0fb2cd52c15ec72f84c78c13036514403b55ef46fa79af66248 mechanical: mounts the blueprint Axum operations with their request body limit.
+// verus-boundary c47faef1021b5fa635c6a6193970466371e385ae85b339869d052db4e2b01283 mechanical: mounts the blueprint Axum operations with their request body limit.
 pub fn routes() -> Router<App> {
     Router::new()
         .route(
@@ -172,6 +179,10 @@ pub fn routes() -> Router<App> {
         .route(
             "/api/v1/companies/{organization}/blueprint/controls",
             get(control_read).post(control_write),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/integrity",
+            get(integrity_read).post(integrity_write),
         )
         .route(
             "/api/v1/companies/{organization}/blueprint/improvement",
@@ -496,8 +507,9 @@ async fn preview_upgrade(
 }
 
 #[derive(OpenApi)]
-#[openapi(paths(read,sales_write,improvement_read,improvement_write,improvement_preview,reporting_read,reporting_write,reporting_preview,consolidation,settlement_read,settlement_write,accounting_read,accounting_write, strategy_read,strategy_write,strategy_preview,control_read,control_write,governance_read,governance_write, read_desk, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
+#[openapi(paths(read,sales_write,integrity_read,integrity_write,improvement_read,improvement_write,improvement_preview,reporting_read,reporting_write,reporting_preview,consolidation,settlement_read,settlement_write,accounting_read,accounting_write, strategy_read,strategy_write,strategy_preview,control_read,control_write,governance_read,governance_write, read_desk, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
     TemplateAction,TemplateBook,Origin,Retirement,UpgradePlan,Choice,Disposition,Phase,UpgradeJob,UpgradeReport,Difference,MemberRow,UpgradeProblem,
+    IntegrityCommand,IntegrityView,IntegrityAction,ConfidentialConcern,ConcernFinding,ControlRisk,RiskRow,RiskDecision,RiskAssessment,AuditResult,AuditSample,RiskNote,ObligationInput,ConcernKind,RiskTreatment,RiskState,
     Cadence,MetricVerdict,Learning,ImprovementAction,RevenueEvent,SampleWindow,MeasureRule,RevenueGoal,Measure,TrialOrder,TrialOutcome,Experiment,Improvement,TrialStatus,ImprovementView,ImprovementCommand,
     Intercompany,ReportCommand,CashScenario,CashFlow,Stress,Closure,MonthlyReport,Financials,AccountTrace,ReportView,GroupReport,
     ChargeCodes,ChargeKind,PayOrder,BankRoute,BankLine,BankKind,Movement,SettlementBook,SettlementView,SettlementAction,SettlementCommand,StatementInput,DueItem,PaymentReview,StatementComparison,

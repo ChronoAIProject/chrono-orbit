@@ -9,6 +9,7 @@ import { Strategy } from './Strategy'
 import { Accounting } from './Accounting'
 import { Settlement } from './Settlement'
 import { Reporting } from './Reporting'
+import { Integrity } from './Integrity'
 import { Improvement } from './Improvement'
 import { Controls } from './Controls'
 import { Governance } from './Governance'
@@ -40,6 +41,9 @@ export function BlueprintPage({ locale, subject, hosted }: Props) {
   }
   if (organization && new URLSearchParams(location.search).get('reporting') === '1') {
     return <Reporting key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
+  }
+  if (organization && new URLSearchParams(location.search).get('integrity') === '1') {
+    return <Integrity key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
   }
   if (organization && new URLSearchParams(location.search).get('improvement') === '1') {
     return <Improvement key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
@@ -83,6 +87,7 @@ function ChooseCompany({ subject, locale, t }: { subject: string; locale: string
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&accounting=1'}>{t.accounting}</a>
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&settlement=1'}>{t.settlement}</a>
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&reporting=1'}>{t.reporting}</a>
+        <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&integrity=1'}>{t.integrity}</a>
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&improvement=1'}>{t.improvement}</a>
         {org.role === 'admin' && <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId)}>{t.open}</a>}
       </div>
@@ -261,6 +266,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       <a href={'?organization='+encodeURIComponent(org)+'&accounting=1'}>{t.accounting}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&settlement=1'}>{t.settlement}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&reporting=1'}>{t.reporting}</a>
+      <a href={'?organization='+encodeURIComponent(org)+'&integrity=1'}>{t.integrity}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&improvement=1'}>{t.improvement}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&controls=1'}>{t.controls}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&governance=1'}>{t.governance}</a>

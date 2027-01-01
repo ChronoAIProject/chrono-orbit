@@ -1936,3 +1936,181 @@ pub fn signed_order(
 pub fn obligation_live(current: bool, active: bool, signed_at: u64, due: u64, at: u64) -> bool {
     current && active && signed_at <= at && at < due
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (known && current && complete && fresh && clear && within && active)))]
+pub fn control_effective(
+    known: bool,
+    current: bool,
+    complete: bool,
+    fresh: bool,
+    clear: bool,
+    within: bool,
+    active: bool,
+) -> bool {
+    known && current && complete && fresh && clear && within && active
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (valid && distinct && assigned && authorized)))]
+pub fn confidential_recipient(
+    valid: bool,
+    distinct: bool,
+    assigned: bool,
+    authorized: bool,
+) -> bool {
+    valid && distinct && assigned && authorized
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (1 <= impact && impact <= 5 && 1 <= likelihood && likelihood <= 5 && start <= now && now < end && cycle > 0 && cycle <= end - start)))]
+pub fn obligation_period(
+    impact: u8,
+    likelihood: u8,
+    start: u64,
+    end: u64,
+    now: u64,
+    cycle: u64,
+) -> bool {
+    (1..=5).contains(&impact)
+        && (1..=5).contains(&likelihood)
+        && start <= now
+        && now < end
+        && cycle > 0
+        && cycle <= end - start
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (eligible && score<=exposure && (!avoid || score==0) && (!accept || score<=limit) && timely)))]
+pub fn risk_response(
+    eligible: bool,
+    score: u8,
+    exposure: u8,
+    avoid: bool,
+    accept: bool,
+    limit: u8,
+    timely: bool,
+) -> bool {
+    eligible && score <= exposure && (!avoid || score == 0) && (!accept || score <= limit) && timely
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (execution <= at && at < end && at-execution < cycle)))]
+pub fn control_fresh(execution: u64, at: u64, end: u64, cycle: u64) -> bool {
+    execution <= at && at < end && at - execution < cycle
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (independent && selected && current && evidence && !pending)))]
+pub fn independent_sample(
+    independent: bool,
+    selected: bool,
+    current: bool,
+    evidence: bool,
+    pending: bool,
+) -> bool {
+    independent && selected && current && evidence && !pending
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (pending && fixed && distinct && changed && fresh)))]
+pub fn exception_retest(
+    pending: bool,
+    fixed: bool,
+    distinct: bool,
+    changed: bool,
+    fresh: bool,
+) -> bool {
+    pending && fixed && distinct && changed && fresh
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (known && assessed && active && assigned && evidence)))]
+pub fn control_execution(
+    known: bool,
+    assessed: bool,
+    active: bool,
+    assigned: bool,
+    evidence: bool,
+) -> bool {
+    known && assessed && active && assigned && evidence
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (named && authorized && matching && live)))]
+pub fn integrity_mandate(named: bool, authorized: bool, matching: bool, live: bool) -> bool {
+    named && authorized && matching && live
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (matched==1 && modified==1)))]
+pub fn revision_guard(matched: u64, modified: u64) -> bool {
+    matched == 1 && modified == 1
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (appetite<=25 && independent && !pending)))]
+pub fn set_appetite(appetite: u8, independent: bool, pending: bool) -> bool {
+    appetite <= 25 && independent && !pending
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (applicable && clear && authorized && (!accepted || fresh || reassessed))))]
+pub fn treatment_allowed(
+    applicable: bool,
+    clear: bool,
+    authorized: bool,
+    accepted: bool,
+    fresh: bool,
+    reassessed: bool,
+) -> bool {
+    applicable && clear && authorized && (!accepted || fresh || reassessed)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (owner && (failed || (waiting && expired)) && new_source && separate)))]
+pub fn repair_due(
+    owner: bool,
+    failed: bool,
+    waiting: bool,
+    expired: bool,
+    new_source: bool,
+    separate: bool,
+) -> bool {
+    owner && (failed || waiting && expired) && new_source && separate
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (ready && independent && covered)))]
+pub fn risk_closure(ready: bool, independent: bool, covered: bool) -> bool {
+    ready && independent && covered
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(state=>ensures
+ (state==0) == (!known),
+ (state==1) == (known && !applicable),
+ (state==2) == (known && applicable && !treated),
+ (state==3) == (known && applicable && treated && !live),
+ (state==4) == (known && applicable && treated && live && !within),
+ (state==5) == (known && applicable && treated && live && within),
+))]
+pub fn treatment_state(
+    known: bool,
+    applicable: bool,
+    treated: bool,
+    live: bool,
+    within: bool,
+) -> u8 {
+    if !known {
+        0
+    } else if !applicable {
+        1
+    } else if !treated {
+        2
+    } else if !live {
+        3
+    } else if !within {
+        4
+    } else {
+        5
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(state=>ensures
+ (state==0) == passed, (state==1) == (!passed && repair<=last), (state==2) == (!passed && repair>last),
+))]
+pub fn repair_state(passed: bool, repair: i64, last: i64) -> u8 {
+    if passed {
+        0
+    } else if repair > last {
+        2
+    } else {
+        1
+    }
+}

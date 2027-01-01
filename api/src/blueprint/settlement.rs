@@ -195,8 +195,8 @@ pub(super) struct BankProof {
 fn pending() -> Failure {
     Failure::Conflict("settlement_pending")
 }
-// verus-boundary 73bc519dbcc5d1d92490b7c907ec87c0f1f459aa9beaab4e9797814c4a03df2a Compares the two retained authorization paths using duty_distinct for every pair of principals.
-fn independent(a: &JournalStamp, b: &JournalStamp) -> bool {
+// verus-boundary 7d16147998ab39ab2689925aadc238da39ff8c828320c36aaf8ba859af8bd9a8 Compares the two retained authorization paths using duty_distinct for every pair of principals.
+pub(super) fn independent(a: &JournalStamp, b: &JournalStamp) -> bool {
     a.chain.iter().all(|x| {
         b.chain
             .iter()

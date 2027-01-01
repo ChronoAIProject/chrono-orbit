@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { salesAction, marketAction, foundingTerms, blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, workflowExample, workflowStart, sourceRevision, migrationPlan, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
+import { salesAction, integrityAction, marketAction, foundingTerms, blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, workflowExample, workflowStart, sourceRevision, migrationPlan, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
 import type { Pending, Version, Workspace } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
 
@@ -628,4 +628,40 @@ test('sales preserves exact version, UTC dates, decimal-safe minor inputs and th
   })
   const ack=await request.commit({key:'offer-a',body:{expectedRevision:12,change:{kind:'sales',action}}})
   assert.deepEqual(await request.reconcile('offer-a'),ack)
+})
+test('integrity reads bind the current organization, year and actor and do not persist private submissions',async()=>{
+ const input=new FormData()
+ for(const [k,v] of Object.entries({kind:'submit',category:'report',handler:'reviewer',evidence:'restricted',identity:'forged',key:'general'})) input.set(k,v)
+ const action=integrityAction(input)
+ assert.deepEqual(action,{kind:'submit',category:'report',handler:'reviewer',evidence:'restricted'})
+ const cmd={year:2027,edition:4,expectedRevision:2,action}
+ const scope={organizationId:'acme',subject:'a',issuer:'test',year:2027}
+ let data:unknown=scope
+ const client=blueprintClient('a','acme',new AbortController().signal,async(url,init)=>{
+   assert.equal(init?.cache,'no-store')
+   assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'),'a')
+   if(init?.method==='POST'){
+      assert.equal(url,'/api/v1/companies/acme/blueprint/integrity')
+      assert.equal(new Headers(init.headers).get('Idempotency-Key'),'private')
+      assert.deepEqual(JSON.parse(String(init.body)),cmd)
+      return Response.json({revision:3,version:3,instance:null})
+   }
+   assert.equal(url,'/api/v1/companies/acme/blueprint/integrity?year=2027')
+   return Response.json(data)
+ })
+ assert.equal((await client.commitIntegrity('private',cmd)).revision,3)
+ assert.deepEqual(await client.integrity(2027),scope)
+ for(const wrong of [{organizationId:'other'},{subject:'other'},{issuer:''},{year:2028}]){
+    data={...scope,...wrong}
+    await assert.rejects(client.integrity(2027),/account_changed/)
+ }
+})
+test('risk assessments preserve unknown, sample failures and time-limited acceptance',()=>{
+ const f=new FormData()
+ for(const [k,v] of Object.entries({kind:'assess',appetite:'5',key:'risk',applicable:'unknown',evidence:'review',selected:'11',passed:'no',until:'2028-01-01T00:00',residual:'4',treatment:'accept'}))f.set(k,v)
+ assert.deepEqual(integrityAction(f),{kind:'assess',key:'risk',appetite:5,applicable:null,evidence:'review'})
+ f.set('kind','sample')
+ assert.deepEqual(integrityAction(f),{kind:'sample',key:'risk',passed:false,selected:11,evidence:'review'})
+ f.set('kind','respond')
+ assert.deepEqual(integrityAction(f),{kind:'respond',key:'risk',treatment:'accept',residual:4,until:Date.UTC(2028,0,1)/1000,evidence:'review'})
 })

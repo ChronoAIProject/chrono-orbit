@@ -1,0 +1,173 @@
+//! These books and their command fingerprints never enter Workspace or its receipt index.
+use super::{policy, App, CompanyMember, Failure, Operation, Outcome, Receipt, Workspace};
+use mongodb::{
+    bson::{self, doc, Document},
+    options::{Acknowledgment, WriteConcern},
+};
+use ring::digest::{digest, SHA256};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct PrivateBook<T> {
+    pub revision: i64,
+    pub records: T,
+    operations: Vec<Operation>,
+}
+
+pub(super) struct Cabinet<'a> {
+    pub app: &'a App,
+    pub member: &'a CompanyMember,
+    pub year: u32,
+    pub collection: &'static str,
+}
+
+impl Cabinet<'_> {
+    // verus-boundary ab2f22faa30ddd0bc05fd5d68efdfd1366792cce90e02032f02bf09350278c9f Encodes issuer, tenant and period into the Mongo primary key.
+    fn tenant(&self) -> Document {
+        doc! {"issuer":&self.member.issuer,"organization":&self.member.organization_id}
+    }
+    // verus-boundary a1992c6238c753cd3f6ef0e114cbb30a53f0e882dcb40414b56b85ca1815e684 Appends the authorized year to the independent collection key.
+    fn id(&self) -> Document {
+        let mut key = self.tenant();
+        key.insert("year", i64::from(self.year));
+        key
+    }
+    // verus-boundary cd50a739bd18980e4c5a7939ce27403e3a4fa4e00e53e2a6008be6c73c680615 Decodes a majority read of the private year before reading the authorizing charter. Unknown fields fail closed.
+    pub async fn load<T: Default + DeserializeOwned>(&self) -> Outcome<PrivateBook<T>> {
+        let value = self
+            .app
+            .store
+            .durable_collection(self.collection)
+            .find_one(doc! {"_id":self.id()})
+            .await?;
+        let Some(mut row) = value else {
+            return Ok(PrivateBook::default());
+        };
+        row.remove("_id");
+        bson::deserialize_from_document(row).map_err(|_| Failure::Unavailable)
+    }
+
+    // verus-boundary 880ddfa24970fd0799ebe8c95c10a41abdaa483968f143f7304901c48286194b Journaled majority transaction over the charter version fence and private document. Explicitly aborts any failed compare or write.
+    async fn persist(
+        &self,
+        charter_revision: i64,
+        old: i64,
+        row: Document,
+        recheck: impl FnOnce(u64) -> Outcome<()>,
+    ) -> Outcome<()> {
+        let db = &self.app.store.db;
+        let mut session = db.client().start_session().await?;
+        let concern = WriteConcern::builder()
+            .w(Acknowledgment::Majority)
+            .journal(true)
+            .build();
+        session.start_transaction().write_concern(concern).await?;
+        let result = async {
+            super::guard_revision(self.app, self.member, &mut session, charter_revision)
+                .await
+                .map_err(Failure::Auth)?;
+            recheck(crate::identity::now())?;
+            let stored = db
+                .collection::<Document>(self.collection)
+                .replace_one(doc! {"_id":self.id(),"revision":old}, row)
+                .upsert(old == 0)
+                .session(&mut session)
+                .await?;
+            if stored.matched_count != 1 && stored.upserted_id.is_none() {
+                return Err(Failure::Conflict("revision_conflict"));
+            }
+            Ok(())
+        }
+        .await;
+        if let Err(e) = result {
+            let _ = session.abort_transaction().await;
+            return Err(e);
+        }
+        session.commit_transaction().await?;
+        Ok(())
+    }
+
+    // verus-boundary 319b1fd3f6f1cf4b68672b25478d6a01f1ef6308827ba5646a65a480f6084069 Canonical command digest, author-scoped replay and CAS. Callers supply live charter authorization and the typed transition.
+    pub async fn commit<T: Default + Serialize + DeserializeOwned, C: Serialize>(
+        &self,
+        key: &str,
+        expected: i64,
+        command: &C,
+        authorize: impl Fn(&Workspace, u64) -> Outcome<()>,
+        mutate: impl FnOnce(&mut T, &Workspace, i64, u64) -> Outcome<()>,
+    ) -> Outcome<Receipt> {
+        let bytes = serde_json::to_vec(command).map_err(|_| Failure::Unavailable)?;
+        let fingerprint = digest(&SHA256, &bytes)
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let replay = |ops: &[Operation]| -> Outcome<Option<Receipt>> {
+            let Some(stored) = ops
+                .iter()
+                .find(|x| x.key == key && x.author == self.member.subject)
+            else {
+                return Ok(None);
+            };
+            if !policy::replay_matches(
+                stored.fingerprint == fingerprint,
+                stored.author == self.member.subject,
+            ) {
+                return Err(Failure::Conflict("idempotency_conflict"));
+            }
+            Ok(Some(stored.receipt.clone()))
+        };
+        let mut book = self.load::<T>().await?;
+        let workspace = super::ledger(self.app, self.member).load().await?;
+        let at = crate::identity::now();
+        authorize(&workspace, at)?;
+        if let Some(receipt) = replay(&book.operations)? {
+            return Ok(receipt);
+        }
+        let revision = policy::next_revision(book.revision, expected)
+            .ok_or(Failure::Conflict("revision_conflict"))?;
+        mutate(&mut book.records, &workspace, revision, at)?;
+        book.revision = revision;
+        let receipt = Receipt {
+            revision,
+            version: revision,
+            instance: None,
+        };
+        book.operations.push(Operation {
+            author: self.member.subject.clone(),
+            key: key.into(),
+            fingerprint: fingerprint.clone(),
+            receipt: receipt.clone(),
+        });
+        let mut row = bson::serialize_to_document(&book).map_err(|_| Failure::Unavailable)?;
+        row.insert("_id", self.id());
+        if !policy::fits_workspace(
+            bson::serialize_to_vec(&row)
+                .map_err(|_| Failure::Unavailable)?
+                .len(),
+        ) {
+            return Err(Failure::Capacity);
+        }
+        if let Err(error) = self
+            .persist(workspace.revision, expected, row, |t| {
+                authorize(&workspace, t)
+            })
+            .await
+        {
+            let current = self.load::<T>().await?;
+            authorize(
+                &super::ledger(self.app, self.member).load().await?,
+                crate::identity::now(),
+            )?;
+            if let Some(receipt) = replay(&current.operations)? {
+                return Ok(receipt);
+            }
+            if current.revision != expected {
+                return Err(Failure::Conflict("revision_conflict"));
+            }
+            return Err(error);
+        }
+        Ok(receipt)
+    }
+}
