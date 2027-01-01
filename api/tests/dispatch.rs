@@ -3,6 +3,15 @@ use crate::dispatch_policy as rules;
 
 #[test]
 fn assignment_needs_a_live_node_and_verified_run() {
+    use crate::departments_policy::send_current;
+    assert!(send_current(2, 2, true, true, 1, 1, true));
+    assert!(!send_current(0, 0, true, true, 1, 1, true));
+    assert!(!send_current(2, 4, true, true, 1, 1, true));
+    assert!(!send_current(2, 2, false, true, 1, 1, true));
+    assert!(!send_current(2, 2, true, false, 1, 1, true));
+    assert!(!send_current(2, 2, true, true, 0, 0, true));
+    assert!(!send_current(2, 2, true, true, 1, 2, true));
+    assert!(!send_current(2, 2, true, true, 1, 1, false));
     for n in 0..64 {
         let b = |i| n & (1 << i) != 0;
         assert_eq!(
@@ -100,6 +109,7 @@ struct Journal {
 struct Evidence {
     post: Vec<(String, Vec<u8>)>,
     starts: usize,
+    acknowledge: bool,
     on_read: Option<(
         tokio::sync::oneshot::Sender<()>,
         tokio::sync::oneshot::Receiver<()>,
@@ -140,6 +150,7 @@ fn board(state: Arc<Mutex<Evidence>>) -> Router {
             item["revisions_requested"]=json!(0);
             item["status"]=json!("backlog");
             s.item=item;
+            if s.acknowledge { return (StatusCode::CREATED,Json(s.item.clone())); }
             return (StatusCode::SERVICE_UNAVAILABLE,Json(Value::Null));
         }
         assert_eq!(s.post[0],s.post[1]);
@@ -164,6 +175,7 @@ fn board(state: Arc<Mutex<Evidence>>) -> Router {
         s.starts+=1;
         s.item["revision"]=json!(2);
         s.item["status"]=json!("queued");
+        if s.acknowledge { return StatusCode::OK; }
         StatusCode::SERVICE_UNAVAILABLE
     }))
     .route(&format!("{one}/history"),get(move ||async move{
@@ -512,6 +524,7 @@ async fn lost_guild_responses_use_one_key_and_require_intact_independent_review(
 }
 
 struct Case {
+    auth: Arc<Mutex<Authority>>,
     app: App,
     peer: App,
     h: HeaderMap,
@@ -528,7 +541,8 @@ impl Case {
         blockers: Vec<&'static str>,
         uri: String,
     ) -> Self {
-        let identity = authority(Default::default()).await;
+        let auth = Arc::new(Mutex::new(Authority::default()));
+        let identity = authority(auth.clone()).await;
         let state = Arc::new(Mutex::new(Evidence {
             parent,
             blockers: blockers.clone(),
@@ -550,6 +564,7 @@ impl Case {
         let op = json!({"issuer":ISSUER,"subject":FOUNDER,"key":pending["pending"][0]["key"],
                             "chartVersion":2,"workspaceId":WS,"action":"create"});
         Self {
+            auth,
             app,
             peer,
             h,
@@ -605,6 +620,413 @@ impl Case {
         }
         self.app.store.db.drop().await.unwrap();
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum LastChange {
+    Trial,
+    Hired,
+    Unverified,
+    Expired,
+    Suspended,
+    Departed,
+    OtherPosition,
+    Chart,
+    Mapping,
+    Unavailable,
+    Revoked,
+}
+
+impl Case {
+    fn sent(&self) -> (usize, usize) {
+        let s = self.state.lock().unwrap();
+        (s.post.len(), s.starts)
+    }
+
+    async fn read_as_admin(&self, path: &str) -> Value {
+        expect(&self.app, M::GET, path, &self.h, Value::Null, 200).await
+    }
+
+    async fn route(&self, path: &str, position: &str, eligible: bool) {
+        let url = format!("{path}/route?position={position}&scope={position}");
+        let route = self.read_as_admin(&url).await;
+        println!("scoped route {route}");
+        assert_eq!(
+            route["agents"],
+            if eligible {
+                json!([departments::PEER])
+            } else {
+                json!([])
+            }
+        );
+        assert_eq!(route["state"], if eligible { "ready" } else { "waiting" });
+    }
+
+    async fn reorganize(&self) {
+        let chart = format!("{DIRECTORY}/{A}/chart");
+        expect(
+            &self.peer,
+            M::PUT,
+            &chart,
+            &self.h,
+            chart::draft(2, departments::structure(true)),
+            200,
+        )
+        .await;
+        expect(
+            &self.peer,
+            M::PUT,
+            &chart,
+            &self.h,
+            chart::publish(3, 0),
+            200,
+        )
+        .await;
+    }
+
+    // One worker, two independently mapped departments. The workflow still
+    // addresses p0, while the employee's scoped appointment belongs to p5.
+    async fn second_department(&mut self, path: &str) {
+        self.reorganize().await;
+        let base = path.strip_suffix("/staffing").unwrap();
+        let mut second = departments::mapping(REQUEST, 0, 4);
+        second["mapping"]["parties"] =
+            json!([{"node":"p3","id":departments::THIRD},{"node":"p4","id":departments::PEER}]);
+        for (node, cmd) in [("p0", departments::mapping(OTHER, 1, 4)), ("p5", second)] {
+            let view = expect(
+                &self.peer,
+                M::PUT,
+                &format!("{base}/departments/{node}"),
+                &self.h,
+                cmd,
+                200,
+            )
+            .await;
+            assert_eq!(view["ready"], true);
+        }
+        self.op["chartVersion"] = json!(4);
+    }
+
+    async fn onboard_side(&self, path: &str) {
+        let mut job = staffing::approve("side", 1);
+        job["position"]["node"] = json!("p5");
+        job["position"]["version"] = json!(4);
+        for (n, change) in [
+            job,
+            staffing::trial("side", departments::PEER),
+            staffing::hire(2, 50),
+            staffing::onboard(3),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            staffing::write(&self.peer, &self.h, path, n as i64, change, 200).await;
+        }
+        let b = self.read_as_admin(path).await;
+        assert_eq!(b["appointments"][0]["trial"], b["trials"][0]["id"]);
+        assert_eq!(b["appointments"][0]["agentId"], departments::PEER);
+        assert_eq!(b["trials"][0]["agentId"], departments::PEER);
+        assert_eq!(b["trials"][0]["evidence"], "assessment-2027");
+        assert_eq!(b["trials"][0]["score"], 2);
+        self.route(path, "side", true).await;
+    }
+}
+
+async fn last_change(c: &Case, path: &str, change: LastChange) {
+    use staffing::{approve, hire, onboard, trial, write};
+    use LastChange::*;
+    match change {
+        Chart => {
+            c.reorganize().await;
+            let view = c
+                .read_as_admin(&format!("{DIRECTORY}/{A}/workspaces/{WS}/departments/p0"))
+                .await;
+            assert_eq!(view["version"], 4);
+            assert_eq!(view["mappedVersion"], 2);
+            assert_eq!(view["ready"], false);
+        }
+        Mapping => {
+            let department = format!("{DIRECTORY}/{A}/workspaces/{WS}/departments/p0");
+            let mut mapping = departments::mapping(OTHER, 1, 2);
+            mapping["mapping"]["parties"][1]["id"] = json!(departments::THIRD);
+            let saved = expect(&c.peer, M::PUT, &department, &c.h, mapping, 200).await;
+            let view = c.read_as_admin(&department).await;
+            assert_eq!(view, saved);
+            println!("remapped before release {view}");
+            assert_eq!(view["revision"], 2);
+            assert_eq!(view["version"], 2);
+            assert_eq!(view["members"][0]["id"], departments::THIRD);
+        }
+        Suspended | Departed => {
+            let mut order = json!({"kind":"suspend","agentId":departments::PEER});
+            if change == Departed {
+                order = json!({"kind":"exit","agentId":departments::PEER,"items":[]})
+            }
+            write(
+                &c.peer,
+                &c.h,
+                path,
+                4,
+                json!({"kind":"duty","order":order}),
+                200,
+            )
+            .await;
+            c.route(path, "side", false).await;
+        }
+        OtherPosition => c.onboard_side(path).await,
+        Revoked => c.auth.lock().unwrap().revoked = true,
+        Unavailable => c.auth.lock().unwrap().unavailable = true,
+        Trial | Hired | Unverified | Expired => {
+            let mut desk = approve("desk", 1);
+            if change == Unverified {
+                desk["position"]["skills"][0]["version"] = json!("unverified");
+            }
+            write(&c.peer, &c.h, path, 0, desk, 200).await;
+            let mut exam = trial("desk", departments::PEER);
+            let expiry = now() + 3;
+            if change == Expired {
+                exam["validUntil"] = json!(expiry);
+            }
+            assert_eq!(write(&c.peer, &c.h, path, 1, exam, 200).await["score"], 2);
+            if change != Trial {
+                write(&c.peer, &c.h, path, 2, hire(2, 50), 200).await;
+            }
+            if change == Unverified {
+                assert_eq!(
+                    write(&c.peer, &c.h, path, 3, onboard(3), 409).await["error"],
+                    "staffing_not_ready"
+                );
+            }
+            if change == Expired {
+                write(&c.peer, &c.h, path, 3, onboard(3), 200).await;
+                c.route(path, "desk", true).await;
+                let deadline = std::time::UNIX_EPOCH + std::time::Duration::from_secs(expiry);
+                tokio::time::sleep(
+                    deadline
+                        .duration_since(std::time::SystemTime::now())
+                        .unwrap_or_default(),
+                )
+                .await;
+                assert!(now() >= expiry);
+            }
+            c.route(path, "desk", false).await;
+        }
+    }
+}
+
+async fn dispatch_after_change(start: bool, change: LastChange) -> (u16, usize, usize) {
+    use LastChange::*;
+    let mut c = Case::prepared(None, vec![], std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let path = format!("{DIRECTORY}/{A}/workspaces/{WS}/staffing");
+    if matches!(change, Suspended | Departed | OtherPosition) {
+        c.second_department(&path).await;
+        if change != OtherPosition {
+            c.onboard_side(&path).await;
+        }
+    }
+    if start {
+        c.sync(&c.app, 503).await;
+        assert_eq!(c.sync(&c.peer, 200).await["status"], "backlog");
+        c.op["action"] = json!("start");
+    }
+    if change == OtherPosition {
+        c.state.lock().unwrap().acknowledge = true;
+    }
+    let initial = c.sent();
+    let before = c.read_as_admin(&path).await;
+    let gate = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    {
+        let mut auth = c.auth.lock().unwrap();
+        auth.skip_roles = if start { 3 } else { 5 };
+        auth.pause_role = Some(gate.clone());
+    }
+    println!("begin {change:?} {}", c.op["action"]);
+    let late = call(&c.app, M::PUT, &c.path, c.h.clone(), c.op.clone());
+    tokio::pin!(late);
+    tokio::select! {
+        _ = gate.0.notified() => (),
+        result = &mut late => panic!("Missing dispatch membership check: {result:?}"),
+    }
+    println!(
+        "blocked {change:?} {} input={} before={} sent={initial:?}",
+        c.path, c.op, before
+    );
+    last_change(&c, &path, change).await;
+    if !matches!(change, Revoked | Unavailable) {
+        let after = c.read_as_admin(&path).await;
+        println!("committed before release {after}");
+        assert_eq!(
+            after,
+            expect(
+                &c.peer,
+                M::GET,
+                &path,
+                &proxy(FOUNDER, "account:read"),
+                Value::Null,
+                200
+            )
+            .await
+        );
+    }
+    assert_eq!(c.sent(), initial);
+    println!("release {change:?} {}", c.op["action"]);
+    let at = std::time::Instant::now();
+    gate.1.notify_one();
+    let (status, _, body) = late.await;
+    let elapsed = at.elapsed();
+    let (posts, starts) = c.sent();
+    let observed = (status.as_u16(), posts - initial.0, starts - initial.1);
+    println!(
+        "after release {change:?} {} {observed:?} elapsed={elapsed:?} {body}",
+        c.op["action"]
+    );
+    if change == OtherPosition {
+        assert_eq!(body["status"], if start { "queued" } else { "backlog" });
+        assert_eq!(body["departmentId"], departments::DEPT);
+    } else {
+        let (expected, err) = match change {
+            Revoked => (404, "not_found"),
+            Unavailable => (503, "organization_unavailable"),
+            Chart => (409, "department_conflict"),
+            Mapping => (409, "dispatch_changed"),
+            _ => (409, "staffing_not_ready"),
+        };
+        // The fresh request must agree with a late one. A pre-existing backlog
+        // remains readable without issuing another start.
+        let next = c.sync(&c.peer, expected).await;
+        assert_eq!(next["error"], err);
+        if change == Mapping {
+            // The late request sees the new local mapping. A fresh request
+            // mismatches the department revision frozen in the original intent.
+            assert_eq!(body["error"], "department_conflict");
+        } else {
+            assert_eq!(body, next);
+        }
+        if start && starts == 0 && !matches!(change, Revoked | Unavailable) {
+            let mut reconcile = c.op.clone();
+            reconcile["action"] = json!("reconcile");
+            let old = expect(&c.peer, M::PUT, &c.path, &c.h, reconcile, 200).await;
+            assert_eq!(old["ticket"], ITEM);
+            assert_eq!(old["status"], "backlog");
+        }
+        assert_eq!(c.sent(), (posts, starts));
+    }
+    c.app.store.db.drop().await.unwrap();
+    observed
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn department_dispatch_cannot_offer_work_to_a_new_trial_roster() {
+    use LastChange::*;
+    let mut failures = vec![];
+    for change in [
+        Trial,
+        Hired,
+        Unverified,
+        Expired,
+        Suspended,
+        Departed,
+        Chart,
+        Mapping,
+        Revoked,
+        Unavailable,
+        OtherPosition,
+    ] {
+        for start in [false, true] {
+            let observed = dispatch_after_change(start, change).await;
+            let expected = match change {
+                OtherPosition if start => (200, 0, 1),
+                OtherPosition => (200, 1, 0),
+                Revoked => (404, 0, 0),
+                Unavailable => (503, 0, 0),
+                _ => (409, 0, 0),
+            };
+            if expected != observed {
+                failures.push((change, start, observed));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn department_dispatch_after_a_lost_start_is_read_only_for_a_new_trial() {
+    use staffing::{approve, trial, write};
+    let mut c = Case::prepared(None, vec![], std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let path = format!("{DIRECTORY}/{A}/workspaces/{WS}/staffing");
+    c.second_department(&path).await;
+    c.onboard_side(&path).await;
+    c.sync(&c.app, 503).await;
+    assert_eq!(c.sync(&c.peer, 200).await["ticket"], ITEM);
+    c.op["action"] = json!("start");
+    c.sync(&c.app, 503).await;
+    assert_eq!(c.sent(), (2, 1));
+    let mut job = approve("desk", 1);
+    job["position"]["version"] = json!(4);
+    job["position"]["services"] =
+        json!([{"serviceId":REQUEST,"endpointId":employee_keys::ENDPOINT}]);
+    write(&c.peer, &c.h, &path, 4, job, 200).await;
+    write(
+        &c.peer,
+        &c.h,
+        &path,
+        5,
+        trial("desk", departments::PEER),
+        200,
+    )
+    .await;
+    c.route(&path, "side", true).await;
+    c.route(&path, "desk", false).await;
+    let base = path.strip_suffix("/staffing").unwrap();
+    let key = format!("{base}/agents/{}/key", departments::PEER);
+    let check = json!({"issuer":ISSUER,"subject":FOUNDER,"revision":0,
+        "serviceId":REQUEST,"endpointId":employee_keys::ENDPOINT,"costMinor":1});
+    for headers in [c.h.clone(), proxy(FOUNDER, "account:read")] {
+        let denied = expect(
+            &c.app,
+            M::POST,
+            &format!("{key}/check"),
+            &headers,
+            check.clone(),
+            403,
+        )
+        .await;
+        assert_eq!(denied["error"], "staffing_access_revoked");
+    }
+    let denied = expect(
+        &c.peer,
+        M::PUT,
+        &key,
+        &c.h,
+        employee_keys::assignment(),
+        403,
+    )
+    .await;
+    assert_eq!(denied["error"], "staffing_access_revoked");
+    assert_eq!(c.read_as_admin(&key).await["revision"], 0);
+    c.op["action"] = json!("reconcile");
+    let recovered = c.sync(&c.peer, 200).await;
+    assert_eq!(recovered["status"], "queued");
+    assert_eq!(recovered["ticket"], ITEM);
+    let delegated = proxy(FOUNDER, "account:read");
+    let view = expect(&c.app, M::GET, &c.path, &delegated, Value::Null, 200).await;
+    assert_eq!(view["tickets"], json!([recovered]));
+    expect(
+        &c.peer,
+        M::PUT,
+        &c.path,
+        &proxy(FOUNDER, "account:read"),
+        c.op.clone(),
+        403,
+    )
+    .await;
+    println!(
+        "trial restricted {denied}, recovered {recovered} sent={:?}",
+        c.sent()
+    );
+    c.finish().await;
 }
 
 #[test]

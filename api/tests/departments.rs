@@ -291,7 +291,7 @@ async fn with_work(state: Shared, routes: Router) -> MockServer {
     MockServer::start(router).await
 }
 
-fn mapping(key: &str, expected: i64, version: i64) -> Value {
+pub(super) fn mapping(key: &str, expected: i64, version: i64) -> Value {
     json!({"issuer":ISSUER,"subject":FOUNDER,"requestId":key,"expectedRevision":expected,"version":version,
     "mapping":{"leaderRelation":"line","memberRelation":"team","routing":"open","parties":[{"node":"p1","id":LEAD},{"node":"p2","id":PEER}]}})
 }

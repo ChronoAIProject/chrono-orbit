@@ -545,7 +545,7 @@ pub(crate) async fn dispatch_history(
     Ok(tickets)
 }
 
-// verus-boundary 23b802f74902eb9908fc25bdbd31b4025b6ef8eb48eabc7cd902727e67b41ffd Recheck the clock, active workflow and live department for work creation and queueing. Recovery reads need no new work permission.
+// verus-boundary b2970d1c5a5981a6e8cd4355887b87f6131f02bd5e07b9416997a18015b0e380 Recheck the clock, active workflow and live department for work creation and queueing. Recovery reads need no new work permission.
 async fn target(
     app: &App,
     member: &CompanyMember,
@@ -562,10 +562,12 @@ async fn target(
         cmd.chart_version,
     )
     .await?;
+    // An officer can stop work while the remote membership check is in flight.
+    let admin = account.role(&member.organization_id).await? == "admin";
     let pending = blueprint::pending_dispatches(app, member).await?;
     if !policy::may_send(
         member.subject == job.subject,
-        account.role(&member.organization_id).await? == "admin",
+        admin,
         pending.contains(job),
         now(),
         job.deadline,
@@ -581,7 +583,7 @@ async fn target(
 #[utoipa::path(put,path="/api/v1/companies/{organization}/dispatches",operation_id="syncCompanyDispatch",
     security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String, Path)),request_body=DispatchCommand,
     responses((status=200,body=DispatchTicket),(status=400,description="Invalid request"),(status=401,description="Sign in"),(status=403,description="Personal administrator required"),(status=404,description="Unavailable"),(status=409,description="The step or assignment changed"),(status=503,description="Unconfirmed. Read the original ticket.")))]
-// verus-boundary 707f34e73ad070cf23da01b8aa36cf9136873ec0021a0981d109836ec5a94acc Authenticate once. Resolve the live target after the last Guild read before sending. Use immutable creation bytes, bounded replay and Guild terminal evidence.
+// verus-boundary a6fe70bf0d305e593e72d52d2ceca3f18c2498e63bead7471e5351dc62c2984c Authenticate once. Resolve the live target after the last Guild read before sending. Use immutable creation bytes, bounded replay and Guild terminal evidence.
 pub(super) async fn sync(
     State(app): State<App>,
     headers: HeaderMap,
@@ -648,7 +650,7 @@ pub(super) async fn sync(
     } else {
         None
     };
-    if row.view.ticket.is_none() || starting.is_some() {
+    let assignment = if row.view.ticket.is_none() || starting.is_some() {
         let resolved = target(&app, &member, &account, &cmd, &row.job).await?;
         if resolved.department_id != row.view.department_id
             || resolved.revision != row.view.department_revision
@@ -657,7 +659,10 @@ pub(super) async fn sync(
         {
             return Err(CHANGED);
         }
-    }
+        Some(resolved)
+    } else {
+        None
+    };
     if row.view.ticket.is_none() {
         if cmd.action != DispatchAction::Create || !policy::may_replay(row.first, now() as i64) {
             return Err(UNKNOWN);
@@ -666,6 +671,17 @@ pub(super) async fn sync(
         if !blueprint::service_job(&app, &member, &row.job).await? {
             return Err(CHANGED);
         }
+        assignment
+            .as_ref()
+            .ok_or(CHANGED)?
+            .confirm_send(
+                &app,
+                &member,
+                &cmd.workspace_id,
+                &row.job.role,
+                cmd.chart_version,
+            )
+            .await?;
         let response = guild
             .send_json(Method::POST, &items, &row.tag, row.body.as_bytes(), None)
             .await?;
@@ -696,6 +712,17 @@ pub(super) async fn sync(
             if !blueprint::service_job(&app, &member, &row.job).await? {
                 return Err(CHANGED);
             }
+            assignment
+                .as_ref()
+                .ok_or(CHANGED)?
+                .confirm_send(
+                    &app,
+                    &member,
+                    &cmd.workspace_id,
+                    &row.job.role,
+                    cmd.chart_version,
+                )
+                .await?;
             guild
                 .send_json(
                     Method::POST,
