@@ -377,6 +377,23 @@ pub fn lower_path(amount: u64, threshold: u64) -> bool {
     amount < threshold
 }
 
+/// One recovery attempt after a failed subscription, capped at one per minute during outages.
+#[cfg_attr(verus_keep_ghost,verus_spec(delay => ensures
+    1 <= delay <= 60,
+    (previous == 0 || live >= 60) ==> delay == 1,
+    (previous > 0 && previous < 30 && live < 60) ==> delay as int == previous as int * 2,
+    (previous >= 30 && live < 60) ==> delay == 60,
+))]
+pub fn clock_backoff(previous: u64, live: u64) -> u64 {
+    if previous == 0 || live >= 60 {
+        1
+    } else if previous >= 30 {
+        60
+    } else {
+        previous * 2
+    }
+}
+
 #[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (active && due <= now)))]
 pub fn time_due(active: bool, due: u64, now: u64) -> bool {
     active && due <= now

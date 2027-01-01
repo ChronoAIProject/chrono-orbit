@@ -166,7 +166,8 @@ fn board(state: Arc<Mutex<Evidence>>) -> Router {
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn lost_guild_responses_use_one_key_and_require_intact_independent_review() {
-    let server = authority(Default::default()).await;
+    let permissions = Arc::new(Mutex::new(Authority::default()));
+    let server = authority(permissions.clone()).await;
     let state = Arc::new(Mutex::new(Evidence::default()));
     let external = departments::board_with_work(board(state.clone())).await;
     let db = format!("dispatch_{}", ObjectId::new());
@@ -270,6 +271,110 @@ async fn lost_guild_responses_use_one_key_and_require_intact_independent_review(
     assert_eq!(result["submissions"][0]["reviewer"], "lead");
     assert_eq!(result["submissions"][0]["verdict"], "approve");
     assert!(result["submissions"][0]["spendMicros"].is_null());
+    let endpoint = format!("{path}/{}/test-channel", done["key"].as_str().unwrap());
+    let mut trial = json!({"issuer":ISSUER,"subject":FOUNDER,"action":"prepare","target":{"period":202701,
+        "ticket":ITEM,"serviceId":REQUEST,"approval":"ask_1","resultDigest":result["resultDigest"]}});
+    let empty = expect(&app, M::GET, &endpoint, &delegated(), Value::Null, 200).await;
+    assert_eq!(empty["count"], 0);
+    assert!(empty["target"].is_null());
+    expect(&app, M::PUT, &endpoint, &delegated(), trial.clone(), 403).await;
+    expect(&app, M::PUT, &endpoint, &h, trial.clone(), 409).await;
+    let budget = format!("{DIRECTORY}/{A}/budget");
+    for (key, cmd) in [
+        (
+            "month",
+            json!({"kind":"open","currency":"CNY","limits":{"company":100,"project":100,"department":100,"employee":100,"root":100}}),
+        ),
+        (
+            "hold",
+            json!({"kind":"reserve","scope":{"employee":"worker","department":done["departmentId"],"project":"brief","root":ITEM},"amount":10}),
+        ),
+    ] {
+        expect(
+            &app,
+            M::POST,
+            &budget,
+            &h,
+            json!({"issuer":ISSUER,"subject":FOUNDER,
+             "entry":{"key":key,"period":202701,"command":cmd}}),
+            200,
+        )
+        .await;
+    }
+    let mut substituted = trial.clone();
+    substituted["target"]["resultDigest"] = json!("substitute");
+    expect(&app, M::PUT, &endpoint, &h, substituted, 409).await;
+    let mut foreign = trial.clone();
+    foreign["target"]["serviceId"] = json!(OTHER);
+    expect(&app, M::PUT, &endpoint, &h, foreign, 403).await;
+    let prepared = expect(&app, M::PUT, &endpoint, &h, trial.clone(), 200).await;
+    assert_eq!(prepared["count"], 0);
+    assert_eq!(prepared["target"], trial["target"]);
+    assert_eq!(prepared["simulation"], true);
+    trial["action"] = json!("deliver");
+    permissions.lock().unwrap().suspended_service = true;
+    assert_eq!(
+        expect(&app, M::PUT, &endpoint, &h, trial.clone(), 403).await["error"],
+        "test_channel_denied"
+    );
+    assert_eq!(
+        expect(&app, M::GET, &endpoint, &delegated(), Value::Null, 200).await,
+        prepared
+    );
+    let mut redirected = trial.clone();
+    redirected["target"]["serviceId"] = json!(employee_keys::SECOND);
+    expect(&app, M::PUT, &endpoint, &h, redirected, 409).await;
+    permissions.lock().unwrap().suspended_service = false;
+    let mut second = replica(&server, &db).await;
+    Arc::get_mut(&mut second).unwrap().guild_origin = Some(external.url.clone());
+    let other = login(&second, FOUNDER).await;
+    let (one, two) = tokio::join!(
+        expect(&app, M::PUT, &endpoint, &h, trial.clone(), 200),
+        expect(&second, M::PUT, &endpoint, &other, trial.clone(), 200)
+    );
+    assert_eq!(one, two);
+    assert_eq!(one["count"], 1);
+    assert!(one["postedAt"].is_i64());
+    assert_eq!(
+        one,
+        expect(&app, M::GET, &endpoint, &delegated(), Value::Null, 200).await
+    );
+    assert_eq!(one, expect(&app, M::PUT, &endpoint, &h, trial, 200).await);
+    assert!(one.get("summary").is_none());
+    let posts = app.store.dispatches().await.unwrap();
+    assert_eq!(
+        posts
+            .count_documents(doc! {"trial.post":{"$exists":true}})
+            .await
+            .unwrap(),
+        1
+    );
+    let post = posts
+        .find_one(doc! {"trial.post.summary":"reviewed","trial.post.run":"run_1"})
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        post.get_document("trial")
+            .unwrap()
+            .get_document("post")
+            .unwrap()
+            .get_i64("budgetRevision")
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        expect(
+            &app,
+            M::GET,
+            &format!("{budget}?period=202701"),
+            &h,
+            Value::Null,
+            200
+        )
+        .await["revision"],
+        2
+    );
     state.lock().unwrap().item["result"]["summary"] = json!("substituted");
     expect(&app, M::GET, &readback, &h, Value::Null, 409).await;
     assert_eq!(state.lock().unwrap().starts, 1);

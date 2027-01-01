@@ -733,7 +733,7 @@ fn submissions(
 #[utoipa::path(get,path="/api/v1/companies/{organization}/dispatches/{key}/delivery",operation_id="getCompanyDispatchDelivery",
     security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String, Path),("key"=String, Path)),
     responses((status=200,body=DispatchDelivery),(status=401,description="Sign in"),(status=403,description="Personal administrator required"),(status=404,description="Unavailable"),(status=409,description="No matching completed receipt"),(status=503,description="Missing work or review evidence")))]
-// verus-boundary a81f163b5b2adc1cda078f9d53fdb7ae36e52a7763014dcd3f2818f2be1b1ffc Resolves the exact issuer and organization ledger, fetches the current item, runs and approvals with a personal grant, then applies delivery_match and rechecks access before returning any text.
+// verus-boundary 5e89ad96b025baf85d3e467fab8737666e9a8f0252822a7790ce18b91bcd5a17 Resolves the exact issuer and organization ledger, fetches the current item, runs and approvals with a personal grant, then applies delivery_match and rechecks access before returning any text.
 pub(super) async fn delivery(
     State(app): State<App>,
     headers: HeaderMap,
@@ -757,19 +757,30 @@ pub(super) async fn delivery(
         .find_one(doc! {"_id":pk(&member,&key)})
         .await?
         .ok_or(MISSING)?;
+    verified_delivery(&guild, &member, &row, key).await
+}
+
+// verus-boundary 85ee08203c4f427b6ff9ada29d3a06caf5f145a65211e63378c9762e82000292 Reconciles the current Guild work item, approvals, personal authorization and all run IDs before exposing a reviewed result to a reader or the simulated channel.
+async fn verified_delivery(
+    guild: &Guild<'_>,
+    member: &CompanyMember,
+    row: &Intent,
+    key: String,
+) -> Result<Json<DispatchDelivery>> {
+    let org = &member.organization_id;
     let v = &row.view;
     let ticket = v.ticket.as_deref().ok_or(CHANGED)?;
     if v.status != "completed" || v.receipt.is_none() || !work_id(ticket) || key != v.key {
         return Err(CHANGED);
     }
-    guild.verify_workspace(&org, &v.workspace_id).await?;
+    guild.verify_workspace(org, &v.workspace_id).await?;
     let root = format!("/v1/workspaces/{}", v.workspace_id);
     let path = format!("{root}/work-items/{ticket}");
     let item: Value = guild.get(&path).await?;
     row.check(&item)?;
-    let runs = pages(&guild, &format!("{path}/runs")).await?;
+    let runs = pages(guild, &format!("{path}/runs")).await?;
     let asks = pages(
-        &guild,
+        guild,
         &format!("{root}/asks?state=answered&work_item_id={ticket}"),
     )
     .await?;
@@ -796,11 +807,11 @@ pub(super) async fn delivery(
         return Err(CHANGED);
     }
     let submissions = submissions(ticket, &runs, &asks, &approval)?;
-    guild.verify_workspace(&org, &v.workspace_id).await?;
+    guild.verify_workspace(org, &v.workspace_id).await?;
     Ok(Json(DispatchDelivery {
-        issuer: member.issuer,
-        subject: member.subject,
-        organization_id: org,
+        issuer: member.issuer.clone(),
+        subject: member.subject.clone(),
+        organization_id: org.clone(),
         workspace_id: v.workspace_id.clone(),
         key,
         ticket: ticket.into(),
@@ -809,4 +820,209 @@ pub(super) async fn delivery(
         submissions,
         runs_of_unknown_cost: item["usage"]["runs_of_unknown_cost"].as_u64(),
     }))
+}
+
+/// The channel is a local simulation. The service ID is a permission check only.
+/// The immutable dispatch key owns exactly one slot, including during outages.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct TrialTarget {
+    ticket: String,
+    approval: String,
+    result_digest: String,
+    service_id: String,
+    period: u32,
+}
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum TrialAction {
+    Prepare,
+    Deliver,
+}
+#[derive(Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct TrialInput {
+    issuer: String,
+    subject: String,
+    action: TrialAction,
+    target: TrialTarget,
+}
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TrialReceipt {
+    issuer: String,
+    organization_id: String,
+    subject: String,
+    key: String,
+    simulation: bool,
+    target: Option<TrialTarget>,
+    posted_at: Option<i64>,
+    count: u8,
+}
+
+#[derive(Deserialize)]
+struct TrialSlot {
+    subject: String,
+    target: TrialTarget,
+    post: Option<TrialPost>,
+}
+#[derive(Deserialize)]
+struct TrialPost {
+    at: i64,
+    summary: String,
+}
+
+// verus-boundary 9029ae4d0265a05c8c8d657f58c9cf11ea39cd61acf101538b41725d87fc92ac Reads the single simulated post attached to this dispatch. The public receipt carries no text or credential. Empty and incomplete records never count as posts.
+async fn trial_receipt(app: &App, member: &CompanyMember, key: &str) -> Result<TrialReceipt> {
+    #[derive(Deserialize)]
+    struct Row {
+        subject: String,
+        trial: Option<TrialSlot>,
+    }
+    let row=app.store.dispatches().await?.clone_with_type::<Row>()
+        .find_one(doc!{"_id":pk(member,key),"subject":&member.subject,"view.status":"completed","view.receipt":{"$ne":null}})
+        .projection(doc!{"subject":1,"trial":1}).await?.ok_or(MISSING)?;
+    let mut result = TrialReceipt {
+        issuer: member.issuer.clone(),
+        organization_id: member.organization_id.clone(),
+        subject: row.subject,
+        key: key.into(),
+        simulation: true,
+        target: None,
+        posted_at: None,
+        count: 0,
+    };
+    if let Some(slot) = row.trial {
+        if slot.subject != member.subject {
+            return Err(UNKNOWN);
+        }
+        result.target = Some(slot.target);
+        if let Some(post) = slot.post {
+            if post.at <= 0 || post.summary.trim().is_empty() {
+                return Err(UNKNOWN);
+            }
+            result.posted_at = Some(post.at);
+            result.count = 1;
+        }
+    }
+    Ok(result)
+}
+
+/// Only the initiating administrator can read this simulated channel's count. No manuscript is returned.
+#[utoipa::path(get,path="/api/v1/companies/{organization}/dispatches/{key}/test-channel",operation_id="getCompanyTestChannel",
+    security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String, Path),("key"=String, Path)),
+    responses((status=200,body=TrialReceipt),(status=401,description="Sign in"),(status=403,description="Admin required"),(status=404,description="Dispatch unavailable"),(status=503,description="Read failed")))]
+// verus-boundary 3b3fdb5b2aa441f52302aa1c4aa27ae6432c70a670c32c4d1aa45b09cb55371e Loads the current membership and returns only the scoped delivery receipt for this key.
+pub(super) async fn get_trial(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((org, key)): Path<(String, String)>,
+) -> Result<Json<TrialReceipt>> {
+    let member = authorize(&app, &headers, &Method::GET, &org, CompanyAction::Manage).await?;
+    trial_receipt(&app, &member, &key).await.map(Json)
+}
+
+// verus-boundary f7f9795152bae3e4b358158bbda40feec5f58db13cad466c5cf53792a371949a Checks every submitting employee against the original work and department using that month's authoritative holds. This observes coverage only and does not settle any expense.
+fn covered(book: &crate::budget::BudgetBook, report: &DispatchDelivery, department: &str) -> bool {
+    use crate::budget::BudgetCommand;
+    !report.submissions.is_empty() && report.submissions.iter().all(|s|book.receipts.iter().any(|line|{
+        let BudgetCommand::Reserve{scope,amount}=&line.entry.command else{return false};
+        policy::trial_hold(*amount,scope.root==report.ticket,scope.employee==s.holder,scope.department==department,
+            book.receipts.iter().any(|r|matches!(&r.entry.command,BudgetCommand::Settle{reservation,..} if *reservation==line.entry.key)))
+    }))
+}
+
+/// Prepare a fixed test target, then deliver the approved summary to an internal simulation only.
+/// The authorization check does not invoke the service. Replays cannot create another post.
+#[utoipa::path(put,path="/api/v1/companies/{organization}/dispatches/{key}/test-channel",operation_id="updateCompanyTestChannel",
+    security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String, Path),("key"=String, Path)),request_body=TrialInput,
+    responses((status=200,body=TrialReceipt),(status=400,description="Invalid operation"),(status=401,description="Sign in"),(status=403,description="Current personal administrator or service required"),(status=404,description="Not available"),(status=409,description="Target, accounting or review changed"),(status=503,description="Unknown. Read the channel before retrying")))]
+// verus-boundary d587168e3a2eeea34af4aa789f68d7d38aa9198d5d66ef2a59c009641422e858 Rechecks Guild, budget evidence and current NyxID authority. A single majority conditional write stores the final reviewed summary and posting time in the bound slot. No external publication or billing call is made.
+pub(super) async fn put_trial(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((org, key)): Path<(String, String)>,
+    input: std::result::Result<Json<TrialInput>, JsonRejection>,
+) -> Result<Json<TrialReceipt>> {
+    let (account, role, company) =
+        bound(&app, &headers, &Method::PUT, &org, CompanyAction::Manage).await?;
+    let guild = Guild::personal(&app, &account)?;
+    let Json(cmd) = input.map_err(|_| invalid("invalid_dispatch"))?;
+    if !company_policy::same_account(account.issuer == cmd.issuer, account.subject == cmd.subject) {
+        return Err(ApiError(StatusCode::CONFLICT, "account_changed"));
+    }
+    let member = CompanyMember {
+        issuer: cmd.issuer,
+        subject: cmd.subject,
+        organization_id: org.clone(),
+        role,
+        company,
+    };
+    let target = cmd.target;
+    if !canonical_uuid(target.service_id.as_bytes()) {
+        return Err(invalid("invalid_dispatch"));
+    }
+    let current = trial_receipt(&app, &member, &key).await?;
+    let prepare = current.target.is_none();
+    let deliver = policy::trial_transition(
+        matches!(cmd.action, TrialAction::Deliver),
+        !prepare,
+        current.target.as_ref() == Some(&target),
+        current.count == 1,
+    )
+    .ok_or(CHANGED)?;
+    if !prepare && !deliver {
+        return Ok(Json(current));
+    }
+    let store = app.store.dispatches().await?;
+    let id = pk(&member, &key);
+    let row = store
+        .clone_with_type::<Intent>()
+        .find_one(doc! {"_id":&id})
+        .await?
+        .ok_or(MISSING)?;
+    let Json(report) = verified_delivery(&guild, &member, &row, key.clone()).await?;
+    let book = crate::budget::read_book(&app, &member, target.period).await?;
+    let holds = covered(&book, &report, &row.view.department_id);
+    if !holds {
+        return Err(ApiError(StatusCode::CONFLICT, "test_channel_budget"));
+    }
+    if !policy::trial_eligible(
+        row.subject == member.subject && row.job.subject == member.subject,
+        report.ticket == target.ticket,
+        report.result_digest == target.result_digest,
+        report.approval == target.approval,
+        holds,
+        account.role(&org).await? == member.role,
+    ) {
+        return Err(CHANGED);
+    }
+    let exact = bson::serialize_to_document(&target).map_err(|_| UNKNOWN)?;
+    let mut filter = doc! {"_id":id,"subject":&member.subject,"view.ticket":&target.ticket,"view.resultDigest":&target.result_digest,"view.approval":&target.approval,"view.revision":row.view.revision};
+    let fields = if deliver {
+        filter.insert("trial.target", exact);
+        filter.insert("trial.subject", &member.subject);
+        filter.insert("trial.post", bson::Bson::Null);
+        let approved = report.submissions.last().ok_or(UNKNOWN)?;
+        doc! {"trial.post":{"summary":&approved.summary,"run":&approved.run,"at":now() as i64,"budgetRevision":book.revision}}
+    } else {
+        filter.insert("trial", bson::Bson::Null);
+        doc! {"trial":{"subject":&member.subject,"target":exact}}
+    };
+    account
+        .service(&org, &member.role, &target.service_id)
+        .await
+        .map_err(|e| {
+            if e.0 == StatusCode::NOT_FOUND {
+                ApiError(StatusCode::FORBIDDEN, "test_channel_denied")
+            } else {
+                e
+            }
+        })?;
+    let write = store.update_one(filter, doc! {"$set":fields}).await;
+    let saved = trial_receipt(&app, &member, &key).await?;
+    if saved.target.as_ref() != Some(&target) || (deliver && saved.count != 1) {
+        return Err(if write.is_err() { UNKNOWN } else { CHANGED });
+    }
+    Ok(Json(saved))
 }

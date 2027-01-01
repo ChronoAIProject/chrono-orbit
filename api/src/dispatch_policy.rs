@@ -115,3 +115,51 @@ pub fn reviewed_version(
             !approved && revision
         }
 }
+
+/// Only the initiating administrator can deliver the independently approved revision.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (initiator && ticket && digest && approval && covered && current),
+))]
+pub fn trial_eligible(
+    initiator: bool,
+    ticket: bool,
+    digest: bool,
+    approval: bool,
+    covered: bool,
+    current: bool,
+) -> bool {
+    initiator && ticket && digest && approval && covered && current
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (reserved > 0 && same_work && same_holder && same_department && !settled),
+))]
+pub fn trial_hold(
+    reserved: i64,
+    same_work: bool,
+    same_holder: bool,
+    same_department: bool,
+    settled: bool,
+) -> bool {
+    reserved > 0 && same_work && same_holder && same_department && !settled
+}
+
+/// None is a conflict. Some(true) means the bound channel still needs its one post.
+#[cfg_attr(verus_keep_ghost, verus_spec(next => ensures
+   next.is_some() == ((!publishing && ((!posted && !prepared) || (prepared && identical))) || (publishing && prepared && identical)),
+   next.is_some() ==> next.unwrap() == (publishing && !posted),
+))]
+pub fn trial_transition(
+    publishing: bool,
+    prepared: bool,
+    identical: bool,
+    posted: bool,
+) -> Option<bool> {
+    if publishing && prepared && identical {
+        Some(!posted)
+    } else if !publishing && ((!posted && !prepared) || (prepared && identical)) {
+        Some(false)
+    } else {
+        None
+    }
+}

@@ -3,7 +3,7 @@ import { readSamples, sampleText } from './performance.ts'
 import { handover, inventory } from './duty.ts'
 import { staffing, staffingRoute, parseSamples, parsePairs } from './staffing.ts'
 import { department, assignments } from './departments.ts'
-import { dispatches, readDelivery } from './dispatch.ts'
+import { dispatches, readDelivery, testChannel } from './dispatch.ts'
 import { changeKey, employeeKey, keyRequest, parseAccess, pendingEmployeeKey } from './employeeKeys.ts'
 import { profileChange, profileHistory, profileReceipt } from './employeeProfile.ts'
 import { prepareLaunch, launch } from './launch.ts'
@@ -504,4 +504,32 @@ test('memory export recovers only an exact receipt and surfaces concurrent revis
   }
   await assert.rejects(updateMemory(target, signal, input, async () =>
     Response.json({ error: 'memory_conflict' }, { status: 409 })), /memory_conflict/)
+})
+
+test('the test channel carries receipt references only and never accepts a different scope or simulated count', async () => {
+  const evidence = { issuer, subject, organizationId: a, key: 'flow-abc-1', workspaceId: 'workspace', ticket: 'work',
+    approval: 'review', resultDigest: 'hash', submissions: [], runsOfUnknownCost: 1 }
+  const target = { ticket: 'work', approval: 'review', resultDigest: 'hash', period: 202701, serviceId: requestId }
+  const done = { issuer, subject, organizationId: a, key: evidence.key, simulation: true, target, count: 1, postedAt: 123456 }
+  const cmd = { action: 'deliver' as const, serviceId: requestId, period: 202701 }
+  const receipt = await testChannel(evidence, signal, cmd, async (url, init) => {
+    assert.equal(url, '/api/v1/companies/' + a + '/dispatches/flow-abc-1/test-channel')
+    assert.equal(init.method, 'PUT')
+    assert.deepEqual(JSON.parse(init.body), { issuer, subject, action: 'deliver', target })
+    return Response.json(done)
+  })
+  assert.deepEqual(receipt, done)
+  for (const mismatch of [{ subject: b }, { organizationId: b }, { key: 'other' }, { simulation: false },
+    { count: 2 }, { count: 0, postedAt: null }, { postedAt: null }, { target: { ...target, serviceId: b } },
+    { target: { ...target, resultDigest: 'other' } }, { target: { ...target, approval: 'other' } }]) {
+    await assert.rejects(testChannel(evidence, signal, cmd, async () => Response.json({ ...done, ...mismatch })), /dispatch_unconfirmed/)
+  }
+  await assert.rejects(testChannel(evidence, signal, { ...cmd, period: 202713 }), /invalid_dispatch/)
+  await assert.rejects(testChannel(evidence, signal, cmd, async () =>
+    Response.json({ error: 'test_channel_denied' }, { status: 403 })), /test_channel_denied/)
+  await testChannel(evidence, signal, undefined, async (_, init) => {
+    assert.equal(init.method, 'GET')
+    assert.equal(init.body, undefined)
+    return Response.json({ ...done, postedAt: null, count: 0 })
+  })
 })

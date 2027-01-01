@@ -130,9 +130,22 @@ impl Workspace {
 }
 
 // One subscription and one deadline per replica. Subscribe before loading pending work on restart.
-// verus-boundary c456746377ce4b7dc67f87c7c60d99926703b4344a4fbe2eb96daea2dc392129 Subscribes to MongoDB changes before loading deadlines and passes each elapsed Tokio timer to the journaled CAS.
+// verus-boundary 2b6467c2803eebaf28b44c012ea7048a333df2f003e04db41b3f51aaa0202cf7 Subscribes to MongoDB changes before loading deadlines and passes each elapsed Tokio timer to the journaled CAS.
 pub(super) async fn clock(app: &App) -> Outcome<()> {
     let collection = app.store.durable_collection("orbitBlueprints");
+    // Only workspaces with outstanding deadlines participate in the ordered lookup.
+    collection
+        .create_index(
+            mongodb::IndexModel::builder()
+                .keys(doc! {"wakeAt":1})
+                .options(
+                    mongodb::options::IndexOptions::builder()
+                        .sparse(true)
+                        .build(),
+                )
+                .build(),
+        )
+        .await?;
     let mut changes = collection
         .watch()
         .pipeline(vec![
@@ -181,14 +194,24 @@ pub(super) async fn clock(app: &App) -> Outcome<()> {
     }
 }
 
-// verus-boundary 787be0d0ea4c7a8b488bfe9d956fe392c107d52bb4d7ce24222da8e128786733 mechanical: binds the MongoDB subscription lifetime to the HTTP server future and logs subscription failure.
+// verus-boundary 4dd63d580b7f39a076a08f2a34daa9f31110abae17f6b0cdfdfb5e1cd6f6a9f7 Owns exactly one MongoDB subscription or one Tokio backoff timer until the HTTP server terminates. Each failed stream is replaced before resuming durable deadlines.
 pub(crate) async fn with_clock<T>(app: &App, server: impl std::future::Future<Output = T>) -> T {
-    tokio::pin!(server);
+    let supervise = async {
+        let mut delay = 0;
+        loop {
+            let started = tokio::time::Instant::now();
+            let result = clock(app).await;
+            delay = policy::clock_backoff(delay, started.elapsed().as_secs());
+            summer::tracing::warn!(
+                ?result,
+                delay,
+                "Workflow clock disconnected, resubscribing after delay in seconds"
+            );
+            tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+        }
+    };
     tokio::select! {
-      res=&mut server=>res,
-      _=clock(app)=>{
-         eprintln!("Workflow clock unavailable. Durable deadlines will resume on replica restart.");
-         server.await
-      }
+        result = server => result,
+        _ = supervise => unreachable!(),
     }
 }

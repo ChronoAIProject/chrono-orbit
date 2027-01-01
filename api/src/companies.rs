@@ -25,7 +25,7 @@ mod employee_keys;
 pub(crate) use dispatch::{dispatch_history, DispatchTicket};
 use dispatch::{
     DispatchAction, DispatchCommand, DispatchDelivery, DispatchParty, DispatchQueue,
-    DispatchSubmission,
+    DispatchSubmission, TrialAction, TrialInput, TrialReceipt, TrialTarget,
 };
 mod employee_profiles;
 use employee_keys::{
@@ -57,6 +57,8 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
         dispatch::list,
         dispatch::sync,
         dispatch::delivery,
+        dispatch::get_trial,
+        dispatch::put_trial,
         launch::draft,
         launch::confirm,
         launch::cancel,
@@ -77,6 +79,10 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
         DispatchQueue,
         DispatchDelivery,
         DispatchSubmission,
+        TrialAction,
+        TrialInput,
+        TrialTarget,
+        TrialReceipt,
         blueprint::Dispatch,
         ProfileEdit,
         ProfileHistory,
@@ -113,11 +119,12 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
 )]
 pub(crate) struct CompanyApi;
 
-// verus-boundary 453846ee2c3ac63c8dab4af1a62c3ec21d67cfeac47f2b8cc040290caf1cf334 Registers the directory, scoped company and idempotent binding resources on Axum.
+// verus-boundary 3a1a0c536475f7c1bad7d8d8eb75805bd1691a11a933f31402896dc17bc6767d Registers the directory, scoped company and idempotent binding resources on Axum.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/companies/{organization}/dispatches", get(dispatch::list).put(dispatch::sync))
         .route("/api/v1/companies/{organization}/dispatches/{key}/delivery", get(dispatch::delivery))
+        .route("/api/v1/companies/{organization}/dispatches/{key}/test-channel", get(dispatch::get_trial).put(dispatch::put_trial))
         .route(
             "/api/v1/companies/{organization}/launch",
             get(launch::get_launch).put(launch::draft),
