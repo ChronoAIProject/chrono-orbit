@@ -339,13 +339,74 @@
             ],
             "additionalProperties": false
           }
+        },
+        "handoffs": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "label": {
+                    "type": "string"
+                  },
+                  "workflow": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string"
+                  },
+                  "view": {
+                    "type": "string"
+                  },
+                  "fields": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "output": {
+                    "type": "string"
+                  },
+                  "skill": {
+                    "type": "string"
+                  },
+                  "skillVersion": {
+                    "type": "string"
+                  },
+                  "fromWorkflow": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "label",
+                  "workflow",
+                  "role",
+                  "view",
+                  "fields",
+                  "output",
+                  "skill",
+                  "skillVersion",
+                  "fromWorkflow"
+                ],
+                "additionalProperties": false
+              }
+            }
+          ]
         }
       },
       "required": [
         "roles",
         "objects",
         "edges",
-        "views"
+        "views",
+        "handoffs"
       ],
       "additionalProperties": false
     },

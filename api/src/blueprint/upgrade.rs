@@ -341,9 +341,12 @@ impl Workspace {
         false
     }
 
-    // verus-boundary a2ff241172280566a1c08e80b31ada7152863b422b81874f0b48d33e95b9d60a Indexes transitive published dependencies and live run stacks for policy::role_preserved.
+    // verus-boundary 4381be45b82db8630560b10708338f60eeac554febd0d77dc4c328f4f6ddc85f Indexes transitive published dependencies and live run stacks for policy::role_preserved, preserving explicit handoffs with policy::handoff_required.
     pub(super) fn role_problems(&self, prior: &Version, next: &Definition) -> Vec<UpgradeProblem> {
         let mut problems = vec![];
+        if !policy::handoff_required(prior.definition.handoffs.is_some(), next.handoffs.is_some()) {
+            problems.push(problem("/handoffs", "handoffs_required", vec![], vec![]));
+        }
         for role in &prior.definition.roles {
             let removed = !next.roles.contains(role);
             if !removed {

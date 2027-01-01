@@ -19,6 +19,25 @@ pub struct Definition {
     pub objects: Vec<BlueprintObject>,
     pub edges: Vec<Edge>,
     pub views: Vec<View>,
+    /// A published list restricts Guild dispatch to the specified projections.
+    /// Omission preserves the free-form authoring contract of earlier definitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoffs: Option<Vec<Handoff>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Handoff {
+    pub label: String,
+    pub workflow: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_workflow: Option<String>,
+    pub role: String,
+    pub view: String,
+    pub fields: Vec<String>,
+    pub output: String,
+    pub skill: String,
+    pub skill_version: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
@@ -308,7 +327,7 @@ fn validate_object(
     }
 }
 
-// verus-boundary 23a6e9eb66f83634b8a16cbc702f41b265221e2375d062e1adf7216073b81286 Maps the JSON graph and field indexes to policy::graph_limits, policy::cardinality and policy::valid_column diagnostics.
+// verus-boundary 1674102ae5301154d4273b90d5c832684f700e65bc53dcf04ea7596fb0fe35ce Maps the JSON graph and field indexes to policy::graph_limits, policy::cardinality, policy::valid_column and policy::handoff_schema. Resolve projection keys against this definition only.
 pub fn validate(definition: &Definition) -> Vec<Problem> {
     let mut problems = Vec::new();
     if !policy::graph_limits(
@@ -382,6 +401,48 @@ pub fn validate(definition: &Definition) -> Vec<Problem> {
                     format!("/views/{index}/columns/{column}"),
                     "invalid_column",
                 ));
+            }
+        }
+    }
+    if let Some(handoffs) = &definition.handoffs {
+        let mut seen = BTreeSet::new();
+        for (i, a) in handoffs.iter().enumerate() {
+            let view = definition.views.iter().find(|v| v.key == a.view);
+            let source = view.and_then(|v| definition.objects.iter().find(|o| o.key == v.object));
+            let result = definition.objects.iter().find(|o| o.key == a.output);
+            let mut fields = BTreeSet::new();
+            let valid = a.fields.iter().all(|key| {
+                policy::work_field(
+                    view.is_some_and(|v| v.columns.contains(key)),
+                    source.is_some(),
+                    source.is_some_and(|o| {
+                        o.fields
+                            .iter()
+                            .any(|f| f.key == *key && super::work::scalar(f))
+                    }),
+                    !fields.insert(key),
+                )
+            });
+            if !policy::handoff_schema(
+                identifier(&a.workflow)
+                    && label(&a.label)
+                    && label(&a.skill)
+                    && label(&a.skill_version),
+                definition.roles.contains(&a.role),
+                view.is_some_and(|v| {
+                    a.from_workflow.as_ref().is_none_or(|previous| {
+                        handoffs
+                            .iter()
+                            .any(|prior| prior.workflow == *previous && prior.output == v.object)
+                    })
+                }),
+                result.is_some_and(|o| {
+                    !o.fields.is_empty() && o.fields.iter().all(super::work::scalar)
+                }),
+                policy::plan_items(a.fields.len(), false, valid),
+                seen.insert((&a.view, &a.label)),
+            ) {
+                problems.push(issue(format!("/handoffs/{i}"), "invalid_handoff"));
             }
         }
     }

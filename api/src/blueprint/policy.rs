@@ -1309,3 +1309,48 @@ pub fn legacy_hold(unverified: bool, unfinished: bool) -> bool {
 pub fn local_effect_allowed(local: bool, pending: bool) -> bool {
     local && !pending
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    named && known_role && known_view && valid_output && valid_projection && unique
+)))]
+pub fn handoff_schema(
+    named: bool,
+    known_role: bool,
+    known_view: bool,
+    valid_output: bool,
+    valid_projection: bool,
+    unique: bool,
+) -> bool {
+    named && known_role && known_view && valid_output && valid_projection && unique
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    flow && role && view && projection && output && skill && version
+)))]
+pub fn handoff_matches(
+    flow: bool,
+    role: bool,
+    view: bool,
+    projection: bool,
+    output: bool,
+    skill: bool,
+    version: bool,
+) -> bool {
+    flow && role && view && projection && output && skill && version
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (!configured || projected)))]
+pub fn handoff_required(configured: bool, projected: bool) -> bool {
+    !configured || projected
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (
+    if expects_prior { !manual && accepted_prior } else { manual }
+)))]
+pub fn handoff_source(expects_prior: bool, manual: bool, accepted_prior: bool) -> bool {
+    if expects_prior {
+        !manual && accepted_prior
+    } else {
+        manual
+    }
+}

@@ -106,8 +106,8 @@ fn invalid_work(code: &'static str) -> Failure {
     Failure::Invalid(vec![issue("/change/request", code)])
 }
 
-// verus-boundary 9cb963792727e24cd0fe57a1353a53a95fa6b013a9d8b7805644a2e71d760126 mechanical: extracts a data field kind without following references or opening attachments.
-fn scalar(field: &Field) -> bool {
+// verus-boundary 2dad0da7850cb7cc21d0d08bad5ec9f8b430d787a77e922fe873c1ba40de0c47 mechanical: extracts a data field kind without following references or opening attachments.
+pub(super) fn scalar(field: &Field) -> bool {
     !matches!(
         field.field_type,
         FieldType::Reference { .. } | FieldType::Attachment { .. }
@@ -115,8 +115,12 @@ fn scalar(field: &Field) -> bool {
 }
 
 impl Workspace {
-    // verus-boundary 86d6529a3bde0f8aacdb4e7e4dbb3c4d2a41654837832ed575a3dd2842d8f634 Lookup a tenant record or an earlier artifact of the same principal. Check the immutable publication with view_member.
-    fn work_source(&self, author: &str, q: &WorkRequest) -> Outcome<(&RecordInput, i64)> {
+    // verus-boundary c233f68e5170d98ecfc154a5b532c42e718cfdb32e7e55af47b687513fe06b03 Lookup a tenant record or an earlier artifact of the same principal. Check the immutable publication with view_member.
+    fn work_source(
+        &self,
+        author: &str,
+        q: &WorkRequest,
+    ) -> Outcome<(&RecordInput, i64, Option<&str>)> {
         let publication = self.published().ok_or(Failure::Missing)?;
         let view = publication
             .definition
@@ -124,41 +128,42 @@ impl Workspace {
             .iter()
             .find(|v| v.key == q.view)
             .ok_or(Failure::Missing)?;
-        let (record, version, revision) =
+        let (record, version, revision, producer) =
             if let Some(item) = self.instances.iter().find(|i| i.id == q.source) {
                 (
                     &item.record,
                     item.version,
                     item.history.last().map_or(0, |s| s.revision),
+                    None,
                 )
             } else {
-                let prior = self
+                let (prior, origin) = self
                     .workflows
                     .runs
                     .iter()
                     .filter(|run| !run.archived && run.author == author && run.result == Some(true))
-                    .filter_map(|run| run.work.as_ref())
-                    .find(|b| b.artifact.as_ref().is_some_and(|a| a.id == q.source))
+                    .filter_map(|run| Some((run.work.as_ref()?, run.flow.as_str())))
+                    .find(|(b, _)| b.artifact.as_ref().is_some_and(|a| a.id == q.source))
                     .ok_or(Failure::Missing)?;
                 let output = self
                     .outputs
                     .iter()
                     .find(|o| o.id == q.source)
                     .ok_or(Failure::Missing)?;
-                (&output.record, prior.request.version, 0)
+                (&output.record, prior.request.version, 0, Some(origin))
             };
         if !policy::current_publication(publication.revision, q.version)
             || !policy::view_member(q.version, version, view.object == record.object)
         {
             return Err(Failure::Conflict("work_source_changed"));
         }
-        Ok((record, revision))
+        Ok((record, revision, producer))
     }
 
-    // verus-boundary 43893c39ed72cbe14ed89ee7a78280371209e60be0d2fe905fbf37d257189000 Project only explicitly named fields in this published view through work_field. Resolve the output schema and source history without exposing other records.
+    // verus-boundary 01452ffb31a04e9410f91ef7dfd5de85474a11578787f9290f93c93264478263 Project only explicitly named fields in this published view through work_field, handoff_source and handoff_matches. Resolve the output schema and source history without exposing other records.
     fn work_packet(&self, author: &str, binding: &WorkBinding, job: &Dispatch) -> Outcome<String> {
         let q = &binding.request;
-        let (record, revision) = self.work_source(author, q)?;
+        let (record, revision, producer) = self.work_source(author, q)?;
         if revision != binding.source_revision || self.templates.open_job().is_some() {
             return Err(Failure::Conflict("work_source_changed"));
         }
@@ -198,6 +203,26 @@ impl Workspace {
             values.insert(key, value.ok_or(Failure::Missing)?);
         }
         let graph = &publication(&self.workflows.versions, job.version)?.graph;
+        if let Some(actions) = &definition.handoffs {
+            let matched = actions.iter().any(|a| {
+                policy::handoff_source(
+                    a.from_workflow.is_some(),
+                    producer.is_none(),
+                    producer == a.from_workflow.as_deref(),
+                ) && policy::handoff_matches(
+                    a.workflow == graph.key,
+                    a.role == job.role,
+                    a.view == q.view,
+                    a.fields == q.fields,
+                    a.output == q.output,
+                    a.skill == q.skill,
+                    a.skill_version == q.skill_version,
+                )
+            });
+            if !matched {
+                return Err(invalid_work("handoff_mismatch"));
+            }
+        }
         Ok(json!({
             "run":job.run,"workflow":job.version,"role":job.role,
             "purpose":job.goal,"acceptance":job.acceptance,"budgetMinor":graph.limits.budget_minor,
@@ -208,7 +233,7 @@ impl Workspace {
         .to_string())
     }
 
-    // verus-boundary f754909d0b4eb971863f261dcac4324b276b62d58de322b6e05bf172c37562e4 Bind one current manual graph to an explicit source. work_entry requires a single review with terminal exits, no inherited form or nested run. The original workflow owns the key, limits, deadline and role.
+    // verus-boundary bc4a397ee245ff5ff1546a58e65d59b42f96f621ed9b55c04380d540e24de69f Bind one current manual graph to an explicit source. work_entry requires a single review with terminal exits, no inherited form or nested run. The original workflow owns the key, limits, deadline and role.
     pub(super) fn request_work(
         &mut self,
         author: &str,
@@ -216,7 +241,7 @@ impl Workspace {
         receipt: &mut Receipt,
         at: u64,
     ) -> Outcome<()> {
-        let (_, source_revision) = self.work_source(author, &request)?;
+        let (_, source_revision, _) = self.work_source(author, &request)?;
         let graph = self.workflows.latest(request.workflow)?;
         let entry = graph.node(&graph.entry)?;
         let Action::Guild {
@@ -286,7 +311,7 @@ impl Workspace {
         Ok(())
     }
 
-    // verus-boundary 165558f404fef968ddddbb36c8d4f1b39dd686337df49fa8db35203542d76146 Rebuild the current projection for the authorized dispatcher. A stale selection blocks only its own job.
+    // verus-boundary 7d1cfc0b4b924cf4022cf791ef5c616a4dee049d028f954cc806f3d3ed6cb603 Use handoff_required to block raw jobs in a configured company, then rebuild the scoped projection. A stale selection blocks only its own job.
     pub(super) fn scoped_dispatch(
         &self,
         author: &str,
@@ -296,6 +321,13 @@ impl Workspace {
         let Some(mut job) = run.dispatch(&self.workflows.versions, at)? else {
             return Ok(None);
         };
+        if !policy::handoff_required(
+            self.published()
+                .is_some_and(|v| v.definition.handoffs.is_some()),
+            run.work.is_some(),
+        ) {
+            return Ok(None);
+        }
         if let Some(binding) = &run.work {
             if author != run.author {
                 return Ok(None);

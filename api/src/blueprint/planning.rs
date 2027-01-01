@@ -76,17 +76,18 @@ pub struct PlanWork {
 
 // The strict executor schema requires an explicit empty role array. Keep the
 // original Definition representation for existing commands and their hashes.
-// verus-boundary 1550c85195969b162c35d607e71525401b9a2c9b7edabec0e9047aafb23d3266 mechanical: serialize all four fields of an executor definition, including empty roles.
+// verus-boundary 21cea562d46e6f797142452e07a431b93fb2091ed8488c6f050f5cd36398b4f3 mechanical: serialize the complete executor definition including empty roles and nullable handoffs.
 fn outline_definition<S: serde::Serializer>(
     d: &Definition,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     use serde::ser::SerializeStruct;
-    let mut record = serializer.serialize_struct("Definition", 4)?;
+    let mut record = serializer.serialize_struct("Definition", 5)?;
     record.serialize_field("roles", &d.roles)?;
     record.serialize_field("objects", &d.objects)?;
     record.serialize_field("edges", &d.edges)?;
     record.serialize_field("views", &d.views)?;
+    record.serialize_field("handoffs", &d.handoffs)?;
     record.end()
 }
 

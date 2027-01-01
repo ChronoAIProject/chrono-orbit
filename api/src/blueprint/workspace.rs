@@ -211,7 +211,7 @@ impl Workspace {
         }
     }
 
-    // verus-boundary 42efe8db643e81acdb19a24f26d4a5f441b6c14e48f0689f6bf360f1e85ce186 Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
+    // verus-boundary 8d2001c3ac5bea3da2026cfc0bd9617e654ad48a632afb3e190a0d2d58020f97 Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
     pub fn apply(&mut self, author: &str, command: Command) -> Outcome<Receipt> {
         let revision = policy::next_revision(self.revision, command.expected_revision)
             .ok_or(Failure::Conflict("revision_conflict"))?;
@@ -361,11 +361,14 @@ impl Workspace {
                 {
                     return Err(Failure::Conflict("upgrade_required"));
                 }
-                if self
-                    .published()
-                    .is_some_and(|prior| !self.role_problems(prior, &source.definition).is_empty())
-                {
-                    return Err(Failure::Conflict("referenced_role"));
+                if let Some(prior) = self.published() {
+                    if let Some(problem) = self.role_problems(prior, &source.definition).first() {
+                        return Err(Failure::Conflict(if problem.code == "handoffs_required" {
+                            "handoffs_required"
+                        } else {
+                            "referenced_role"
+                        }));
+                    }
                 }
                 if !policy::can_publish(
                     source.draft.is_none(),
