@@ -197,3 +197,58 @@ pub fn effect_hold(
         && positive(amount)
         && amount as u64 == approved
 }
+
+/// Apply a new valuation to the gross bill only. Refunded minor units stay put.
+#[cfg_attr(verus_keep_ghost, verus_spec(result => ensures
+    result.is_some() == (current && ordered && 0 <= credited <= prior <= 9007199254740991int
+        && credited <= next <= 9007199254740991int),
+    result matches Some(delta) ==> prior as int + delta == next,
+))]
+pub fn repricing(
+    prior: i64,
+    next: i64,
+    credited: i64,
+    current: bool,
+    ordered: bool,
+) -> Option<i64> {
+    if !current
+        || !ordered
+        || credited < 0
+        || credited > prior
+        || credited > next
+        || prior > 9_007_199_254_740_991
+        || next > 9_007_199_254_740_991
+    {
+        return None;
+    }
+    Some(next - prior)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (100001 <= billed <= 999912 && 1 <= billed % 100 <= 12 && billed >= booked && 0 < original <= 9007199254740991int &&
+        valid_references && (foreign || num == den) && num > 0 && den > 0),
+))]
+pub fn rate_allowed(
+    booked: u32,
+    billed: u32,
+    original: i64,
+    valid_references: bool,
+    foreign: bool,
+    num: u32,
+    den: u32,
+) -> bool {
+    period(billed)
+        && billed >= booked
+        && positive(original)
+        && valid_references
+        && (foreign || num == den)
+        && num > 0
+        && den > 0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (0 < reserved <= 9007199254740991int && named && 0 <= amount <= 9007199254740991int),
+))]
+pub fn quote(reserved: i64, named: bool, amount: i64) -> bool {
+    positive(reserved) && named && (0..=9_007_199_254_740_991).contains(&amount)
+}

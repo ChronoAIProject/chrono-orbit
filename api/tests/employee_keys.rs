@@ -211,6 +211,9 @@ async fn employee_key_identity_matrix_rotation_and_revocation() {
     invalid_body["change"]["kind"] = json!("must-not-echo");
     let error = expect(&app, M::PUT, &path, &founder, invalid_body, 400).await;
     assert_eq!(error, json!({"error":"invalid_employee_key"}));
+    state.lock().unwrap().on_inventory = Some(InventoryChange::Restrict);
+    expect(&app, M::PUT, &path, &founder, input1.clone(), 404).await;
+    state.lock().unwrap().service_scope = None;
     let storage = app.store.employee_keys().await.unwrap();
     assert_eq!(storage.count_documents(doc! {}).await.unwrap(), 0);
     let service_actor = delegated();
@@ -220,6 +223,12 @@ async fn employee_key_identity_matrix_rotation_and_revocation() {
     );
     assert_eq!(one, two);
     assert_eq!(one["revision"], 1);
+    state.lock().unwrap().on_inventory = Some(InventoryChange::Restrict);
+    let frozen = expect(&app, M::PUT, &guild, &founder, sync(1), 200).await;
+    assert_eq!(frozen["state"], "ineligible");
+    assert_eq!(frozen["receipt"], one);
+    assert_eq!(state.lock().unwrap().employee.send_count, 0);
+    state.lock().unwrap().service_scope = None;
     expect(&app, M::PUT, &colleague, &founder, input1.clone(), 409).await;
     let mut changed = input1.clone();
     changed["change"]["grant"]["maxCostMinor"] = json!(150);

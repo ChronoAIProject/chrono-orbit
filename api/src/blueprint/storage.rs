@@ -72,8 +72,8 @@ impl Ledger<'_> {
         }
         Ok(())
     }
-    // verus-boundary a1193e2c043981756b7238aed6f09daabbc5aa69d6a24c1b08a210eda600895e mechanical: serializes the complete issuer and organization key into a BSON primary key.
-    fn tenant(&self) -> Document {
+    // verus-boundary 87618405202bc84c3b231f29dd81d38223619713f872ae5bd7c4a3966d5a44e1 mechanical: serializes the complete issuer and organization key into a BSON primary key.
+    pub(super) fn tenant(&self) -> Document {
         doc! { "issuer": self.issuer, "organization": self.organization }
     }
 

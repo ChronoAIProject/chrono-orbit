@@ -270,7 +270,8 @@ verify.budget 的 effect_hold、settle 核对金额、归属和受保护时的�
 成员 -> /zh/blueprint?organization=<UUID>&desk=1 或 getOrbitDesk
      -> CompanyAction::Read -> 当次组织身份 + 最新发布布局
         + viewer -> 无议题
-        + member -> 仅本人明确获派的议题标题、期限和状态
+        + member -> 本人跟进项，或章程逐项授予个人 Review 的议题
+           -> 当前可复核时，链接到原 getOrbitControls 和 commitOrbitControls
         + admin  -> 台账及流程活动
            -> 组织图面板读取 getCompanyChart 的 active
            -> 详情、日历、负载读取 getCompanyDispatches 的 tickets
@@ -287,13 +288,17 @@ verify.budget 的 effect_hold、settle 核对金额、归属和受保护时的�
 
 | 验收 | 技能和方法 | 证据与边界 |
 | --- | --- | --- |
-| #39.1 | prd-development、app-frameworks、openchrono:architect | 十个面板可调整顺序与显隐。published_layout 与 blueprint_desk_rebuilds 验证重复面板、旧头、草稿隔离、同一页面 v4 到 v8。组织图和工单按公开合同回放，尚缺联合环境读回 |
-| #39.2 | openchrono:implement、openchrono:verify | meeting_requires_exact_work 检查重复议决、到期升级、拒单、同会核销、合成完成与后续会议核销。议题及活动双向定位。真实工单派发和通知送达待验 |
-| #39.3 | openchrono:interrogate、openchrono:verify | blueprint_desk_rebuilds 在会话和代理上比对 admin、member、viewer，检查越权写、过期与跨组织。管理员不能证明经理身份。未接经理授权、Guild 个人收件箱及失权即时断流 |
-| #39.4 | openchrono:implement、openchrono:verify | 合成演练、管理者预测、流程估算分栏，实付缺少同单结算依据时显示未知。Chrome 回放断网隐藏详情、保留版本、重新查权后重建。缺跨服务实付和持续订阅证据 |
-| #39.5 | openchrono:verify、openchrono:ship-change | 从 NyxID OpenAPI 发现 getOrbitDesk，真实 MongoDB 副本集与合成身份比对双端同一响应。打包网页回放三种角色与 404 清屏。真实身份、Guild、生产和落地仍待核 |
+| #39.1 | prd-development、app-frameworks、openchrono:architect | 十个面板可调整顺序与显隐。published_layout 与 blueprint_desk_rebuilds 验证重复面板、旧头、草稿隔离、同一页面 v4 到 v8。联合候选 b8e7b0c 另验真实布局 v43 和组织图 v10 |
+| #39.2 | openchrono:implement、openchrono:verify | meeting_requires_exact_work 和 blueprint_desk_meeting_review_escalation_and_recovery 核对错单拒绝、一次升级、重复议决和报告、同会拒绝、后续会议核销及反查。#49 的 blueprint_improvement_two_rounds_across_channels 另验复测和重开。真实工单派发和通知送达待验 |
+| #39.3 | openchrono:interrogate、openchrono:verify | review_is_bound 和 blueprint_desk 系列比对跟进人、个人复核人、访客和管理员，检查授权祖先、越权写、跨组织、会话撤销与过期。组织降权在下一事件重验。远端无通知时的即时失权和真实多人回执仍待核 |
+| #39.4 | openchrono:implement、openchrono:verify | 合成演练、预测、流程估算与服务端实收回执分栏。无同单实付依据时显示未知。断网隐藏详情，恢复后按权威投影重建。组织图及 Guild 记录只保证最近一次独立读取 |
+| #39.5 | openchrono:verify、openchrono:ship-change | 从 NyxID OpenAPI 发现 getOrbitDesk，真实 MongoDB 与本地合成会话和代理比对。Chrome 用同批响应回放。该版真实 NyxID、Guild、生产和落地仍待核 |
 
-verify.blueprint 覆盖 desk_design、desk_access、agenda_resolution、agenda_job、agenda_escalate 和 agenda_close。成员身份、时钟、历史记录映射、存储与服务端核验是外部前提。旧工作区缺 desk 时按空台账读取。
+跟进人可见会议、议题、期限、运行号、升级时间、已核完成单号和后续会议，不能据此取得经理权限。经理按 #42 当前章程下的个人 Review 逐项判断。仅在控制单与原运行、`meeting-{议题键}`、动作及金额一致，授权链每一级均覆盖该项且未停用时才展示决定与跟进人。复核入口还需处于可独立复核阶段，写入仍走 #42 当次核权。访客无议题。核销仍要求 Manage，不能用 Review 代替。原运行错绑到另一议题时，即使持有同号报告也拒绝核销。
+
+普通 GET 在每次授权后返回当前可见内容。cursor 只摘要本次可见投影，不含不可见的修订。浏览器带 `?after=<cursor>` 等一次变化。先订阅本次本地登录和本公司文档，再核对登录、公司成员和当前工作区。文档事件及授权时间边界只唤醒重读，未变化时继续阻塞。当前登录失效返回 401。授权变化、断线或重连均丢弃旧详情。单机 MongoDB 明确不支持变更流时，网页重新核权读取一次并标明手动刷新。代理每次用新断言直接 GET，带 after 返回 400。远端 NyxID 角色变化没有独立推送保证。
+
+verify.blueprint 覆盖 desk_design、desk_access、meeting_link、meeting_report、desk_review、control_choice、review_action、desk_cursor、agenda_resolution、agenda_job、agenda_escalate 和 agenda_close。成员身份、时钟、历史记录映射、存储与服务端核验是外部前提。旧工作区缺 desk 时按空台账读取。
 
 ### 在授权测试环境执行合成简报（#70）
 

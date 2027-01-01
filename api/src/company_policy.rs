@@ -37,6 +37,14 @@ pub fn outstanding_opening(created: bool, current_admin: bool, bound: bool) -> b
     !created || (current_admin && !bound)
 }
 
+// NyxID returns null for unrestricted membership. An empty list grants no services.
+#[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
+    allowed == (same_role && (!restricted || listed)),
+))]
+pub fn service_scope(same_role: bool, restricted: bool, listed: bool) -> bool {
+    same_role && (!restricted || listed)
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(allowed => ensures
     allowed == (admin || (member && !admin_only)),
 ))]

@@ -175,12 +175,13 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
 
   function report(error: unknown) {
     if (error instanceof BlueprintError) {
-      if ([401, 403, 404].includes(error.status) || error.message === 'account_changed') {
+      if ([401, 403, 404].includes(error.status) ||
+        error.message === 'account_changed' || error.message === 'organization_unavailable') {
+        // Only an authorized reload can re-enable a pending request.
         setData(undefined)
         setDefinition('')
         setPreview(undefined)
         setReceipt(undefined)
-        setPending(undefined)
       }
       setProblems(error.problems.length ? error.problems : [{ path: '', code: error.message }])
     } else {
@@ -255,13 +256,17 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
         showVersion(workspace.versions.find(v => v.revision === result.version))
       }
     } catch (error) {
-      if (!committed && op && error instanceof BlueprintError && [400, 401, 403, 404, 409, 413, 415, 422].includes(error.status)) {
+      // A retry can fail after the original write committed. Keep that key for lookup.
+      if (!committed && op && !unresolved && error instanceof BlueprintError &&
+        [400, 401, 403, 404, 409, 413, 415, 422].includes(error.status)) {
         try { sessionStorage.removeItem(pendingKey) } catch { /* Nothing new was submitted if storage was disabled. */ }
         setUnresolved(null)
         setPending(undefined)
       }
-      if (!op && error instanceof BlueprintError && error.status === 404) {
-        setProblems([{ path: '', code: 'receipt_pending' }])
+      // A missing receipt and lost membership both return 404. Hide the previous
+      // workspace and keep the original key until a scoped lookup succeeds.
+      if (!op && !committed && error instanceof BlueprintError && error.status === 404) {
+        report(new BlueprintError('receipt_pending', 404))
       } else report(error)
     } finally {
       setBusy(false)
@@ -321,7 +326,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     {unresolved && <div className="bp-toolbar" role="status">
       <span>{t.unresolved} <code>{unresolved}</code></span>
       <button disabled={busy} onClick={() => void submit(undefined, unresolved)}>{t.lookup}</button>
-      {pending && <button disabled={busy} onClick={() => void submit(pending, pending.key)}>{t.retry}</button>}
+      {pending && data && <button disabled={busy} onClick={() => void submit(pending, pending.key)}>{t.retry}</button>}
     </div>}
     {busy && <progress aria-label={t.loading} />}
     {data && <>

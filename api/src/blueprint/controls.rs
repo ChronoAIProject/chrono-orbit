@@ -823,7 +823,96 @@ impl Workspace {
                 })
             })
     }
-    // verus-boundary 404d6c70243ea4f2091aff9bb2b47a18b78a283130a7c6249edeac8e6d58ff94 Projects the current member's cases, emergency grants and officer-only inventory after control_actor.
+    // verus-boundary d33e9607af24447d793d936b30ae788058525bb33bc8a45b9510112a9aa860dd Supplies case stage, grant lineage, prior actors and the flow stop record to control_choice.
+    fn next_control(&self, c: &DutyCase, g: &DutyGrant, path: &[&DutyGrant], at: u64) -> bool {
+        let needed = matches!(
+            (c.stage, g.role),
+            (AwaitApproval, Approve) | (AwaitReview, Review)
+        );
+        let flow = c
+            .item
+            .run
+            .as_deref()
+            .and_then(|id| self.workflows.runs.iter().find(|r| r.id == id))
+            .map_or(&c.action, |r| &r.flow);
+        policy::control_choice(
+            needed,
+            path.iter().all(|a| a.covers(&c.item, at)),
+            c.independent(path.iter().copied()),
+            self.controls
+                .halted(flow, Some(g.need.agent.as_deref().unwrap_or(&g.subject))),
+        )
+    }
+
+    // An agenda does not confer Review. Join the original decision and control case
+    // before projecting the existing personal authority. No staffing inference.
+    // verus-boundary b5d3c3096036d41fa1c40b81e8ddf69f919b559f5bb2f00cdc5691146a7f412a Joins the effective charter, original decision and case with desk_review, control_choice and review_action. Projects public meeting fields only.
+    pub(super) fn meeting_review(
+        &self,
+        actor: &str,
+        role: &str,
+        job: &super::Assignment,
+        run: &super::FlowRun,
+        at: u64,
+    ) -> Option<super::DeskReview> {
+        let (plan, _) = self
+            .governance
+            .effective(at)?
+            .controls_for(actor, role, true, at)
+            .ok()?;
+        let mut visible = None;
+        for c in &self.controls.cases {
+            if c.item.run.as_ref() != Some(&run.id) || c.item.object != run.key {
+                continue;
+            }
+            let bound = run.decisions.iter().any(|d| {
+                let b = &d.binding;
+                b.run == run.id
+                    && b.action == c.action
+                    && b.object == c.item.object
+                    && b.amount_minor == c.item.amount_minor
+            });
+            let Some(rule) = plan.rules.iter().find(|r| r.action == c.action) else {
+                continue;
+            };
+            for g in rule
+                .grants
+                .iter()
+                .filter(|g| g.subject == actor && g.role == Review)
+            {
+                let Ok(path) = rule.lineage(&g.key) else {
+                    continue;
+                };
+                if policy::desk_review(
+                    role == "member",
+                    job.subject == actor,
+                    job.run == run.id && job.version == run.version,
+                    bound,
+                    path.iter().all(|p| p.need.personal()),
+                    path.iter().all(|p| p.covers(&c.item, at)),
+                    self.controls.halted(&run.flow, Some(actor)),
+                ) {
+                    let review = super::DeskReview {
+                        decision: job.decision.clone(),
+                        responsible: job.subject.clone(),
+                        action: c.action.clone(),
+                        object: c.item.object.clone(),
+                        can_review: policy::review_action(
+                            self.next_control(c, g, &path, at),
+                            run.permitted(&self.workflows.versions, at),
+                        ),
+                    };
+                    if review.can_review {
+                        return Some(review);
+                    }
+                    visible = Some(review);
+                }
+            }
+        }
+        visible
+    }
+
+    // verus-boundary 1b8e6f60a1427a628b7e52a461d0d5066f87b960ef26a11b22fd807f2bf66ffe Projects the current member's cases, emergency grants and officer-only inventory after control_actor.
     fn control_view(&self, m: CompanyMember, at: u64, selected: &DutyNeed) -> Outcome<ControlView> {
         let e = self
             .governance
@@ -873,24 +962,7 @@ impl Workspace {
                     });
                 }
                 for c in book.cases.iter().filter(|c| c.action == rule.action) {
-                    let needed = matches!(
-                        (c.stage, g.role),
-                        (AwaitApproval, Approve) | (AwaitReview, Review)
-                    );
-                    if !needed || !path.iter().all(|a| a.covers(&c.item, at)) {
-                        continue;
-                    }
-                    let flow = c
-                        .item
-                        .run
-                        .as_deref()
-                        .and_then(|id| self.workflows.runs.iter().find(|r| r.id == id))
-                        .map_or(&c.action, |r| &r.flow);
-                    if !self
-                        .controls
-                        .halted(flow, Some(g.need.agent.as_deref().unwrap_or(&m.subject)))
-                        && c.independent(path.iter().copied())
-                    {
+                    if self.next_control(c, g, &path, at) {
                         next.push(DutyChoice {
                             action: rule.action.clone(),
                             object: Some(c.item.object.clone()),

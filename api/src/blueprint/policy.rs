@@ -797,6 +797,52 @@ pub fn desk_access(admin: bool, member: bool, assigned: bool) -> u8 {
     }
 }
 
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures
+    ok == (same_run && same_version && same_object && same_dispatch)))]
+pub fn meeting_link(
+    same_run: bool,
+    same_version: bool,
+    same_object: bool,
+    same_dispatch: bool,
+) -> bool {
+    same_run && same_version && same_object && same_dispatch
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures
+    ok == (linked && completed && trace && ticket)))]
+pub fn meeting_report(linked: bool, completed: bool, trace: bool, ticket: bool) -> bool {
+    linked && completed && trace && ticket
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures
+    ok == (member && !owner && linked && bound && personal && active && !halted)))]
+pub fn desk_review(
+    member: bool,
+    owner: bool,
+    linked: bool,
+    bound: bool,
+    personal: bool,
+    active: bool,
+    halted: bool,
+) -> bool {
+    member && !owner && linked && bound && personal && active && !halted
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (needed && covered && independent && !halted)))]
+pub fn control_choice(needed: bool, covered: bool, independent: bool, halted: bool) -> bool {
+    needed && covered && independent && !halted
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (length==43 && url_safe)))]
+pub fn desk_cursor(length: usize, url_safe: bool) -> bool {
+    length == 43 && url_safe
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (eligible && permitted)))]
+pub fn review_action(eligible: bool, permitted: bool) -> bool {
+    eligible && permitted
+}
+
 #[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (fresh && valid && future && bounded && owner)))]
 pub fn agenda_resolution(
     fresh: bool,

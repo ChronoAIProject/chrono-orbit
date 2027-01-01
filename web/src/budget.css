@@ -15,7 +15,25 @@
 .budget fieldset > label { max-width: 270px; margin-bottom: 14px; }
 .budget-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(190px,100%),1fr)); gap: 14px; }
 .budget-history { overflow: auto; max-height: 480px; }
-.budget table { width: 100%; border-collapse: collapse; font-size: 14px; }
-.budget :is(th, td) { border-bottom: 1px solid var(--line); padding: 12px; text-align: left; white-space: nowrap; }
+.budget table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; font-size: 14px; }
+.budget :is(th, td) { border-bottom: 1px solid var(--line); padding: 12px 8px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 .budget :is(th, td):nth-last-child(-n+3) { text-align: right; }
 .budget th { color: var(--muted); font-weight: 520; }
+
+.budget thead th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
+.budget thead th:nth-child(2) { width: 25%; }
+.budget tbody th { color: var(--fg); }
+.budget tbody small { display: block; color: var(--muted); margin-bottom: 4px; }
+.budget .budget-history dl { display: grid; gap: 5px; margin: 6px 0 0; }
+.budget .budget-history dl > div { padding: 0; border: 0; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; }
+.budget-history dt { color: var(--muted); font-size: 13px; }
+.budget-history dd { margin: 0; min-width: 0; }
+@media (max-width: 840px) {
+  .budget-history :is(table, caption, tbody, tr, th) { display: block; }
+  .budget-history thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .budget-history tbody th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
+  .budget-history tbody th small { display: inline; margin-right: 10px; }
+  .budget-history td { display: grid; grid-template-columns: 35% minmax(0, 1fr); gap: 12px; padding-block: 9px; }
+  .budget-history td::before { content: attr(data-label); color: var(--muted); text-align: left; }
+  .budget-history td > div { min-width: 0; }
+}
