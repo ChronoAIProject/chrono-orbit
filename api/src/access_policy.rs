@@ -53,6 +53,13 @@ pub fn persistent_redis(aof: bool, no_eviction: bool) -> bool {
     aof && no_eviction
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(retry => ensures
+    retry == (dropped && now < expires && within_deadline),
+))]
+pub fn retry_redis_claim(dropped: bool, now: u64, expires: u64, within_deadline: bool) -> bool {
+    dropped && now < expires && within_deadline
+}
+
 pub enum RedisClaim {
     Accepted,
     Invalid,

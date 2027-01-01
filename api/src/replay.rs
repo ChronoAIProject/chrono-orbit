@@ -178,13 +178,26 @@ impl ReplayGuard {
 }
 
 impl RedisClaims {
-    // verus-boundary ab3bf3f996c0b76054623511c1560b0ad7e62fb1ac91160be939d3672a079054 Encodes the scoped key and executes an atomic expiry-checked Redis SET NX EXAT and WAITAOF on one connection, passing the acknowledgements to redis_claim.
+    // verus-boundary 37a89df8aacdc1b563a29c67b48b46354c8af9aa1a092ecf92c7e59f96162783 Encodes the database, scope and assertion ID once and hands that key and the original expiry to claim_key.
     async fn claim(&self, scope: &Document, id: &str, expires: u64) -> Result<()> {
         let key = format!(
             "nyx:assertion:v2:{}",
             serde_json::to_string(&(&self.database, scope, id)).map_err(|_| DOWN)?
         );
-        let (first, (local, replicas)): (bool, (u64, u64)) = redis::pipe()
+        Self::claim_key(&mut self.connection.clone(), key, expires, self.replicas).await
+    }
+
+    // verus-boundary 3957031b9a8a76296686f12f9a8977db2ceeef008e6a89d8417ac206f97e4438 Only a scoped SET NX can be reissued after a disconnect. Apply retry_redis_claim once within the original identity deadline and redis_claim to the final reply.
+    async fn claim_key(
+        connection: &mut impl redis::aio::ConnectionLike,
+        key: String,
+        expires: u64,
+        required: u64,
+    ) -> Result<()> {
+        use tokio::time::{timeout_at, Instant};
+        let deadline = Instant::now() + crate::identity::QUESTION_TIMEOUT;
+        let mut request = redis::pipe();
+        request
             .cmd("EVAL")
             .arg(REDIS_CLAIM)
             .arg(1)
@@ -192,12 +205,29 @@ impl RedisClaims {
             .arg(expires)
             .cmd("WAITAOF")
             .arg(1)
-            .arg(self.replicas)
-            .arg(2000)
-            .query_async(&mut self.connection.clone())
-            .await
-            .map_err(|_| DOWN)?;
-        match access_policy::redis_claim(first, expires, now(), local, replicas, self.replicas) {
+            .arg(required)
+            .arg(2000);
+        // The manager hands its caller the previous connection error while
+        // reconnecting. If the first write did reach Redis, NX must lose.
+        let (first, (local, replicas)): (bool, (u64, u64)) =
+            match request.query_async(connection).await {
+                Ok(result) => result,
+                Err(error) => {
+                    if !access_policy::retry_redis_claim(
+                        error.is_connection_dropped(),
+                        now(),
+                        expires,
+                        Instant::now() < deadline,
+                    ) {
+                        return Err(DOWN);
+                    }
+                    timeout_at(deadline, request.query_async(connection))
+                        .await
+                        .map_err(|_| DOWN)?
+                        .map_err(|_| DOWN)?
+                }
+            };
+        match access_policy::redis_claim(first, expires, now(), local, replicas, required) {
             access_policy::RedisClaim::Accepted => Ok(()),
             access_policy::RedisClaim::Invalid => Err(BAD),
             access_policy::RedisClaim::Unavailable => Err(DOWN),
@@ -210,6 +240,66 @@ mod tests {
     use super::*;
     use futures_util::{stream, TryStreamExt};
     use std::time::Instant;
+
+    #[tokio::test]
+    async fn redis_disconnect_can_only_repeat_the_original_single_use_claim_once() {
+        use redis::{RedisFuture, Value};
+        use std::io::ErrorKind::{BrokenPipe, ConnectionRefused, TimedOut};
+
+        struct Wire {
+            sent: Vec<Vec<u8>>,
+            results: std::collections::VecDeque<redis::RedisResult<Vec<Value>>>,
+        }
+
+        impl redis::aio::ConnectionLike for Wire {
+            fn req_packed_command<'a>(&'a mut self, _: &'a redis::Cmd) -> RedisFuture<'a, Value> {
+                panic!("a claim must use one pipeline")
+            }
+            fn req_packed_commands<'a>(
+                &'a mut self,
+                pipeline: &'a redis::Pipeline,
+                offset: usize,
+                count: usize,
+            ) -> RedisFuture<'a, Vec<Value>> {
+                assert_eq!((offset, count), (0, 2));
+                self.sent.push(pipeline.get_packed_pipeline());
+                Box::pin(std::future::ready(self.results.pop_front().unwrap()))
+            }
+            fn get_db(&self) -> i64 {
+                0
+            }
+        }
+        let ack = |first, local, replicas| {
+            Ok(vec![
+                Value::Int(first),
+                Value::Array(vec![Value::Int(local), Value::Int(replicas)]),
+            ])
+        };
+        let lost = |kind: std::io::ErrorKind| Err(std::io::Error::from(kind).into());
+        let future = now() + 120;
+        for (initial, next, expires, count, status) in [
+            (lost(ConnectionRefused), ack(1, 1, 1), future, 2, 200),
+            (lost(BrokenPipe), ack(0, 1, 1), future, 2, 401),
+            (lost(BrokenPipe), ack(1, 0, 1), future, 2, 503),
+            (lost(BrokenPipe), ack(1, 1, 0), future, 2, 503),
+            (lost(BrokenPipe), lost(BrokenPipe), future, 2, 503),
+            (lost(BrokenPipe), ack(1, 1, 1), now(), 1, 503),
+            (lost(TimedOut), ack(1, 1, 1), future, 1, 503),
+            (ack(0, 1, 1), ack(1, 1, 1), future, 1, 401),
+            (ack(1, 1, 0), ack(1, 1, 1), future, 1, 503),
+        ] {
+            let mut wire = Wire {
+                sent: Vec::new(),
+                results: [initial, next].into(),
+            };
+            let result = RedisClaims::claim_key(&mut wire, "original".into(), expires, 1).await;
+            assert_eq!(result.map_or_else(|e| e.0.as_u16(), |_| 200), status);
+            assert_eq!(wire.sent.len(), count);
+            if count == 2 {
+                assert_eq!(wire.sent[0], wire.sent[1]);
+            }
+        }
+    }
 
     #[tokio::test]
     #[ignore = "requires TEST_MONGODB_URI"]

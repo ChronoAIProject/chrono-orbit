@@ -22,6 +22,11 @@ pub(super) struct Cabinet<'a> {
     pub collection: &'static str,
 }
 
+pub(super) enum Precommit<'a> {
+    Admission { new_work: bool },
+    Incident(&'a crate::auth::CompanyAccount),
+}
+
 impl Cabinet<'_> {
     // verus-boundary ab2f22faa30ddd0bc05fd5d68efdfd1366792cce90e02032f02bf09350278c9f Encodes issuer, tenant and period into the Mongo primary key.
     fn tenant(&self) -> Document {
@@ -48,7 +53,7 @@ impl Cabinet<'_> {
         bson::deserialize_from_document(row).map_err(|_| Failure::Unavailable)
     }
 
-    // verus-boundary bccaf1a3dfa41b63722c4851c223bb3f30bd2c4ea3a415b8cb2e1bad77977b5c Acquires guard_revision before check_staged_work for new actions. Rechecks live authority and aborts on any guard or MongoDB failure.
+    // verus-boundary ce16477dba5639b41e74c0c8047a7d2e97d51198e6683272f6bd360232f1f481 Acquires guard_revision before check_staged_work for new actions. Rechecks personal duty and aborts on guard or MongoDB failure.
     async fn persist(
         &self,
         charter_revision: i64,
@@ -57,8 +62,6 @@ impl Cabinet<'_> {
         new_work: bool,
         recheck: impl FnOnce(u64) -> Outcome<()>,
     ) -> Outcome<()> {
-        #[cfg(test)]
-        super::effect_tests::checkpoint(super::effect_tests::Cut::BeforeJournal).await;
         let db = &self.app.store.db;
         let mut session = db.client().start_session().await?;
         let concern = WriteConcern::builder()
@@ -113,13 +116,34 @@ impl Cabinet<'_> {
             .await
     }
 
-    // verus-boundary a4f4e1e3b9bfa190044fa137b3c6b80102183541a0ca4a6eaf2541a0a42edbf3 Canonical command digest, authorized author-scoped replay before admission, and a guarded CAS on the private document.
+    // verus-boundary 715cc1293faa83aecdee28e0c46949ea5709dd29a5a363fac523177e90746a69 Forwards the caller's operating requirement unchanged to the guarded private commit.
     pub async fn commit_with_admission<T: Default + Serialize + DeserializeOwned, C: Serialize>(
         &self,
         key: &str,
         expected: i64,
         command: &C,
         new_work: bool,
+        authorize: impl Fn(&Workspace, u64) -> Outcome<()>,
+        mutate: impl FnOnce(&mut T, &Workspace, i64, u64) -> Outcome<()>,
+    ) -> Outcome<Receipt> {
+        self.commit_checked(
+            key,
+            expected,
+            command,
+            Precommit::Admission { new_work },
+            authorize,
+            mutate,
+        )
+        .await
+    }
+
+    // verus-boundary c2638b43624a16fd6521affdd85d7089e1ad18c2a946d0a364cdca740ddad3c4 Replays by authorized subject and digest. Before a new CAS, checks incident_actor against fresh membership or retains the existing operating requirement.
+    pub async fn commit_checked<T: Default + Serialize + DeserializeOwned, C: Serialize>(
+        &self,
+        key: &str,
+        expected: i64,
+        command: &C,
+        check: Precommit<'_>,
         authorize: impl Fn(&Workspace, u64) -> Outcome<()>,
         mutate: impl FnOnce(&mut T, &Workspace, i64, u64) -> Outcome<()>,
     ) -> Outcome<Receipt> {
@@ -175,6 +199,28 @@ impl Cabinet<'_> {
         ) {
             return Err(Failure::Capacity);
         }
+        #[cfg(test)]
+        super::effect_tests::checkpoint(super::effect_tests::Cut::BeforeJournal).await;
+        // No provider I/O inside the Mongo transaction. A failed read must
+        // not fall through to persist error recovery under the cached role.
+        let new_work = match check {
+            Precommit::Admission { new_work } => new_work,
+            Precommit::Incident(account) => {
+                let role = account
+                    .role(&self.member.organization_id)
+                    .await
+                    .map_err(Failure::Auth)?;
+                if !policy::incident_actor(
+                    account.issuer == self.member.issuer,
+                    account.subject == self.member.subject,
+                    role == "admin",
+                    role == "member",
+                ) {
+                    return Err(Failure::Auth(crate::DENIED));
+                }
+                false
+            }
+        };
         if let Err(error) = self
             .persist(workspace.revision, expected, row, new_work, |t| {
                 authorize(&workspace, t)

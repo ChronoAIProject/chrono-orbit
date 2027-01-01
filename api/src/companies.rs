@@ -399,7 +399,7 @@ async fn bound(
 }
 
 /// Every child resource must use the returned issuer and organization in its own database filter.
-// verus-boundary 3b634c9c91fc073e94d3afbfc94fe4d88f366355e06e715fd938834894532fb2 Authorizes the requested member action and requires a durable binding for the exact tenant.
+// verus-boundary be9dab1cefa3994d107fdba0c1c7831350103f81414f46bd2181da73ead593ed Returns the member authorized by authorize_retained and discards the request-scoped client.
 pub(crate) async fn authorize(
     app: &App,
     headers: &HeaderMap,
@@ -407,14 +407,31 @@ pub(crate) async fn authorize(
     organization: &str,
     action: CompanyAction,
 ) -> Result<CompanyMember> {
+    Ok(
+        authorize_retained(app, headers, method, organization, action)
+            .await?
+            .0,
+    )
+}
+
+/// Keep this request's authenticated client for a final membership read.
+// verus-boundary 6f2fa9d6ef62e4c2cecee5f35679f2f55c84520c75585e946dbe30c5acfc2f76 Uses bound once for the requested action and returns its authenticated account and matching tenant member.
+pub(crate) async fn authorize_retained(
+    app: &App,
+    headers: &HeaderMap,
+    method: &Method,
+    organization: &str,
+    action: CompanyAction,
+) -> Result<(CompanyMember, CompanyAccount)> {
     let (account, role, company) = bound(app, headers, method, organization, action).await?;
-    Ok(CompanyMember {
-        issuer: account.issuer,
+    let member = CompanyMember {
+        issuer: account.issuer.clone(),
         organization_id: organization.to_owned(),
-        subject: account.subject,
+        subject: account.subject.clone(),
         role,
         company,
-    })
+    };
+    Ok((member, account))
 }
 
 /// Read one bound company. Proxy calls require matching personal account:read delegation.
