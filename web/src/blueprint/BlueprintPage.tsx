@@ -143,13 +143,15 @@ function PackageSummary({pack,t}: {pack:WorkPackage; t:Copy}) {
     <h3><GitBranch size={17}/>{t.packagePreview} · {steps.length}</h3>
     <ul>{steps.map(step => {
       const from = steps.find(s=>s.workflow===step.fromWorkflow)
-      const input = views.find(v=>v.key===step.view)!.object
+      const input = objects.find(o=>o.key===views.find(v=>v.key===step.view)!.object)!
+      const fields = step.fields.map(key=>input.fields.find(f=>f.key===key)!.label)
       return <li key={step.workflow}>
-        <div><span>{from?.label ?? objects.find(o=>o.key===input)!.label}</span>
+        <div><span>{input.label}</span>
           <ChevronRight size={14}/><b>{step.label}</b><ChevronRight size={14}/>
           <span>{objects.find(o=>o.key===step.output)!.label}</span></div>
         <small>{t.packageRole} <b>{step.role}</b> · {t.workSkill} {step.skill} / {step.skillVersion}</small>
-        <small>{t.workInput} · {step.view} · {step.fields.join(' · ')}</small>
+        {from && <small>{t.packageAfter} · {from.label}</small>}
+        <small>{t.packageFields} · {fields.join(' · ')}</small>
       </li>
     })}</ul>
     <p>{t.packageScope}</p>
@@ -165,6 +167,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   const [selected, setSelected] = useState<number>()
   const [definition, setDefinition] = useState('')
   const [importing, setImporting] = useState(false)
+  const [packageFile, setPackageFile] = useState(false)
   const initialScenario = JSON.stringify(planScenario({ sample: { object: '', values: {}, links: [] } }), null, 2)
   const [scenario, setScenario] = useState(initialScenario)
   const [preview, setPreview] = useState<Preview>()
@@ -189,6 +192,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     setScenario(version?.plan ? JSON.stringify(planScenario(version.plan), null, 2) : initialScenario)
     setPreview(undefined)
     setImporting(false)
+    setPackageFile(false)
   }
 
   const accessFailed = useCallback((error: unknown) => {
@@ -351,6 +355,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     return pack ? JSON.stringify(pack) : null
   }, [data,tab])
   const pack = useMemo(() => previewWork(definition), [definition])
+  const editingWork = packageFile || pack !== undefined
   const hasContent = data && Boolean(data.versions.length || data.instances.length || data.workflows.versions.length ||
     data.workflows.runs.length || data.workflows.schedules.length)
   const tooLarge = pack && new TextEncoder().encode(JSON.stringify({
@@ -437,7 +442,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       {tab === 'model' && <div className="bp-grid">
         <div>
           <div className="bp-toolbar">
-            <label className="bp-file"><FileUp size={16} />{t.import}
+            <label className="bp-file"><FileUp size={16} />{t.importFile}
               <input type="file" accept="application/json,.json" disabled={locked} onChange={async event => {
                 const file = event.target.files?.[0]
                 if (!file) return
@@ -446,7 +451,8 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
                   if (file.size > 128 * 1024) throw new BlueprintError('blueprint_capacity', 413)
                   const text = await file.text()
                   const graph = JSON.parse(text)
-                  setDefinition(previewWork(text) === undefined ? JSON.stringify(graph, null, 2) : text)
+                  setDefinition(JSON.stringify(graph, null, 2))
+                  setPackageFile(previewWork(text) !== undefined)
                   setImporting(true)
                   setProblems([])
                   setPreview(undefined)
@@ -460,21 +466,22 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
             {published?.definition.handoffs?.length && !file ? <small>{t.packageUnavailable}</small> : null}
           </div>
           {pack && <PackageSummary pack={pack} t={t}/>}
-          {pack === null && <p role="alert">{t.invalid_work_package}</p>}
+          {editingWork && !pack && <p role="alert">{t.invalid_work_package}</p>}
           {pack && hasContent && <p role="alert">{t.work_package_conflict}</p>}
           {tooLarge && <p role="alert">{t.blueprint_capacity}</p>}
-          {pack !== undefined && <div className="bp-toolbar">
+          {editingWork && <div className="bp-toolbar">
             <button className="primary-button" disabled={locked || !pack || hasContent || !!tooLarge}
               onClick={() => pack && write({kind:'installWork',package:pack})}>{t.installPackage}</button>
             <button disabled={locked} onClick={() => showVersion(version)}>{t.cancelPackage}</button>
           </div>}
-          <label>{pack !== undefined ? t.packageSource : importing ? t.importDraft : t.definition}
-            <textarea className="bp-code" spellCheck={false} value={definition} readOnly={locked} onChange={event => {
+          <details key={packageFile ? 'package' : 'definition'} open={!packageFile}>
+            <summary>{editingWork ? t.packageSource : importing ? t.importDraft : t.definition}</summary>
+            <textarea className="bp-code" aria-label={editingWork ? t.packageSource : t.definition} spellCheck={false} value={definition} readOnly={locked} onChange={event => {
               setDefinition(event.target.value)
               setPreview(undefined)
             }} />
-          </label>
-          {pack === undefined && <div className="bp-toolbar">
+          </details>
+          {!editingWork && <div className="bp-toolbar">
             <button disabled={locked} onClick={() => {
               try {
                 const graph = JSON.parse(definition)

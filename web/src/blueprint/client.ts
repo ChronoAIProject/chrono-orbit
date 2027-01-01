@@ -376,11 +376,13 @@ function linkedWork(pack: WorkPackage) {
   return steps.every(s => {
     const graph = byKey.get(s.workflow)
     const view = views.get(s.view)
+    const input = view && objects.get(view.object)
     if (!graph || !view || ![s.workflow,s.view,s.role,s.label,s.skill,s.skillVersion,s.output,
-        objects.get(view.object)?.label, objects.get(s.output)?.label].every(text) ||
+        input?.label, objects.get(s.output)?.label].every(text) ||
         !d.roles?.includes(s.role) || !Array.isArray(view.columns) || !Array.isArray(s.fields) ||
         !s.fields.length || new Set(s.fields).size !== s.fields.length ||
-        !s.fields.every(k => text(k) && view.columns.includes(k)) ||
+        !Array.isArray(input?.fields) || !s.fields.every(k => text(k) && view.columns.includes(k) &&
+          text(input.fields.find(f=>f.key===k)?.label)) ||
         !Array.isArray(graph.triggers) || graph.triggers.length !== 1 || !Array.isArray(graph.fields) ||
         !Array.isArray(graph.nodes) || !workGraph(graph)) return false
     const entry = graph.nodes.find(n => n.key === graph.entry)!.action

@@ -187,7 +187,7 @@ export function Workflow({ t, book, locked, committed, committedRun, write, simu
         <div className="bp-toolbar">
           {(['blank', 'work', 'decision'] as const).map(kind =>
             <button key={kind} onClick={() => open(newWorkflow(kind))}>{field(t, kind)}</button>)}
-          <label className="bp-file">{t.import}<input type="file" accept=".json,application/json" onChange={async e => {
+          <label className="bp-file">{t.importFlow}<input type="file" accept=".json,application/json" onChange={async e => {
             const file = e.target.files?.[0]
             if (!file) return
             e.target.value = ''
@@ -198,7 +198,7 @@ export function Workflow({ t, book, locked, committed, committedRun, write, simu
               if (await simulate(sample)) open(imported)
             } catch { setProblem(t.invalid_json) }
           }} /></label>
-          <a download="workflow.json" href={'data:application/json;charset=utf-8,' + encodeURIComponent(json(graph))}>{t.export}</a>
+          <a download="workflow.json" href={'data:application/json;charset=utf-8,' + encodeURIComponent(json(graph))}>{t.exportFlow}</a>
         </div>
         {problem && <p role="alert">{problem}</p>}
         <div className="bp-fields">

@@ -116,6 +116,7 @@ test('missing, foreign, cyclic and malformed graphs never become a valid package
   const step = pack.definition.handoffs![0]
   for (const value of [{...pack,format:'orbit.work/2'},{...pack,credential:'secret'},{...pack,workflows:[]},
       {...pack,workflows:[null]}, {...pack,definition:{...pack.definition,objects:[null]}},
+      {...pack,definition:{...pack.definition,objects:[{...pack.definition.objects[0],fields:[{key:'ref',label:{}}]}]}},
       ...[{fromWorkflow:step.workflow},{fromWorkflow:'other'},{role:'other'},{label:{}},{fields:['hidden']}]
       .map(change=>({...pack,definition:{...pack.definition,handoffs:[{...step,...change}]}}))]) {
     assert.equal(previewWork(JSON.stringify(value)),null)
