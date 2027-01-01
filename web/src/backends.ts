@@ -20,8 +20,8 @@ type Plan = {
 type Receipt = { command: Command; before: Plan; after: Binding; work: Work[]; observedAt: number }
 type Observation = WorkObservation & { command: Command & { change: WorkCheck } }
 type WorkObservation = {
-  moveSequence: string; claimSequence: string; submissionSequence: string | null
-  agentRevision: number; workRevision: number; status: 'working' | 'in_review' | 'completed'
+  moveSequence: string; claimSequence: string; submissionSequence: string | null; interruptionSequence?: string
+  agentRevision: number; workRevision: number; status: 'working' | 'waiting' | 'queued' | 'in_review' | 'completed'
   runId: string; fence: number; progress: number | null; checkedFields: number | null
   inputTokens: number | null; outputTokens: number | null; spendSource: 'reporter' | 'holder' | 'unknown' | null
   spendMicros: number | null; observedAt: number
@@ -47,16 +47,20 @@ function sameRequest(c: Command, e: Employee, input: BackendCommand) {
 
 function observed(o: WorkObservation, move: Receipt | undefined) {
   const count = (v: number | null) => v === null || (Number.isSafeInteger(v) && v >= 0)
-  const sequence = (v: string | null) => typeof v === 'string' && /^\d{19}$/.test(v)
+  const sequence = (v: unknown): v is string => typeof v === 'string' && /^\d{19}$/.test(v)
+  const interrupted = o.status === 'waiting' || o.status === 'queued'
+  if (interrupted) {
+    if (!sequence(o.interruptionSequence) || o.interruptionSequence <= (o.submissionSequence ?? o.claimSequence)) return false
+  } else if (o.interruptionSequence !== undefined) return false
   return /^run_[0-7][0-9a-hjkmnp-tv-z]{25}$/.test(o.runId) &&
     move && o.agentRevision >= move.after.revision && [o.agentRevision,o.workRevision,o.fence,o.observedAt].every(v => Number.isSafeInteger(v) && v > 0) &&
     sequence(o.moveSequence) && sequence(o.claimSequence) && o.moveSequence < o.claimSequence &&
     [o.checkedFields,o.progress,o.inputTokens,o.outputTokens,o.spendMicros].every(count) && (o.progress ?? 0) <= 100 &&
     (o.spendMicros === null || o.spendSource === 'holder' || o.spendSource === 'reporter') &&
-    (o.status === 'working'
+    (o.status === 'working' || o.status === 'waiting'
       ? o.submissionSequence === null && o.checkedFields === null
-      : ['in_review','completed'].includes(o.status) && o.checkedFields !== null &&
-        sequence(o.submissionSequence) && o.submissionSequence! > o.claimSequence)
+      : ['in_review','completed','queued'].includes(o.status) && o.checkedFields !== null &&
+        sequence(o.submissionSequence) && o.submissionSequence > o.claimSequence)
 }
 
 export async function employeeBackend(e: Employee, signal: AbortSignal, input?: BackendCommand, request = fetch): Promise<BackendView> {
@@ -69,6 +73,7 @@ export async function employeeBackend(e: Employee, signal: AbortSignal, input?: 
       m.after.revision === m.before.source.revision + 1 && m.after.runtimeId === m.before.command?.change?.runtimeId &&
       m.after.externalId === m.before.source.externalId && Array.isArray(m.work))) unknown()
   if (v.moves.some(m => m.work.some(w => w.arrival !== undefined && (!w.arrival || !observed(w.arrival,m) ||
+    w.arrival.interruptionSequence !== undefined ||
     w.arrival.workRevision !== w.revision || w.arrival.fence !== 1 || w.fence !== 1 || w.arrival.status !== w.status ||
     (w.status === 'working' && w.arrival.runId !== w.runId))))) unknown()
   if (!Array.isArray(v.checks) || !v.checks.every(c => c?.command?.change?.kind === 'verifyWork' &&

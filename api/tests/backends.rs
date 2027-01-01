@@ -76,7 +76,7 @@ async fn guild(shared: S) -> MockServer {
             "spend_source":if s.reported{"reporter"}else{"unknown"},"result":{"summary":"pass"},
             "fence":if s.bad_run{2}else{1}
         });
-        let data = if id == JOB {
+        let data = if id == JOB || id == NEXT {
             s.execution.clone().unwrap_or_else(finished).1
         } else {
             data
@@ -645,6 +645,7 @@ async fn backends_accept_first_success_at_zero_attempts_but_still_require_the_ma
 }
 
 const TICKET: &str = "wrk_01j00000000000000000000025";
+const NEXT: &str = "run_01j00000000000000000000026";
 const JOB: &str = "run_01j00000000000000000000025";
 fn moved_event() -> Value {
     json!({"type":"agent.updated","workspaceid":WS,"sequence":"0000000000000000018",
@@ -890,6 +891,9 @@ async fn backends_recover_queued_work_completed_immediately_after_a_lost_move_re
     let restored = expect(&other, M::PUT, &p, &h2, cmd.clone(), 200).await;
     let moved = &restored["moves"][0];
     let repeat = expect(&app, M::PUT, &p, &h, cmd, 200).await;
+    // A completed arrival in the move receipt is already observed, before the first explicit check.
+    s.lock().unwrap().execution = Some(paused());
+    expect(&app, M::PUT, &p, &h, verify(3), 409).await;
     app.store.db.drop().await.unwrap();
     assert_eq!(s.lock().unwrap().posts, 1);
     assert_eq!(repeat, restored);
@@ -960,4 +964,151 @@ async fn backends_recover_post_move_first_claim_only_and_keep_old_pending_action
         assert!(after["pending"].is_null());
         assert_eq!(after["moves"][0]["work"][0]["arrival"]["status"], status);
     }
+}
+
+fn paused() -> (Value, Value, Value) {
+    let (mut item, mut run, mut history) = finished();
+    item["status"] = json!("waiting");
+    item["result"] = Value::Null;
+    item["paused_run_id"] = json!(JOB);
+    item["waiting_for"] = json!({"type":"authorization","reason":"protected reason","url":"https://example.invalid/private"});
+    run["state"] = json!("paused");
+    run["result"] = Value::Null;
+    history["items"].as_array_mut().unwrap().truncate(3);
+    history["items"][2]["change"] =
+        json!({"type":"moved","from":"working","cause":"pause","to":"waiting"});
+    (item, run, history)
+}
+
+fn rework() -> (Value, Value, Value) {
+    let (mut item, run, mut history) = finished();
+    item["status"] = json!("queued");
+    history["items"][3]["change"] =
+        json!({"type":"moved","from":"in_review","cause":"request_changes","to":"queued"});
+    (item, run, history)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn backends_track_authorization_and_rework_without_reviving_a_finished_run() {
+    for waiting in [true, false] {
+        let (_n, _g, app, other, h, s, p) = setup().await;
+        let h2 = login(&other, FOUNDER).await;
+        expect(&app, M::PUT, &p, &h, edit(0, register()), 200).await;
+        expect(&app, M::PUT, &p, &h, confirm(1), 200).await;
+        let stopped = if waiting { paused() } else { rework() };
+        s.lock().unwrap().execution = Some(stopped.clone());
+        let (status, _, first) = call(&app, M::PUT, &p, h.clone(), verify(3)).await;
+        if !status.is_success() {
+            app.store.db.drop().await.unwrap();
+        }
+        assert_eq!(status, StatusCode::OK, "{} {first}", stopped.0["status"]);
+        let old = &first["checks"][0];
+        assert_eq!(old["status"], stopped.0["status"]);
+        assert_eq!(
+            old["interruptionSequence"],
+            if waiting {
+                "0000000000000000020"
+            } else {
+                "0000000000000000021"
+            }
+        );
+        assert_eq!(old["submissionSequence"].is_null(), waiting);
+        assert_eq!(old["checkedFields"].is_null(), waiting);
+        assert!(!first.to_string().contains("protected reason"));
+        assert!(!first.to_string().contains("private"));
+        assert!(!first.to_string().contains("internal text"));
+
+        // A new result can belong only to another claim after the pause or review.
+        let (mut item, mut run, mut history) = finished();
+        let mut steps = stopped.2["items"].as_array().unwrap().clone();
+        if waiting {
+            steps.push(json!({"sequence":"0000000000000000021","change":{"type":"moved","from":"waiting","cause":"resume","to":"queued"}}));
+        }
+        for (index, step) in history["items"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .skip(1)
+            .enumerate()
+        {
+            step["sequence"] = json!(format!("{:019}", index + 22));
+            if step["run_id"] == JOB {
+                step["run_id"] = json!(NEXT);
+            }
+            steps.push(step.clone());
+        }
+        history["items"] = json!(steps);
+        item["revision"] = json!(12);
+        run["id"] = json!(NEXT);
+        // Transport still reports the last fence despite the later claim.
+        s.lock().unwrap().execution = Some((item.clone(), run.clone(), history.clone()));
+        expect(&other, M::PUT, &p, &h2, verify(4), 409).await;
+        item["fence"] = json!(3);
+        run["fence"] = json!(3);
+        let mut altered = history.clone();
+        if waiting {
+            let mut no_resume = history.clone();
+            no_resume["items"].as_array_mut().unwrap().remove(3);
+            s.lock().unwrap().execution = Some((item.clone(), run.clone(), no_resume));
+            expect(&other, M::PUT, &p, &h2, verify(4), 409).await;
+        }
+        altered["items"]
+            .as_array_mut()
+            .unwrap()
+            .remove(if waiting { 2 } else { 3 });
+        s.lock().unwrap().execution = Some((item.clone(), run.clone(), altered));
+        expect(&other, M::PUT, &p, &h2, verify(4), 409).await;
+        s.lock().unwrap().execution = Some((item, run, history));
+        let after = expect(&other, M::PUT, &p, &h2, verify(4), 200).await;
+        // Delivery of an older snapshot is not a new return to the queue.
+        s.lock().unwrap().execution = Some(stopped);
+        let (stale, _, _) = call(&app, M::PUT, &p, h.clone(), verify(5)).await;
+        let replay = expect(&app, M::PUT, &p, &h, verify(3), 200).await;
+        app.store.db.drop().await.unwrap();
+        assert_eq!(stale, StatusCode::CONFLICT);
+        assert_eq!(replay, after);
+        assert_eq!(after["checks"].as_array().unwrap().len(), 2);
+        assert_eq!(&after["checks"][0], old);
+        assert_eq!(after["checks"][1]["status"], "completed");
+        assert_eq!(after["checks"][1]["runId"], NEXT);
+        assert_eq!(after["checks"][1]["fence"], 3);
+        assert!(after["checks"][1]["interruptionSequence"].is_null());
+        assert_eq!(s.lock().unwrap().posts, 1);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn backends_reject_other_waits_stale_runs_and_queues_without_reviewer_evidence() {
+    let (_n, _g, app, _, h, s, p) = setup().await;
+    expect(&app, M::PUT, &p, &h, edit(0, register()), 200).await;
+    expect(&app, M::PUT, &p, &h, confirm(1), 200).await;
+    for (target, name, value) in [
+        (0, "paused_run_id", json!(RUN)),
+        (0, "waiting_for", json!({"type":"decision"})),
+        (0, "run_id", json!(JOB)),
+        (1, "state", json!("active")),
+        (2, "run_id", json!(RUN)),
+        (2, "sequence", json!("0000000000000000017")),
+    ] {
+        let mut data = paused();
+        match target {
+            0 => data.0[name] = value,
+            1 => data.1[name] = value,
+            _ => data.2["items"][2][name] = value,
+        }
+        s.lock().unwrap().execution = Some(data);
+        expect(&app, M::PUT, &p, &h, verify(3), 409).await;
+    }
+    for cause in ["reassign", "resume", "restart", "release"] {
+        let mut data = rework();
+        data.2["items"][3]["change"]["cause"] = json!(cause);
+        s.lock().unwrap().execution = Some(data);
+        expect(&app, M::PUT, &p, &h, verify(3), 409).await;
+    }
+    let final_view = expect(&app, M::GET, &p, &h, Value::Null, 200).await;
+    app.store.db.drop().await.unwrap();
+    assert_eq!(final_view["checks"], json!([]));
+    assert_eq!(s.lock().unwrap().posts, 1);
 }

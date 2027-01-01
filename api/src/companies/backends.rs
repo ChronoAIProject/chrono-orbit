@@ -276,12 +276,19 @@ struct Usage {
     spend_micros: Option<i64>,
 }
 #[derive(Deserialize, PartialEq)]
+struct Wait {
+    #[serde(rename = "type")]
+    kind: String,
+}
+#[derive(Deserialize, PartialEq)]
 struct Work {
     id: String,
     workspace_id: String,
     status: String,
     revision: i64,
     run_id: Option<String>,
+    paused_run_id: Option<String>,
+    waiting_for: Option<Wait>,
     fence: Option<i64>,
     result: Option<Value>,
     #[serde(default)]
@@ -732,7 +739,7 @@ impl Context<'_> {
         });
         self.commit(v).await
     }
-    // verus-boundary 455a7eb21c7d956185eec11114efb89aaeaff692403766b1265c3722fe507bce Re-probe an explicit registration before reserving a move. On replay an existing pending intent takes only the read-back path, even if the old binding remains visible.
+    // verus-boundary fb4d050eaf7ada250ff1c206bd32607afa1764ea8714b5f40b7d0d4595583dde Re-probe an explicit registration before reserving a move. On replay an existing pending intent takes only the read-back path, even if the old binding remains visible.
     async fn apply(&self, v: &mut Ledger, input: BackendCommand) -> Result<()> {
         if input.subject != self.account.subject
             || input.issuer != self.account.issuer
@@ -774,7 +781,23 @@ impl Context<'_> {
                     .last()
                     .filter(|m| &m.command.request_id == movement)
                     .ok_or(STALE)?;
-                let observation = self.verify_work(&g, &moved.after, work_id, None).await?;
+                let prior = v
+                    .checks
+                    .iter()
+                    .rev()
+                    .find(|check| check.command.change == input.change)
+                    .map(|check| &check.observation)
+                    .or_else(|| {
+                        moved
+                            .work
+                            .iter()
+                            .find(|w| &w.id == work_id)?
+                            .arrival
+                            .as_ref()
+                    });
+                let observation = self
+                    .verify_work(&g, &moved.after, work_id, None, prior)
+                    .await?;
                 v.checks.push(CheckedWork {
                     command: input,
                     observation,
@@ -912,7 +935,7 @@ async fn read(
 ) -> Result<Json<BackendView>> {
     handle(&app, &headers, &Method::GET, target, None).await
 }
-/// Register a native target, confirm a move or check existing work after a move in person. verifyWork only reads Guild and records the observed progress, output shape and metering. No business acceptance or billing. A pending move reconciles without resending.
+/// Register a native target, confirm a move or check existing work after a move in person. verifyWork only reads Guild and records progress, authorization pauses, requests for changes, output shape and metering. No approval, resume, business acceptance or billing. A pending move reconciles without resending.
 #[utoipa::path(put,path="/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/backend",operation_id="updateEmployeeBackend",
  security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String,Path),("workspace"=String,Path),("agent"=String,Path)),request_body=BackendCommand,
  responses((status=200,body=BackendView),(status=401,description="Sign in"),(status=403,description="Requires manager authority, personal grant for changes"),(status=404,description="Unavailable"),(status=409,description="Changed or not transferable"),(status=422,description="Invalid registration"),(status=503,description="Unconfirmed, recover original request")))]

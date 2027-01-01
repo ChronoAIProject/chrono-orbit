@@ -130,7 +130,9 @@ export function BackendPanel({ employee, t, reload }: Props) {
             <strong>{t['beWork_' + c.status]} · {new Date(c.observedAt * 1000).toLocaleString()}</strong>
             <p><code>{c.command.change.workId}</code> #{c.workRevision} · <code>{c.runId}</code></p>
             <p>{t.beOrder} · <code>{c.moveSequence}</code> → <code>{c.claimSequence}</code>
-              {c.submissionSequence && <> → <code>{c.submissionSequence}</code></>}</p>
+              {c.submissionSequence && <> → <code>{c.submissionSequence}</code></>}
+              {c.interruptionSequence && <> → <code>{c.interruptionSequence}</code></>}</p>
+            {c.interruptionSequence && <p>{t.beNewClaim}</p>}
             <dl className="backend-grid">
               <div><dt>{t.beFence}</dt><dd>{c.fence}</dd></div>
               <div><dt>{t.bePercent}</dt><dd>{c.progress == null ? '—' : c.progress + '%'}</dd></div>

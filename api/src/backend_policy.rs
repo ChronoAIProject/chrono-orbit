@@ -9,6 +9,41 @@ pub fn credentials_clear(local_closed: bool, key_ids: usize, key_states: usize) 
     local_closed && key_ids == 0 && key_states == 0
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (authorization && paused && same_run && !held && !submitted && ordered)
+))]
+pub fn authorization_wait(
+    authorization: bool,
+    paused: bool,
+    same_run: bool,
+    held: bool,
+    submitted: bool,
+    ordered: bool,
+) -> bool {
+    authorization && paused && same_run && !held && !submitted && ordered
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (retained && before > 0 && ((same_run && same_step && after == before)
+        || (!same_run && later_claim && after > before)))
+))]
+pub fn follows_claim(
+    retained: bool,
+    same_run: bool,
+    same_step: bool,
+    later_claim: bool,
+    before: i64,
+    after: i64,
+) -> bool {
+    retained
+        && before > 0
+        && if same_run {
+            same_step && after == before
+        } else {
+            later_claim && after > before
+        }
+}
+
 #[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures
     ok == (bytes@.len() == 19 && forall|i:int| 0<=i<19 ==> 48 <= #[trigger] bytes@[i] <= 57)
 ))]
