@@ -757,7 +757,7 @@ function DepartmentCards({roster,selected,select,t,runs,name,detailed}: {
             const model = execution?.model || snapshot?.model || t.staffUnknown
             const person = name(p.node)
             return <button key={p.node} type="button" className="staff-card" aria-pressed={p.node===selected}
-              onClick={()=>select(p.node)} aria-label={person+' · '+p.position+' · '+t.deskJobs}>
+              onClick={()=>select(p.node)} title={person+' · '+p.position+' · '+t.deskJobs}>
               <span className="staff-name"><Portrait label={person}/><strong>{person}</strong>
                 {p.assigned?.leader && <em>{t.staffLead}</em>}<ArrowUpRight size={15}/>
               </span>

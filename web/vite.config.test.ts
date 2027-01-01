@@ -143,6 +143,15 @@ test('local staff directory requires a live company admin and never passes throu
   }
   for(const patch of [{role:'member'},{subject:'other'},{organizationId:'other'}])
     assert.equal(await visit({viewer:{...identity,...patch}}),403)
+  for(const status of [401,403,404,409,429,503]){
+    const denied = teamDirectory('/local', async()=>{ throw Object.assign(new Error('refused'),{status}) },
+      async()=>{ reads++; return JSON.stringify(directory) })
+    const res=Object.assign(new EventEmitter(),{statusCode:200,body:'',setHeader(){},end(body){this.body=body}})
+    await denied({method:'GET',url:'/api/v1/companies/'+org+'/team/7',
+      headers:{'x-orbit-subject':'viewer',cookie:'session'}},res,()=>assert.fail())
+    assert.equal(res.statusCode,status)
+    assert.equal(res.body,'{}')
+  }
   for(const patch of [{method:'POST'},{headers:{cookie:''}},{headers:{'sec-fetch-site':'cross-site'}}])
     assert.equal(await visit(patch),403)
   assert.equal(await visit({url:'/api/v1/companies/../team/7'}),0)

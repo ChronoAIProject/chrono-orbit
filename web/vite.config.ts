@@ -73,7 +73,7 @@ export function teamDirectory(dir?: string, check = authorize, read = (file:stri
     try {
       const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(6000)])
       const company = await check(id,subject,req.headers.cookie,signal).catch(error=>{
-        deny([401,403,404].includes(error?.status) ? error.status : 503)
+        deny([401,403,404,409,429].includes(error?.status) ? error.status : 503)
         return null
       })
       if (!company) return
