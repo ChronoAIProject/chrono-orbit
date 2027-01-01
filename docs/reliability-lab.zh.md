@@ -23,6 +23,8 @@ mise run app-dev model-check
 
 ## 隔离 Compose 与正式 Guild 首单
 
+本机 Compose 中，Orbit 与身份服务共用的 MongoDB 7 每 10 毫秒提交一批日志。较短的间隔减少连续核权的等待，也可能增加磁盘同步次数。读取交付内容仍逐次核对当前身份、组织和工作区。对照性能时记录本机日志间隔、并发数和原始耗时，分别统计读稿和模型调用。
+
 开发者可在专用本机 Docker 引擎上复建两次。下例适用于 Apple Silicon、Linux 容器和可信的本地开发环境。需要 Docker Compose（支持可选 env_file）、Buildx、openssl 3 以上、jq、curl、lsof、shasum、timeout、Git 和 tar。镜像完整摘要见 [Compose](../infra/local/compose.yaml) 和 [API 构建文件](../infra/local/api.Dockerfile)。NyxID 0.81.0 和 Orbit 共用 MongoDB 7 的不同数据库，Orbit 另用 Redis。Guild 1.0.0 使用自己的 MongoDB 8.0.26 副本集、加密主密钥和只开放 TLS 的 Valkey 8.0.6。正式服务镜像只有 amd64，ARM 主机必须已具备兼容执行能力。Runner 在宿主运行。
 
 ```text

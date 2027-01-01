@@ -23,6 +23,8 @@ Sessions live in memory and end on restart. Reconcile pending requests by their 
 
 ## Reproduce a local Guild work item
 
+In local Compose, the MongoDB 7 replica shared by Orbit and the identity service uses a 10 ms journal commit interval. Shorter batches reduce waiting during sequential authorization checks and may increase disk syncs. Each delivery read still checks the current identity, organization and workspace. Record the interval, concurrency and raw timings when comparing runs. Measure delivery reads separately from model calls.
+
 Use a dedicated local Docker context with seven free contiguous ports, loopback only. Use a Docker Compose version with optional env files, Buildx, openssl 3+, curl, jq, Git, tar, shasum, lsof and timeout. The [Compose manifest](../infra/local/compose.yaml) pins NyxID 0.81.0 and Guild 1.0.0. Guild needs linux/amd64 support, its own MongoDB 8 replica set and Valkey 8 with TLS. The isolated NyxID development proxy can reach services in its loopback namespace. Use synthetic accounts only.
 
 Download the [official runner](https://github.com/ChronoAIProject/chrono-guild/releases/tag/v1.0.0), verify its archive against SHA256SUMS and extract it. Both binaries must report `1.0.0 e9af3b3cdb0a13f0f712f9ae825063ab39544f9d`. Use the same settings in two terminals. Replace the example context, base port and executable path.

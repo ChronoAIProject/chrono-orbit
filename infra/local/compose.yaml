@@ -23,7 +23,8 @@ services:
     image: &mongo mongo:7.0.34@sha256:c1a84ab5d0c17deed1e0dba1d24bd7c76e5c7b281145fe536911939b1551754c
     ulimits:
       nofile: {soft: 64000, hard: 64000}
-    command: [mongod, --replSet, local, --bind_ip_all]
+    # Live identity checks use linearizable reads. Shorten journal batches on the local replica.
+    command: [mongod, --replSet, local, --bind_ip_all, --journalCommitInterval, "10"]
     volumes: [mongo:/data/db]
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand({ping:1})"]
