@@ -21,18 +21,10 @@ export type Definition = {
   edges: { key: string; from: string; to: string; maxTargets: number }[]
   views: { key: string; object: string; columns: string[]; countByState: boolean }[]
 }
-export type Goal = {
-  mission: string; product: string; customers: string[]; jurisdiction: string; timezone: string
-  resources: string[]; reserved: string[]; currency: string; budgetMinor: number
-  minMinor: number | null; maxMinor: number | null; reviewer: string | null; qualification: boolean
-  requestedPermissions: string[]; allowedPermissions: string[]
-}
-export type Outline = {
-  charter: string; team: string; operator: string; reviewer: string; metric: string
-  skills: string[]; services: string[]; steps: string[]; sample: string; assumptions: string[]
-}
+export type Outline = { definition: Definition; sampleJson: string; assumptions: string[] }
 export type PlanRequest = {
-  mode: 'blank' | 'template' | 'dialogue'; base: number | null; instruction: string | null; goal: Goal; synthetic: boolean
+  mode: 'blank' | 'template' | 'dialogue'; base: number | null; instruction: string | null
+  input: Record<string, string>; synthetic: boolean
 }
 export type GeneratedPlan = {
   requestId: number; generator: string; request: PlanRequest; model: string; outline: Outline; sample: RecordInput; object: string
@@ -154,50 +146,26 @@ export function blueprintClient(subject: string, organization: string, signal: A
   }
 }
 
-export function planScenario(plan: Pick<GeneratedPlan, 'request' | 'sample'>) {
-  const { budgetMinor, maxMinor, reviewer, qualification, allowedPermissions, requestedPermissions } = plan.request.goal
-  return { sample: plan.sample, budgetMinor, estimatedMinor: maxMinor, reviewer, qualification,
-    allowedPermissions, requestedPermissions, stepLimit: 8 }
+export function planScenario({ sample }: Pick<GeneratedPlan, 'sample'>) {
+  return { sample, budgetMinor: 0, estimatedMinor: null, stepLimit: 8 }
 }
 
 export function planRequest(data: FormData, version?: Version): PlanRequest {
-  const text = (key: string) => String(data.get(key) ?? '').trim()
-  const list = (key: string) => text(key).split(/[,，\n]/).map(item => item.trim()).filter(Boolean)
-  const amount = (key: string) => text(key) === '' ? null : Number(text(key))
-  const mode = text('mode') as PlanRequest['mode']
+  const mode = data.get('mode') as PlanRequest['mode']
+  const keys = data.getAll('field').map(key => String(key).trim())
+  const values = data.getAll('value')
+  if (!keys.length || keys.length > 16 || new Set(keys).size !== keys.length ||
+    keys.length !== values.length || keys.some(key => !/^[a-z][a-z0-9_]{0,47}$/.test(key)) ||
+    values.some(value => typeof value !== 'string' || !value.trim())) throw Error('invalid_plan_input')
   return {
     mode, synthetic: data.has('synthetic'), base: mode === 'blank' ? null : version?.revision ?? null,
-    instruction: mode === 'dialogue' ? text('instruction') : null,
-    goal: {
-      mission: text('mission'), product: text('product'), customers: list('customers'), jurisdiction: text('jurisdiction'),
-      timezone: text('timezone'), resources: list('resources'), reserved: list('reserved'), currency: text('currency'),
-      budgetMinor: Number(text('budgetMinor')), minMinor: amount('minMinor'), maxMinor: amount('maxMinor'),
-      reviewer: text('reviewer') || null, qualification: data.has('qualification'),
-      requestedPermissions: list('requestedPermissions'), allowedPermissions: list('allowedPermissions'),
-    },
+    instruction: mode === 'dialogue' ? String(data.get('instruction') ?? '').trim() : null,
+    input: Object.fromEntries(keys.map((key, index) => [key, String(values[index])])),
   }
 }
 
-export function sampleDefinition(zh: boolean): Definition {
-  return {
-    objects: [{
-      key: 'brief', label: zh ? '运营简报' : 'Editorial brief', initial: 'draft',
-      fields: [
-        { key: 'title', label: zh ? '标题' : 'Title', required: true, fieldType: { kind: 'text' } },
-        { key: 'cost', label: zh ? '费用' : 'Cost', required: false, fieldType: { kind: 'money', currency: 'CNY' } },
-      ],
-      states: [{ key: 'draft', terminal: false }, { key: 'review', terminal: false }, { key: 'accepted', terminal: true }],
-      transitions: [
-        { key: 'submit', from: 'draft', to: 'review', when: { kind: 'fieldPresent', field: 'title' } },
-        { key: 'approve', from: 'review', to: 'accepted', when: { kind: 'always' } },
-      ],
-    }],
-    edges: [
-      { key: 'cites', from: 'brief', to: 'brief', maxTargets: 3 },
-      { key: 'replaces', from: 'brief', to: 'brief', maxTargets: 1 },
-    ],
-    views: [{ key: 'pipeline', object: 'brief', columns: ['title', 'cost'], countByState: true }],
-  }
+export function emptyDefinition(): Definition {
+  return { objects: [], edges: [], views: [] }
 }
 
 export function recordInput(definition: Definition, type: ObjectType, data: FormData): RecordInput {
@@ -305,7 +273,7 @@ export type EffectRequest =
   | {kind:'compensate'; key:string; reason:string}
 export type EffectIntent = {
   funding?: EffectFunding
-  key:string; owner:string; binding:DecisionBinding; provider:'syntheticOrder'|'syntheticPublication'|'syntheticBlind'|'unavailable'
+  key:string; owner:string; binding:DecisionBinding; provider:'local'|'syntheticOrder'|'syntheticPublication'|'syntheticBlind'|'unavailable'
   phase:'prepared'|'checking'|'confirmed'|'compensating'|'reversed'|'corrected'|'frozen'
   attempts:{generation:number;holder:string;step:string;started:number;until:number;armed:boolean}[]
   proofs:{reference:string;step:string;previous:string|null;observedAt:number}[]
@@ -332,44 +300,29 @@ export function stepRule(kind: StepKind): StepRule {
   const wait = { seconds: 3600, timeout: 'late' }
   switch (kind) {
     case 'decision': return {kind, allow:'done', deny:'refused', evidence:'refused', escalate:'refused', expired:'late', timeout:'late',
-      table:{action:'order', seconds:3600, validUntil:Math.floor(Date.now()/1000)+86400, rows:[
-        {key:'small',priority:10,minimum:0,ceiling:1000,conditions:[],verdict:{kind:'permit'}},
-        {key:'large',priority:10,minimum:1000,conditions:[],verdict:{kind:'review',serial:false,veto:false,quorum:1,seats:[{role:'finance',principal:'reviewer'}]}},
+      table:{action:'', seconds:3600, validUntil:Math.floor(Date.now()/1000)+86400, rows:[
+        {key:'rule_1',priority:0,minimum:0,conditions:[],verdict:{kind:'deny'}},
       ]}}
-    case 'condition': return { kind, thresholdMinor: 1000, below: 'done', otherwise: 'review' }
-    case 'join': return { kind, branches: [{ key: 'check', role: 'reviewer' }], mode: 'all', required: 1, distinct: true, ...wait, ...exits }
+    case 'condition': return { kind, thresholdMinor: 0, below: 'done', otherwise: 'refused' }
+    case 'join': return { kind, branches: [{ key: 'check', role: '' }], mode: 'all', required: 1, distinct: true, ...wait, ...exits }
     case 'call': return { kind, version: 0, times: 1, ...exits }
     case 'wait': return { kind, event: 'confirmed', next: 'done', ...wait }
-    case 'guild': return { kind, role: 'author', goal: '', acceptance: '', parent: null, blockers: [], ...wait,
+    case 'guild': return { kind, role: '', goal: '', acceptance: '', parent: null, blockers: [], ...wait,
       completed: 'done', rejected: 'refused', failed: 'refused', canceled: 'refused' }
     case 'exit': return { kind, ok: true }
     case 'step': return { kind, next: 'done' }
   }
 }
 
-export function workflowExample(kind: 'decision' | 'purchase' | 'brief' | 'blank' | 'work', zh: boolean): FlowGraph {
+export function newWorkflow(kind: 'decision' | 'blank' | 'work'): FlowGraph {
   const node = (key: string, action: StepRule): FlowNode => ({ key, costMinor: 0, action })
-  const done = node('done', stepRule('exit'))
-  const ends = [done, node('refused', { kind: 'exit', ok: false }), node('late', { kind: 'exit', ok: false })]
-  const base: FlowGraph = { key: kind, entry: 'begin', fields: ['brief'], triggers: ['manual', 'event', 'callback', 'daily'],
-    limits: { depth: 4, starts: 16, budgetMinor: 5000 }, nodes: [] }
-  if (kind === 'decision') return { ...base, nodes: [node('begin', stepRule('decision')), ...ends] }
-  if (kind === 'blank') return { ...base, nodes: [node('begin', stepRule('step')), done] }
-  if (kind === 'work') return { ...base, fields: [], triggers: ['manual'],
-    nodes: [node('begin', { ...stepRule('guild'), role: '' }), ...ends] }
-  if (kind === 'purchase') return { ...base, nodes: [node('begin', stepRule('condition')), node('review', stepRule('join')), ...ends] }
-  const assignment = (key: string, role: string, goal: string, acceptance: string, completed: string, rejected = 'refused') =>
-    node(key, { ...stepRule('guild'), role, goal, acceptance, completed, rejected })
-  const check = zh ? '核对来源与事实' : 'Verify sources and facts'
-  const signed = zh ? '附核验记录' : 'Review record attached'
-  const sources = zh ? '附可核对的来源' : 'Verifiable sources attached'
-  return { ...base, nodes: [
-    assignment('begin', 'author', zh ? '起草简报' : 'Write the brief', sources, 'verify', 'revise'),
-    assignment('verify', 'reviewer', check, signed, 'confirm', 'revise'),
-    assignment('revise', 'author', zh ? '按核验意见修订一次' : 'Revise once using the review', sources, 'recheck'),
-    assignment('recheck', 'reviewer', check, signed, 'confirm'),
-    node('confirm', stepRule('wait')), ...ends,
-  ] }
+  const entry = stepRule(kind === 'blank' ? 'step' : kind === 'work' ? 'guild' : 'decision')
+  const nodes = [node('begin', entry), node('done', stepRule('exit'))]
+  if (kind !== 'blank') {
+    for (const key of ['refused', 'late']) nodes.push(node(key, { kind: 'exit', ok: false }))
+  }
+  return { key: '', entry: 'begin', fields: [], triggers: ['manual'],
+    limits: { depth: 4, starts: 16, budgetMinor: 0 }, nodes }
 }
 
 export function workFlows(versions: FlowVersion[]) {

@@ -4,7 +4,7 @@ import { messages } from '../messages'
 import { pageHref } from '../locale'
 import { listCompanies } from '../companies'
 import type { Organization } from '../companies'
-import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, recordInput, sampleDefinition } from './client'
+import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, recordInput, emptyDefinition } from './client'
 import { Lifecycle } from './Lifecycle'
 import { Controls } from './Controls'
 import { Governance } from './Governance'
@@ -77,10 +77,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   const [selected, setSelected] = useState<number>()
   const [definition, setDefinition] = useState('')
   const [importing, setImporting] = useState(false)
-  const initialScenario = JSON.stringify({
-    sample: { object: 'brief', values: { title: t.synthetic } }, budgetMinor: 5000, estimatedMinor: 3600,
-    reviewer: 'reviewer', qualification: true, allowedPermissions: ['read'], requestedPermissions: ['read'], stepLimit: 12,
-  }, null, 2)
+  const initialScenario = JSON.stringify(planScenario({ sample: { object: '', values: {}, links: [] } }), null, 2)
   const [scenario, setScenario] = useState(initialScenario)
   const [preview, setPreview] = useState<Preview>()
   const [busy, setBusy] = useState(false)
@@ -95,7 +92,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     try { return sessionStorage.getItem(pendingKey) }
     catch { return null }
   })
-  const initial = () => JSON.stringify(sampleDefinition(locale === 'zh'), null, 2)
+  const initial = () => JSON.stringify(emptyDefinition(), null, 2)
 
   function showVersion(version?: Version) {
     setSelected(version?.revision)
@@ -271,7 +268,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
           catch (error) { report(error) }
           finally { setBusy(false) }
         }} />}
-      <div hidden={tab !== 'workflow'}><Workflow t={t} zh={locale === 'zh'} book={data.workflows} locked={locked}
+      <div hidden={tab !== 'workflow'}><Workflow t={t} book={data.workflows} locked={locked}
         committed={receipt?.revision} committedRun={receipt?.instance} write={write} simulate={async sample => {
           if (!client.current || locked) return
           setBusy(true)
@@ -283,7 +280,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       {tab === 'planner' && unsaved && <p>{t.unsaved}</p>}
       <div hidden={tab !== 'planner'}><Planner key={version?.revision ?? 'blank'} t={t} version={version}
         versions={data.versions} locked={locked || unsaved} write={write}
-        rehearse={() => { setTab('simulate'); void simulate() }} /></div>
+        rehearse={() => setTab('simulate')} /></div>
       {tab === 'model' && <div className="bp-grid">
         <div>
           <div className="bp-toolbar">
@@ -354,8 +351,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
         <aside><h2>{t.trace}</h2><p>{t.simulated}</p>
           {preview && <div role="status"><h3>{t[preview.status]}</h3>
             <p>{t.cost} {preview.estimatedMinor ?? t.unknown}</p>
-            <ol>{preview.trace.map((state, i) => <li key={i}>{state} {pristine && version?.plan && state === 'stage_' + i &&
-              version.plan.outline.steps[i - 1]}</li>)}</ol>
+            <ol>{preview.trace.map((state, i) => <li key={i}>{state}</li>)}</ol>
             <Problems t={t} items={preview.problems} />
           </div>}</aside>
       </div>}

@@ -11,7 +11,7 @@ header=${ORBIT_HEADER_FILE:-}
 unset ORBIT_HEADER_FILE
 fail() { echo "$1" >&2; exit 2; }
 project() {
-    jq -e 'select(.job.request.synthetic==true)|{request:.job.request,baseline,objects}' "$1"
+    jq -e 'select(.job.request.synthetic==true and (.job.request.input|type=="object" and length>0 and all(.[]; type=="string")))|{request:.job.request,baseline,objects}' "$1"
 }
 bind_input() {
     if [ -s "$work/input.json" ]; then
@@ -33,7 +33,9 @@ generate() {
             --cd "$work/attempt" --output-schema "$contract/outline.schema.json" --json \
             -o "$work/answer" - < "$work/prompt" > "$work/events.jsonl" 2> "$work/codex.stderr"
     fi
-    jq -es 'length==1 and (.[0]|type=="object" and (.steps|length)>=2)' "$work/answer" >/dev/null
+    jq -es 'length==1 and (.[0]|type=="object" and (.definition.objects|type=="array" and length>0)
+        and (.sampleJson|fromjson|type=="object" and (.object|type=="string") and (.values|type=="object"))
+        and (.assumptions|type=="array" and all(.[]; type=="string")))' "$work/answer" >/dev/null
     jq '.' "$work/answer" > "$work/outline.json"
     jq -s --arg model "$(cat "$work/model")" '{model:$model,turns:([.[]|select(.type=="turn.completed")]|length),usage:[.[]|select(.type=="turn.completed")|.usage],tools:[.[]|select(.type=="item.completed" and .item.type!="agent_message" and .item.type!="reasoning" and .item.type!="error")|.item.type],diagnostics:([.[]|select(.item.type=="error")]|length)}' "$work/events.jsonl" > "$work/counts.json"
     jq -e '.turns==1 and .tools==[] and .usage[0].input_tokens>0 and .usage[0].output_tokens>0' "$work/counts.json" >/dev/null

@@ -1,7 +1,7 @@
 import type { DecisionRecord, DecisionRow, DecisionTable, FlowSignal, Seat, Verdict } from './client'
 
 type Copy = Record<string,string>
-const fresh = (): Seat => ({ role:'reviewer',principal:'' })
+const fresh = (): Seat => ({ role:'',principal:'' })
 const replace = <T,>(items:T[], at:number, value:T) => items.map((v,i) => i===at ? value : v)
 const omit = <T,>(items:T[], at:number) => items.filter((_,i) => i!==at)
 
@@ -67,7 +67,7 @@ export function DecisionEditor({ t, table, save }:{ t:Copy; table:DecisionTable;
             <button onClick={()=>patch({conditions:omit(conditions,j)})}>{t.remove}</button>
           </div>
         })}
-        <button onClick={()=>patch({conditions:[...conditions,{field:'risk',test:{kind:'missing'}}]})}>{t.addFact}</button>
+        <button onClick={()=>patch({conditions:[...conditions,{field:'',test:{kind:'missing'}}]})}>{t.addFact}</button>
         {verdict.kind==='review' && <Seats t={t} rule={verdict} save={v=>patch({verdict:v})}/>}
         <button disabled={rows.length===1} onClick={()=>save({...table,rows:omit(rows,i)})}>{t.removeRule}</button>
       </section>
