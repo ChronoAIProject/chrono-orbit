@@ -499,13 +499,25 @@ async fn write(
     apply_entry(&app, &member, &input.entry).await.map(Json)
 }
 
-// verus-boundary 58f79cd9d020323e666feab7ad7f216f5194da190d1210d27700b72491770e6b Routes both the interactive budget request and authorized workflow to the same receipt and CAS, without a second ledger.
+// verus-boundary 8b22dbcbfe309226b2b36388cc03b32e062bcc620e079aa9f32b6ab87e6f76cc Routes both the interactive budget request and authorized workflow to the same receipt and CAS, without a second ledger.
 pub(crate) async fn apply_entry(
     app: &App,
     member: &companies::CompanyMember,
     entry: &BudgetEntry,
 ) -> Result<BudgetReceipt> {
     let id = book_key(member, entry.period)?;
+    if matches!(entry.command, BudgetCommand::Reserve { .. }) {
+        if let Err(e) =
+            crate::blueprint::admit_new(app, &member.issuer, &member.organization_id, None).await
+        {
+            let book = read_book(app, member, entry.period).await?;
+            let original = book.find(&entry.key).ok_or(e)?;
+            if !policy::replay(original.subject == member.subject, original.entry == *entry) {
+                return Err(CONFLICT);
+            }
+            return Ok(original.clone());
+        }
+    }
     apply(
         &app.store.durable_collection("companyBudgets"),
         &id,

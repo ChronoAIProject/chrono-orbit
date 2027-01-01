@@ -643,3 +643,32 @@ async fn operations_assets_use_activated_template_licence_and_independent_creden
     println!("operations-asset {v}");
     app.store.db.drop().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn operations_paused_keeps_receipts_but_cannot_issue_or_reserve() {
+    let (_n, app, _, h, _, path) = setup().await;
+    let make = action(0, FOUNDER, route(false));
+    let initial = expect(&app, M::POST, &path, &h, make.clone(), 200).await;
+    app.store.durable_collection("orbitLifecycle").insert_one(doc!{"_id":{"issuer":ISSUER,"organization":A,"year":0_i64},"records":{"mode":"paused","resumed":0_i64}}).await.unwrap();
+    assert_eq!(initial, expect(&app, M::POST, &path, &h, make, 200).await);
+    for change in [
+        begin("lot", 1, "pulp", 10),
+        reserve("one", "order", "buyer"),
+    ] {
+        let e = expect(&app, M::POST, &path, &h, action(1, FOUNDER, change), 409).await;
+        assert_eq!(e["error"], "company_paused");
+    }
+    let buy = json!({"issuer":ISSUER,"organizationId":A,"subject":FOUNDER,"requestId":uuid(900),"expectedRevision":0,"change":{"kind":"approve","order":"lot","run":"one"}});
+    let e = expect(
+        &app,
+        M::POST,
+        &format!("{DIRECTORY}/{A}/procurement"),
+        &h,
+        buy,
+        409,
+    )
+    .await;
+    assert_eq!(e["error"], "company_paused");
+    app.store.db.drop().await.unwrap()
+}

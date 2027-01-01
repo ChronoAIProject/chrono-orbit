@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { salesAction, incidentInput, qualityInput, privacyAction, integrityAction, marketAction, foundingTerms, blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, workflowExample, workflowStart, sourceRevision, migrationPlan, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
+import { salesAction, lifecycleInput, lifecycleMotion, incidentInput, qualityInput, privacyAction, integrityAction, marketAction, foundingTerms, blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, workflowExample, workflowStart, sourceRevision, migrationPlan, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
 
 import type { Pending, Version, Workspace } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
@@ -786,4 +786,32 @@ test('subscriber forms bind daily terms and submit only metering facts without p
   assert.deepEqual(salesAction(f),{kind:'subscription',order:9,step:{kind:'seal'}})
   f.set('step','charge')
   assert.throws(()=>salesAction(f),BlueprintError)
+})
+
+test('successor requires the same account, year and both explicit organizations',async()=>{
+ const f=new FormData()
+ for(const [k,v] of Object.entries({kind:'decide',directive:'split',peer:'b',source:'from',destination:'to',permit:'payroll',until:'2100-01-01T00:00:00Z',motion:'12',actor:'forged'}))f.set(k,v)
+ assert.equal(lifecycleMotion(2027,8,f),'2027 8 Split b from to payroll 4102444800')
+ const action=lifecycleInput(f)
+ const terms={peer:'b',source:'from',destination:'to',permit:'payroll',until:4102444800}
+ assert.deepEqual(action,{kind:'decide',motion:12,directive:'split',terms})
+ const cmd={year:2027,edition:4,expectedRevision:8,action}
+ const match={issuer:'i',subject:'owner',organizationId:'a',year:2027,counterparty:'b',terms}
+ let result=match
+ const c=blueprintClient('owner','a',new AbortController().signal,async(path,init)=>{
+   if(init?.method==='POST'){
+     assert.equal(path,'/api/v1/companies/a/blueprint/lifecycle')
+     assert.equal(new Headers(init.headers).get('Idempotency-Key'),'link')
+     assert.deepEqual(JSON.parse(String(init.body)),cmd)
+     return Response.json({revision:9,version:9,instance:null})
+   }
+   assert.equal(path,'/api/v1/companies/a/blueprint/lifecycle/relationship?year=2027&counterparty=b')
+   return Response.json(result)
+ })
+ assert.equal((await c.commitLifecycle('link',cmd)).revision,9)
+ assert.deepEqual(await c.relationship(2027,'b'),match)
+ for(const change of [{year:2026},{subject:'different'},{counterparty:'c'},{terms:{...terms,peer:'c'}}]){
+   result={...match,...change}
+   await assert.rejects(c.relationship(2027,'b'),/account_changed/)
+ }
 })

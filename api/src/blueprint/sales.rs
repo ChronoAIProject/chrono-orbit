@@ -702,7 +702,7 @@ impl Workspace {
  security(("NyxIDProxy"=[]),("BrowserSession"=[])),
  params(("organization"=String,Path),("Idempotency-Key"=String,Header)),
  request_body=SalesCommand,responses((status=200,body=Receipt),(status=401,description="Sign in"),(status=403,description="Manager required"),(status=404,description="Unavailable"),(status=409,description="Stale, unapproved or unsigned"),(status=422,description="Invalid command"),(status=503,description="Reconcile by original key")))]
-// verus-boundary 37608562154e64f3fc7749af45ff8a9d39fafab839c0cb73ca75ff68cf310f4a Authenticate once at the existing management boundary and commit using the company-scoped idempotency ledger.
+// verus-boundary fd4746f95ac8d0f83698a72e3618d07426d5cf1f6ee28c20523b3bf3473bce31 Authenticate once at the existing management boundary and commit using the company-scoped idempotency ledger.
 pub(super) async fn sales_write(
     State(a): State<App>,
     Path(org): Path<String>,
@@ -715,7 +715,33 @@ pub(super) async fn sales_write(
     let cmd = parse::<SalesCommand>(&h, &b)?;
     let db = ledger(&a, &m);
     let bytes = serde_json::to_vec(&("sales", &cmd)).map_err(|_| Failure::Unavailable)?;
-    db.transact(request_key(&h)?, &bytes, |w| {
+    let key = request_key(&h)?;
+    let new_work = match &cmd.action {
+        SalesAction::Propose { terms } => {
+            !matches!(terms.kind, QuoteKind::Pause | QuoteKind::Terminate)
+        }
+        SalesAction::Execute { .. }
+        | SalesAction::Assign { .. }
+        | SalesAction::Deliver {
+            step: DeliveryStep::Reserve { .. } | DeliveryStep::Start { .. },
+            ..
+        }
+        | SalesAction::Subscription {
+            step: ServiceStep::Usage { .. },
+            ..
+        } => true,
+        _ => false,
+    };
+    let stopped = new_work && !db.operating(None).await?;
+    db.transact(key, &bytes, |w| {
+        // A replay has already returned. Resolve close-out terms on this exact CAS snapshot.
+        if stopped
+            && !matches!(&cmd.action, SalesAction::Execute { quote, .. }
+            if w.sales.quotes.iter().any(|q| q.revision == *quote
+                && matches!(q.terms.kind, QuoteKind::Pause | QuoteKind::Terminate)))
+        {
+            return Err(Failure::Conflict("company_paused"));
+        }
         w.sales_change(&db, &a.signatories, cmd, crate::identity::now())
     })
     .await

@@ -350,6 +350,15 @@ export function blueprintClient(subject: string, organization: string, signal: A
     commitQuality:(key:string,cmd:QualityCommand)=>send<Receipt>('/quality',cmd,key),
     incident:(year:number)=>annual<IncidentView>('/incident',year),
     commitIncident:(key:string,cmd:IncidentCommand)=>send<Receipt>('/incident',cmd,key),
+    relationship:async(year:number,counterparty:string)=>{
+      const query=new URLSearchParams({year:String(year),counterparty})
+      const v=await send<Inheritance>('/lifecycle/relationship?'+query)
+      if(!v.issuer||v.subject!==subject||v.organizationId!==organization||organization===counterparty||v.counterparty!==counterparty||v.terms?.peer!==counterparty||v.year!==year)
+        throw new BlueprintError('account_changed',409)
+      return v
+    },
+    lifecycle:(year:number)=>annual<LifecycleView>('/lifecycle',year),
+    commitLifecycle:(key:string,cmd:LifecycleCommand)=>send<Receipt>('/lifecycle',cmd,key),
     integrity:(year:number)=>annual<IntegrityView>('/integrity',year),
     commitIntegrity:(key:string,cmd:IntegrityCommand)=>send<Receipt>('/integrity',cmd,key),
     improvement:(year:number)=>annual<ImprovementView>('/improvement',year),
@@ -1020,4 +1029,31 @@ export function incidentInput(f:FormData,key:string,owner:string):IncidentComman
  case 'rehearse':return {kind,key,passed:v('result')==='yes',evidence}
  default:throw Error('incident_pending')
  }
+}
+
+type Terms={peer:string;source:string;destination:string;permit:string;until:number}
+type StateRecord={revision:number;motion:number;actor:string;edition:number;at:number;directive:string;terms:Terms|null}
+type Inventory={category:string;key:string;owner:string;since:number;due:number;source:string;filing:string;amount:number;reviewed:number|null;reviewer:string|null;evidence:string|null;retained:boolean}
+export type Inheritance={issuer:string;subject:string;organizationId:string;counterparty:string;year:number;firstMotion:number;secondMotion:number;directive:string;terms:Terms}
+type LifecycleView=AnnualView&{roles:string[];mode:string;resumed:number;history:StateRecord[];inventory:Inventory[];blockers:{category:string;reason:string}[]}
+export type LifecycleCommand={year:number;expectedRevision:number;edition:number;action:
+ |{kind:'decide';directive:string;terms:Terms|null;motion:number}
+ |{kind:'file';key:string;category:string;owner:string;amount:number;since:number;due:number;source:string}
+ |{kind:'verify';key:string;evidence:string;retained:boolean}}
+export function lifecycleInput(f:FormData):LifecycleCommand['action']{
+ const v=(k:string)=>String(f.get(k)??'').trim()
+ const sec=(k:string)=>Math.floor(Date.parse(v(k))/1000)
+ const kind=v('kind'),key=v('key')
+ if(kind==='file')return {kind,key,category:v('category'),owner:v('owner'),amount:Number(v('amount')),since:sec('since'),due:sec('due'),source:v('source')}
+ if(kind==='verify')return {kind,key,evidence:v('evidence'),retained:v('retained')==='yes'}
+ const directive=v('directive')
+ const terms=['group','split','merge','withdraw'].includes(directive)?{peer:v('peer'),source:v('source'),destination:v('destination'),permit:v('permit'),until:sec('until')}:null
+ return {kind:'decide',motion:Number(v('motion')),directive,terms}
+}
+export function lifecycleMotion(year:number,revision:number,f:FormData){
+ const a=lifecycleInput(f)
+ if(a.kind!=='decide')return ''
+ const t=a.terms
+ const suffix=t?[t.peer,t.source,t.destination,t.permit,t.until||'…']:[]
+ return [year,revision,a.directive.charAt(0).toUpperCase()+a.directive.slice(1),...suffix].join(' ')
 }

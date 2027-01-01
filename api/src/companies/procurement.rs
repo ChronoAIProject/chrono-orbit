@@ -749,7 +749,7 @@ async fn read(
 #[utoipa::path(post,path="/api/v1/companies/{organization}/procurement",operation_id="updateCompanyProcurement",
  params(("organization"=String,Path)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),request_body=PurchaseCommand,
  responses((status=200,body=PurchaseReceipt),(status=401,description="Sign in"),(status=403,description="Not authorized"),(status=404,description="Unavailable"),(status=409,description="Conflict or insufficient funds"),(status=413,description="Journal full"),(status=422,description="Invalid evidence"),(status=503,description="Read original key")))]
-// verus-boundary 74127fd197853d5f9ee4c184d318b695001f289edb5041d4a29eda691f5f1356 Consume one verified identity, check current access, then recover unknown or conflicting writes only from the original company and exact command.
+// verus-boundary 736ccf818ccc61a4bf1e2a2dfcf4918ae8d5b5b83aacc4a5d715c75f01a86485 Consume one verified identity, check current access, then recover unknown or conflicting writes only from the original company and exact command.
 async fn update(
     State(app): State<App>,
     Path(org): Path<String>,
@@ -776,6 +776,15 @@ async fn update(
     let mut b = load(&app, &m).await?;
     if let Some(r) = b.replay(&cmd)? {
         return Ok(Json(r));
+    }
+    if matches!(
+        &cmd.change,
+        PurchaseAction::Request { .. }
+            | PurchaseAction::Approve { .. }
+            | PurchaseAction::ApproveMatch { .. }
+            | PurchaseAction::SubmitMatch { .. }
+    ) {
+        blueprint::admit_new(&app, &m.issuer, &m.organization_id, None).await?;
     }
     let r = b.apply(&app, &m, cmd.clone()).await?;
     match commit(&app, &m, &account, b, r).await {

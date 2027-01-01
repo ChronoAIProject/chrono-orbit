@@ -515,7 +515,7 @@ pub(super) async fn quality_read(
 #[utoipa::path(post,path="/api/v1/companies/{organization}/blueprint/quality",operation_id="commitOrbitQuality",
  params(("organization"=String,Path),("Idempotency-Key"=String,Header)),request_body=QualityCommand,security(("NyxIDProxy"=[]),("BrowserSession"=[])),
  responses((status=200,body=Receipt),(status=401,description="Sign in"),(status=403,description="Missing personal mandate"),(status=404,description="Not a member"),(status=409,description="Unresolved dependency or stale command"),(status=422,description="Invalid input"),(status=503,description="Unconfirmed")))]
-// verus-boundary a74404eff0a11db8b54935517babdfcf4a3556743b207fbce463662869721bc2 Authenticates the original request once and submits a private CAS with fresh typed authorization on replay.
+// verus-boundary 54b6e486c2f323eef8bd4e23c62da9690329ca9fbfc92111a7aa09cf048c9407 Authenticates the original request once and submits a private CAS with fresh typed authorization on replay.
 pub(super) async fn quality_write(
     State(a): State<App>,
     Path(org): Path<String>,
@@ -542,6 +542,11 @@ pub(super) async fn quality_write(
             at: now(),
         }
         .authorize(cmd.action.role(), cmd.edition)?;
+        if matches!(cmd.action, QualityAction::Reserve { .. }) {
+            super::admit_new(&a, &member.issuer, &member.organization_id, None)
+                .await
+                .map_err(Failure::Auth)?;
+        }
         Some(snapshot.records.pin(&a, &member, &cmd.action).await?)
     } else {
         None

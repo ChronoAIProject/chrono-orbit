@@ -963,7 +963,7 @@ pub(super) async fn settlement_read(
 #[utoipa::path(post,path="/api/v1/companies/{organization}/blueprint/settlements",operation_id="commitOrbitSettlements",
  params(("organization"=String,Path),("Idempotency-Key"=String,Header)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),request_body=SettlementCommand,
  responses((status=200,body=Receipt),(status=403,description="No mandate"),(status=404,description="Unknown source"),(status=409,description="Unmatched or pending"),(status=422,description="Malformed input"),(status=503,description="Unconfirmed")))]
-// verus-boundary 3ceaa048e9521468af0f5d76f795373d1f000f04d9a07ed3fbca7e7777d0491b Verifies the current account, resolves original proof and dispatches only the confirmed fresh write.
+// verus-boundary 9cf6610a58d15ca1670646cc4106824bfcb8be8903e8e8cd2803832eb1dd6a8c Verifies the current account, resolves original proof and dispatches only the confirmed fresh write.
 pub(super) async fn settlement_write(
     State(a): State<App>,
     Path(org): Path<String>,
@@ -987,6 +987,12 @@ pub(super) async fn settlement_write(
             at: now(),
         },
     )?;
+    if matches!(
+        cmd.action,
+        SettlementAction::Request { .. } | SettlementAction::Send { .. }
+    ) {
+        db.admit_command(key, &data).await?;
+    }
     let proof = match cmd.action {
         SettlementAction::Probe { order } => db.bank_proof(order).await?,
         _ => None,
@@ -1002,7 +1008,9 @@ pub(super) async fn settlement_write(
         .await?;
     // A fresh intent may transmit once. Receipt replay cannot transmit again.
     if let Some(id) = send.filter(|_| fresh) {
-        if db.simulate_bank(id, receipt.revision).await.is_err() {
+        if !matches!(db.operating(None).await, Ok(true))
+            || db.simulate_bank(id, receipt.revision).await.is_err()
+        {
             summer::tracing::warn!("synthetic bank status unknown, use original order inquiry")
         }
     }

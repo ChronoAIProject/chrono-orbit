@@ -2451,3 +2451,96 @@ pub fn service_access(current: bool, blocked: bool, paid: bool, at: u64, window:
         5
     }
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (open && (!timed || slot>resumed))))]
+pub fn company_operating(open: bool, timed: bool, slot: u64, resumed: u64) -> bool {
+    open && (!timed || slot > resumed)
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (selected && same && passed && active && executor && unused && scope)))]
+pub fn exit_mandate(
+    selected: bool,
+    same: bool,
+    passed: bool,
+    active: bool,
+    executor: bool,
+    unused: bool,
+    scope: bool,
+) -> bool {
+    selected && same && passed && active && executor && unused && scope
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (peer && from && to && permit && at<until && until<=253402300799)))]
+pub fn succession_scope(
+    peer: bool,
+    from: bool,
+    to: bool,
+    permit: bool,
+    at: u64,
+    until: u64,
+) -> bool {
+    peer && from && to && permit && at < until && until <= 253402300799
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (access && peer && same && both && open && at<expiry)))]
+pub fn succession_match(
+    access: bool,
+    peer: bool,
+    same: bool,
+    both: bool,
+    open: bool,
+    expiry: u64,
+    at: u64,
+) -> bool {
+    access && peer && same && both && open && at < expiry
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (winding && named && source && unique && since>0 && since<=at && since<=due && due<=253402300799)))]
+pub fn exit_entry(
+    winding: bool,
+    named: bool,
+    source: bool,
+    unique: bool,
+    at: u64,
+    since: u64,
+    due: u64,
+) -> bool {
+    winding
+        && named
+        && source
+        && unique
+        && since > 0
+        && since <= at
+        && since <= due
+        && due <= 253402300799
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (winding && distinct && pending && reference && retention==kept)))]
+pub fn exit_clear(
+    winding: bool,
+    distinct: bool,
+    pending: bool,
+    reference: bool,
+    retention: bool,
+    kept: bool,
+) -> bool {
+    winding && distinct && pending && reference && retention == kept
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (winding && independent && all_classes && clean && resolved && steward)))]
+pub fn exit_complete(
+    winding: bool,
+    independent: bool,
+    all_classes: bool,
+    clean: bool,
+    resolved: bool,
+    steward: bool,
+) -> bool {
+    winding && independent && all_classes && clean && resolved && steward
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == ((open && pause) || (paused && resume) || ((open || paused) && wind))))]
+pub fn operating_change(open: bool, paused: bool, pause: bool, resume: bool, wind: bool) -> bool {
+    (open && pause) || (paused && resume) || ((open || paused) && wind)
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (stopped && selected && due<=now)))]
+pub fn skip_slot(stopped: bool, selected: bool, due: u64, now: u64) -> bool {
+    stopped && selected && due <= now
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (!departed || assigned || waiting)))]
+pub fn departure_pending(departed: bool, assigned: bool, waiting: bool) -> bool {
+    !departed || assigned || waiting
+}

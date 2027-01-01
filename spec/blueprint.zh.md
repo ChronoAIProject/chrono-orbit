@@ -766,3 +766,28 @@ Handle 报告信号 --> 去重并按动作停发 --> 提议交班 --> 已授权�
 | 5 | deploy-local、ship-change 对照 blueprint_incident_three_impacts_verify_independent_correction、双端拒绝与重放、真实 MongoDB 及 Chrome 合成回放 |
 
 仅覆盖既有三种合成动作。服务健康、复演与通知范围由有权人提供，未发送消息、未验证外部送达。跨系统和最后一次核验后并发外发仍需逐项清点。交接接受时实时核权，不保证会后岗位仍有效。真实身份、切主及生产未验。
+
+## #75 集团关系、暂停与退出
+
+同一人看到两家公司目录，不能凭此查对方的员工、账或客户。依 [NyxID 组织合同](https://github.com/ChronoAIProject/NyxID/blob/e8d1253c3f46266a55b720b2ca1ba1793a129096/docs/site/shared/concepts/organizations.md) 保留每个发行方和组织 UUID。蓝图中的集团关系与公司退出或 getOrbitLifecycle、commitOrbitLifecycle、getOrbitRelationship 使用年度 lifecycle 个人授权。orbitLifecycle 在一家公司共用一个槽位，下一年不能绕过暂停。明细只对相应年度可见。
+
+```text
+#40 双方独立动议 --> 各自 #42 指定执行人本人 Approve --> 本地决议历史
+   +-- 两侧业务授权、代号、期限均匹配 --> 只给授权映射和两侧动议号
+   +-- 有一侧未准、撤回、换章或暂停 --> 404
+本方动议暂停 --> 新动作停止，原键可查询
+   +-- 复业 --> 跳过过期时段
+   +-- 清算 --> 经办登记，独立复查，核对服务未结项 --> 归档或保持待核
+```
+
+| 原项 | 技能、严格 verify.blueprint 和验收 |
+| --- | --- |
+| 1 | prd-development、architect 沿 #15 一次验原请求，逐侧查绑定、#48 consolidate.consult、lifecycle Handle。exit_mandate、succession_scope、succession_match 绑定年度、修订、决议与双向许可。前端展示动议原文，双方各用自己的对方 UUID。单边、伪造和撤权均拒绝 |
+| 2 | app-frameworks、interrogate 保留原组织、账和工作区，按来源、接收、许可和截止时间配对。两组织分别演练集团、分拆、合并，原件只存本方。提供继承映射，不移交账号或复制员工和原始资料 |
+| 3 | implement、verify 由 operating_change、company_operating、skip_slot 约束暂停和恢复。#36 新派工未入库，#45 已占用原键原文返回，新键被拒。#17 认领、#38 首发、#47 模拟发送、#73 试用及排程接同一判断。保留查证、纠正和结清。复业秒及之前的时段只消费，不创建新单 |
+| 4 | interrogate、implement 由 exit_entry、exit_clear、departure_pending、exit_complete 检查八类清单、责任人、账龄、独立核实和保留期。核对 #23 交接、未查证外部权限、未结订单、占用、凭证、税务和保全。合成测试先以缺项和未结预算阻断，再结清并归档。原绑定仍可读，另一公司仍营业 |
+| 5 | deploy-local、ship-change 见 blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work、lifecycle_resume_consumes_old_slots_without_starting_work、前端主体错配及 Chrome 合成撤权回放。匿名缺参最初返回 400，改为先鉴权后原发现测试通过 |
+
+柜内决议与治理版本受事务保护。外部发送与最后读数、跨集合清点与新占用之间仍有并发窗口。其他服务须在受理新动作前调用 admit_new 并独立维护原键回查。未知外部撤权与申报保留未决，人工清单不能证明所有外部事实。没有实际迁移资料、解散法人、删除资源或验证生产退出。
+
+联合验证补充（openchrono:implement、openchrono:verify）。暂停曾允许新开工并返回 r2。operations_paused_keeps_receipts_but_cannot_issue_or_reserve 复验同键仍返回原回执，新开批、预留和新采购批准均拒绝。采购申请与匹配、设备预约、移库、发运、复机也在受理前检查。blueprint_subscription_signed_daily_cycle_reconciles_across_clients 复验暂停后原签单回读仍为 r5，新派工、履约启动和新增用量返回 409 company_paused，期末退订仍可办理。新报价、签单和预约同样受限，暂停或终止合同的签署只根据该次条件写所读的原报价判定。上述入口不保证跨集合并发停业时的原子性。
