@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
-import { budgetAccessLost, budgetDifferences, budgetEntry, budgetOutcome, budgetRequest, EntryRejected, pendingBudget } from './budget'
+import { budgetAccessLost, budgetDifferences, budgetEvidence, budgetEntry, budgetOutcome, budgetRequest, EntryRejected, pendingBudget } from './budget'
 import type { Book, Command, Entry } from './budget'
 import { CompanyError } from './companies'
 import type { CompanyDetail } from './companies'
@@ -167,18 +167,25 @@ function Ledger({ company, period, t, recheck }: {
     </form>}
     {last && <div className="budget-history" tabIndex={0}>
       <table><caption>{t.history}</caption>
-        <thead><tr>{['revision', 'key', 'action', 'root', 'employee', 'gap', 'held', 'spent', 'available'].map(n => <th key={n}>{t[n]}</th>)}</tr></thead>
+        <thead><tr>{['key', 'action', 'root', 'gap', 'held', 'spent', 'available'].map(n => <th key={n} scope="col">{t[n]}</th>)}</tr></thead>
         <tbody>{book?.receipts.slice().reverse().map(r => {
           const c = r.entry.command
-          return <tr key={r.revision}><td>{r.revision}</td><td>{r.entry.key}</td>
-            <td>{t[c.kind]}{c.kind === 'usage' && ' · ' + c.quantity + ' ' + c.unit}
-              {c.kind === 'quote' && ' · ' + c.amount}
-              {'backend' in c && c.backend && ' · ' + c.backend}
-              {'reservation' in c && ' → ' + c.reservation}{'invoice' in c && ' → ' + c.invoice}
-              {c.kind === 'revalue' && ' · ' + t.previous + ' ' + c.previous}
-              {'rate' in c && c.rate && <div>{c.rate.period} · {c.rate.source} · {c.rate.original} {c.rate.currency} × {c.rate.numerator}/{c.rate.denominator}</div>}</td>
-            <td>{r.scope?.root ?? '—'}</td><td>{r.scope?.employee ?? '—'}</td>
-            <td>{c.kind === 'reserve' ? differences?.get(r.entry.key) ?? t.unknown : '—'}</td><td>{r.holdDelta}</td><td>{r.costDelta}</td><td>{r.balance.available}</td></tr>
+          const facts = budgetEvidence(c)
+          return <tr key={r.revision}>
+            <th scope="row"><small>{t.revision} {r.revision}</small><bdi>{r.entry.key}</bdi></th>
+            <td data-label={t.action}><div>{t[c.kind]}
+              {facts.length > 0 && <dl>{facts.map(([label, value]) =>
+                <div key={label}><dt>{t[label]}</dt><dd><bdi>{value ?? t.unknown}</bdi></dd></div>
+              )}</dl>}
+            </div></td>
+            <td data-label={t.root}><div><bdi>{r.scope?.root ?? '—'}</bdi>
+              {r.scope && <dl><div><dt>{t.employee}</dt><dd><bdi>{r.scope.employee}</bdi></dd></div></dl>}
+            </div></td>
+            <td data-label={t.gap}>{c.kind === 'reserve' ? differences?.get(r.entry.key) ?? t.unknown : '—'}</td>
+            <td data-label={t.held}>{r.holdDelta}</td>
+            <td data-label={t.spent}>{r.costDelta}</td>
+            <td data-label={t.available}>{r.balance.available}</td>
+          </tr>
         })}</tbody>
       </table>
     </div>}

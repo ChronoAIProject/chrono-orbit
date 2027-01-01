@@ -153,3 +153,19 @@ export function budgetDifferences(book: Book) {
   return new Map(Array.from(totals, ([key, v]) => [key,
     v.billed === undefined || v.quote === undefined ? null : v.billed - v.quote] as const))
 }
+
+// Preserve field boundaries even when a source name or unit contains punctuation.
+export function budgetEvidence(c: Command): [string, string | number | null][] {
+  const facts: [string, string | number | null][] = []
+  if ('reservation' in c) facts.push(['reservation', c.reservation])
+  if ('invoice' in c) facts.push(['invoice', c.invoice])
+  if (c.kind === 'revalue') facts.push(['previous', c.previous])
+  if (c.kind === 'usage') facts.push(['quantity', c.quantity], ['unit', c.unit], ['backend', c.backend ?? null])
+  if (c.kind === 'quote') facts.push(['quoted', c.amount], ['backend', c.backend])
+  if ('rate' in c && c.rate) {
+    const rate = c.rate
+    facts.push(['period', rate.period], ['source', rate.source], ['originalCurrency', rate.currency],
+      ['original', rate.original], ['numerator', rate.numerator], ['denominator', rate.denominator])
+  }
+  return facts
+}

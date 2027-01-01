@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { budgetAccessLost, budgetDifferences, budgetEntry, budgetOutcome, budgetRequest, EntryRejected, pendingBudget } from './budget.ts'
+import { budgetAccessLost, budgetDifferences, budgetEvidence, budgetEntry, budgetOutcome, budgetRequest, EntryRejected, pendingBudget } from './budget.ts'
 import { CompanyError } from './companies.ts'
 import type { Book, Command, Entry } from './budget.ts'
 
@@ -158,4 +158,14 @@ test('a billed quote retains the original minor units and revised gross differen
   assert.equal(budgetOutcome(book,company.subject,correction),'confirmed')
   form.set('denominator','0')
   assert.throws(() => budgetEntry(form,202701,'revalue'),/invalid_budget/)
+})
+
+test('a literal meter unit cannot be mistaken for a source name', () => {
+  const sample = { kind: 'usage', quantity: 2, reservation: 'child' } as const
+  assert.deepEqual(budgetEvidence({ ...sample, unit: 'token', backend: 'before' }),
+    [['reservation','child'], ['quantity',2], ['unit','token'], ['backend','before']])
+  assert.deepEqual(budgetEvidence({ ...sample, unit: 'token · before' }),
+    [['reservation','child'], ['quantity',2], ['unit','token · before'], ['backend',null]])
+  assert.deepEqual(budgetEvidence({ kind: 'quote', reservation:'child', amount:0, backend:'before' }),
+    [['reservation','child'], ['quoted',0], ['backend','before']])
 })

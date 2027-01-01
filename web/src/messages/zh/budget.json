@@ -1,6 +1,7 @@
 {
   "backend": "执行端",
   "backendOptional": "计量来源或执行端（选填）",
+  "quoted": "报价金额",
   "quote": "登记报价",
   "revalue": "修订汇率",
   "previous": "上次计价编号",

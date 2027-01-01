@@ -1,6 +1,7 @@
 {
   "backend": "Backend",
   "backendOptional": "Meter or backend (optional)",
+  "quoted": "Quoted amount",
   "quote": "Record quote",
   "revalue": "Revise exchange rate",
   "previous": "Previous valuation ID",
