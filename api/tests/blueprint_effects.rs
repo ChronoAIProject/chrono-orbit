@@ -1,6 +1,33 @@
 use super::*;
 use crate::{identity::now, store::Store};
 use decision_tests::{launch, row, table_graph};
+use std::sync::Arc;
+use tokio::sync::Notify;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Cut {
+    BeforeSend,
+    BeforeReply,
+    BeforeRecord,
+    AfterRecord,
+}
+
+pub(crate) struct Interruption {
+    pub at: Cut,
+    pub reached: Notify,
+    pub resume: Notify,
+}
+tokio::task_local! {
+    pub(crate) static INTERRUPT: Arc<Interruption>;
+}
+pub(super) async fn checkpoint(at: Cut) {
+    if let Ok(stop) = INTERRUPT.try_with(Arc::clone) {
+        if stop.at == at {
+            stop.reached.notify_one();
+            stop.resume.notified().await;
+        }
+    }
+}
 
 fn graph(action: &str) -> Value {
     let mut g = table_graph(json!([row("auto", "permit")]));

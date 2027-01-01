@@ -1,4 +1,6 @@
 //! Synthetic provider and durable intent handoff. No caller supplies an outcome or a provider URL.
+#[cfg(test)]
+use super::effect_tests::{checkpoint, Cut};
 use super::{
     decision::DecisionBinding,
     flow::FlowBook,
@@ -369,7 +371,7 @@ impl Ledger<'_> {
     }
 
     // The provider owns a separate majority record. It cannot mutate the Orbit intent.
-    // verus-boundary f87f4d12d0de53d43025a2bb4e083ab37f93374f0d8496b1c83a83dd48f5d2fb Reads current rights and lease for delivery_ready and inserts a majority-acknowledged document in the synthetic service collection.
+    // verus-boundary 112c77629fc461719223a354582b131e2d257423b64d862d41337abe6144cee2 Reads current rights and lease for delivery_ready and inserts a majority-acknowledged document in the synthetic service collection.
     pub(super) async fn simulate_delivery(
         &self,
         item: &EffectIntent,
@@ -437,13 +439,19 @@ impl Ledger<'_> {
             id.insert("delivery", instance_id());
         }
         doc.insert("_id", id);
+        #[cfg(test)]
+        checkpoint(Cut::BeforeSend).await;
         match self
             .store
             .durable_collection("orbitSyntheticDeliveries")
             .insert_one(doc)
             .await
         {
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                #[cfg(test)]
+                checkpoint(Cut::BeforeReply).await;
+                Ok(())
+            }
             Err(e) if crate::store::duplicate_key(&e) && item.provider.queryable() => Ok(()),
             Err(e) => Err(e.into()),
         }
@@ -536,7 +544,7 @@ impl Ledger<'_> {
             .map(|_| ())
     }
 
-    // verus-boundary 72f0dd1f95192e020efa7d092f2746d531d9648acd0979650364edab6007e6cc Performs the provider query, durable pre-send marker, delivery and independent readback around fenced effect_transition writes.
+    // verus-boundary b2e1b3cf55f94325e34c6a7e2d843be9247ac0501e5354abdafc0247b5db56e1 Performs the provider query, durable pre-send marker, delivery and independent readback around fenced effect_transition writes.
     pub(super) async fn drive_effect(&self, item: &EffectIntent, lease: &Attempt) -> Outcome<()> {
         let observed = if item.provider.queryable() {
             match self.probe_effect(item).await? {
@@ -555,8 +563,12 @@ impl Ledger<'_> {
         self.simulate_delivery(item, lease, now).await?;
         if item.provider.queryable() {
             let proof = self.probe_effect(item).await?.ok_or(Failure::Unavailable)?;
+            #[cfg(test)]
+            checkpoint(Cut::BeforeRecord).await;
             self.effect_transition(item, lease, Observation::Found(Box::new(proof)), now)
-                .await?
+                .await?;
+            #[cfg(test)]
+            checkpoint(Cut::AfterRecord).await;
         }
         Ok(())
     }

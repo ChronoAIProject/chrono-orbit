@@ -38,7 +38,7 @@ use effect::*;
 mod accounting;
 #[cfg(test)]
 #[path = "../../tests/blueprint_effects.rs"]
-mod effect_tests;
+pub(crate) mod effect_tests;
 mod execution;
 mod flow;
 #[cfg(test)]

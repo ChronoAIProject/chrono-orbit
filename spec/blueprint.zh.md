@@ -223,13 +223,24 @@ verify.blueprint 覆盖 decision_range、decision_hit、decision_leader、decisi
 
 | 验收 | 技能和方法 | 证据与边界 |
 | --- | --- | --- |
-| #38.1 | prd-development、app-frameworks、openchrono:architect、openchrono:verify | blueprint_effects.rs 的 four_interruptions 在发送标记后、送达丢包、服务已确认未入账、入账未回包各中断一次，再各恢复两次。逐次比较两处回执和服务端记录数 |
+| #38.1 | openchrono:deploy-local、openchrono:verify | blueprint_effects.rs 的 four_interruptions 检查代次。blueprint_channels.rs 的 blueprint_funded_four_interruptions 取消真实路由请求，在独立副本集库核对原键、服务原件、插入次数和月账。每处重新建立应用和数据库连接两次。覆盖合成接收方和模拟身份，不覆盖进程崩溃、真实外部服务或网络断包 |
 | #38.2 | openchrono:interrogate、openchrono:implement | no_contract_expired_lease 核对换键、异参、过期和旧持有者。revocation_racing_send 竞争相同版本，检查撤权后零送达和金额不符拒绝，对应 #37.4 |
 | #38.3 | app-frameworks、openchrono:verify | blind_loss 检查两次原键重放和新请求均无第二次送达。未知真实合同保持冻结，不能通过 API 自报完成 |
 | #38.4 | openchrono:implement、openchrono:verify | funded_effect_keeps_the_actual_hold_when_compensation_is_unconfirmed 以月账原件检验补偿失败、已结算、盲发、并发及冲销后的显式结算。append_reversal 检查原记录仍在及更正或冲销的引用。外部付款、退款及真实票据未验 |
 | #38.5 | openchrono:verify、openchrono:ship-change | blueprint_effects_discovered 经 NyxID OpenAPI 发现，在两个入口交换写入、重放、读回，验证越权、跨租户、过期和伪造回执拒绝。真实 NyxID、实际服务回执、生产与落地仍缺 |
 
 ### 按月账核实占用（#38.4、#45）
+
+四处中断共用合成业务键 order-7 和预占 matching。每处独立建库。外层 submit 的受理回执都是 r5。每轮先取回原受理回执，尚未确认的在原 30 秒租约到期后以 reconcile 领取新代次，第二轮重放该命令。已入账的只取原结果。每一轮再用新命令尝试重复执行均应拒绝。
+
+| 取消请求的位置 | 服务记录数 | 中断时结算限制 | 两轮恢复时应观察到的结果 |
+| --- | --- | --- | --- |
+| 已持久标记，尚未写服务 | 0 | 有 | 独立查询为空后补送一次，r9 |
+| 服务已提交，尚未返回 | 1 | 有 | 原件查证，r8 |
+| 已查回服务原件，尚未入账 | 1 | 有 | 同一原件查证，r8 |
+| 已入账，尚未返回命令响应 | 1 | 无 | 原件保持 r7 |
+
+每个库累计仅一次服务插入。月账 r4 限额 200，其他单占 90，本单占 70。每次中断和恢复后追加 41 都返回 409。两轮后显式合成零结算并跨端重放，占用降至 90，月账仅增加一条至 r5。
 
 审批金额本身不能证明可用额度。要演练占用，申请人在公司预算中先以批准的运行 ID 为根任务，按原金额预占。再在网页登记动作时选择关联预占，或在 prepare 加入 `"funding":{"period":202701,"currency":"USD","reservation":"order-7"}`。不传 funding 的合成演练不动月账，页面会明确显示。业务键和运行一一对应，换月、换预占或把关联改成空值均不能重用。旧请求不含该字段时保留原序列化形式供重放。
 

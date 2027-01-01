@@ -1,4 +1,5 @@
 use super::*;
+use crate::blueprint::effect_tests::{Cut, Interruption, INTERRUPT};
 use crate::blueprint::governance_tests::{document, R as REVIEWER};
 use crate::blueprint::reporting_tests::TWO;
 use crate::blueprint::settlement_tests::CHECK;
@@ -71,11 +72,6 @@ async fn bound_with(
     Writes,
     Arc<tokio::sync::Notify>,
 ) {
-    use mongodb::{
-        event::{command::CommandEvent, EventHandler},
-        options::ClientOptions,
-        Client,
-    };
     let role = Arc::new(Mutex::new("admin"));
     let calls: Calls = Arc::default();
     let observed = calls.clone();
@@ -126,56 +122,8 @@ async fn bound_with(
             next.run(req)
         }))).await;
 
-    let mut env = settings();
-    env.extend(extra);
-    env.extend([
-        ("NYXID_SERVICE_ID".into(), SERVICE.into()),
-        ("NYXID_JWT_ISSUER".into(), ISSUER.into()),
-        ("NYXID_JWT_AUDIENCE".into(), ORIGIN.into()),
-        ("NYXID_JWKS_URL".into(), format!("{ISSUER}/keys")),
-        ("MONGODB_URI".into(), uri),
-        (
-            "MONGODB_DATABASE".into(),
-            format!("blueprint_channels_{}", ObjectId::new()),
-        ),
-    ]);
-    let mut app = Application::new(defaults(), &env).await.unwrap();
-    let state = Arc::get_mut(&mut app).unwrap();
-    let writes: Writes = Arc::default();
-    let seen = writes.clone();
-    let subscribed = Arc::new(tokio::sync::Notify::new());
-    let event_signal = subscribed.clone();
-    let mut options = ClientOptions::parse(&env["MONGODB_URI"]).await.unwrap();
-    options.command_event_handler = Some(EventHandler::callback(move |event: CommandEvent| {
-        if let CommandEvent::Started(started) = event {
-            if started.command_name == "getMore"
-                && matches!(started.command.get_str("collection"), Ok("orbitBlueprints"))
-            {
-                event_signal.notify_one();
-            }
-            if matches!(
-                started.command_name.as_str(),
-                "insert" | "update" | "delete" | "findAndModify" | "bulkWrite"
-            ) {
-                seen.lock().unwrap().push(
-                    started
-                        .command
-                        .get_str(&started.command_name)
-                        .unwrap_or("unknown")
-                        .into(),
-                );
-            }
-        }
-    }));
-    state.store.db = Client::with_options(options)
-        .unwrap()
-        .database(&env["MONGODB_DATABASE"]);
-    state.guild_origin = guild;
-    state.org_base = provider.url.clone();
-    state
-        .identity
-        .test_key_url(provider.url.join("keys").unwrap());
-    use_provider(state, &provider.url);
+    let database = format!("blueprint_channels_{}", ObjectId::new());
+    let (app, writes, subscribed) = channel_app(uri, database, extra, guild, &provider).await;
     let expires = now() + 600;
     let config = app.browser.as_ref().unwrap();
     app.store
@@ -224,6 +172,69 @@ async fn bound_with(
     )
     .await;
     (app, provider, role, calls, writes, subscribed)
+}
+
+// Reconnect without rebinding the company, reseeding grants or sharing a Mongo client.
+async fn channel_app(
+    uri: String,
+    database: String,
+    extra: crate::Settings,
+    guild: Option<url::Url>,
+    provider: &MockServer,
+) -> (App, Writes, Arc<tokio::sync::Notify>) {
+    use mongodb::{
+        event::{command::CommandEvent, EventHandler},
+        options::ClientOptions,
+        Client,
+    };
+    let mut env = settings();
+    env.extend(extra);
+    env.extend([
+        ("NYXID_SERVICE_ID".into(), SERVICE.into()),
+        ("NYXID_JWT_ISSUER".into(), ISSUER.into()),
+        ("NYXID_JWT_AUDIENCE".into(), ORIGIN.into()),
+        ("NYXID_JWKS_URL".into(), format!("{ISSUER}/keys")),
+        ("MONGODB_URI".into(), uri),
+        ("MONGODB_DATABASE".into(), database),
+    ]);
+    let mut app = Application::new(defaults(), &env).await.unwrap();
+    let state = Arc::get_mut(&mut app).unwrap();
+    let writes: Writes = Arc::default();
+    let seen = writes.clone();
+    let subscribed = Arc::new(tokio::sync::Notify::new());
+    let event_signal = subscribed.clone();
+    let mut options = ClientOptions::parse(&env["MONGODB_URI"]).await.unwrap();
+    options.command_event_handler = Some(EventHandler::callback(move |event: CommandEvent| {
+        if let CommandEvent::Started(started) = event {
+            if started.command_name == "getMore"
+                && matches!(started.command.get_str("collection"), Ok("orbitBlueprints"))
+            {
+                event_signal.notify_one();
+            }
+            if matches!(
+                started.command_name.as_str(),
+                "insert" | "update" | "delete" | "findAndModify" | "bulkWrite"
+            ) {
+                seen.lock().unwrap().push(
+                    started
+                        .command
+                        .get_str(&started.command_name)
+                        .unwrap_or("unknown")
+                        .into(),
+                );
+            }
+        }
+    }));
+    state.store.db = Client::with_options(options)
+        .unwrap()
+        .database(&env["MONGODB_DATABASE"]);
+    state.guild_origin = guild;
+    state.org_base = provider.url.clone();
+    state
+        .identity
+        .test_key_url(provider.url.join("keys").unwrap());
+    use_provider(state, &provider.url);
+    (app, writes, subscribed)
 }
 
 #[tokio::test]
@@ -2222,18 +2233,26 @@ async fn funded_effect_keeps_the_actual_hold_when_compensation_is_unconfirmed() 
         funded_order(scenario).await;
     }
 }
-async fn funded_order(scenario: &str) {
-    use crate::blueprint::decision_tests::{row, table_graph};
+fn funded_uri() -> String {
     // Arming and releasing a funded effect each require a two-document transaction.
-    let uri = std::env::var("TEST_MONGODB_STREAM_URI")
+    std::env::var("TEST_MONGODB_STREAM_URI")
         .or_else(|_| std::env::var("TEST_MONGODB_URI"))
-        .unwrap();
-    let (app, _provider, _, _, _, _) = bound(uri).await;
-    let admin = || browser(&app, ACCOUNT, Some("g".into()));
+        .unwrap()
+}
+
+fn recover(revision: i64) -> Value {
+    flow_change(
+        revision,
+        json!({"kind":"effect","request":{"kind":"recover","key":"order-7"}}),
+    )
+}
+
+async fn prepare_funded(app: &App, blind: bool) -> (Value, Value, Value, Value) {
+    use crate::blueprint::decision_tests::{row, table_graph};
+    let admin = || browser(app, ACCOUNT, Some("g".into()));
     let root = format!("/api/v1/companies/{ORG}/blueprint");
     let budget = format!("/api/v1/companies/{ORG}/budget");
     let mut graph = table_graph(json!([row("auto", "permit")]));
-    let blind = matches!(scenario, "blind" | "race");
     graph["nodes"][0]["action"]["table"]["action"] = json!(if blind {
         "simulate_blind"
     } else {
@@ -2245,7 +2264,7 @@ async fn funded_order(scenario: &str) {
         json!({"kind":"publish","draft":1}),
         json!({"kind":"start","version":2,"key":"order","trigger":"manual","input":{"amountMinor":70,"values":{"brief":"synthetic"}}}),
     ].into_iter().enumerate(){
-        let r=expect(&app,M::POST,&root,&keyed(admin(),&format!("setup-{i}")),flow_change(i as i64,action),200).await;
+        let r=expect(app,M::POST,&root,&keyed(admin(),&format!("setup-{i}")),flow_change(i as i64,action),200).await;
         run=r["instance"].clone()
     }
     let entry = |key: &str, command: Value| json!({"issuer":ISSUER,"subject":ACCOUNT,"entry":{"period":202701,"key":key,"command":command}});
@@ -2253,7 +2272,7 @@ async fn funded_order(scenario: &str) {
         "caps",
         json!({"kind":"open","currency":"USD","limits":{"company":200,"project":200,"department":200,"employee":200,"root":200}}),
     );
-    expect(&app, M::POST, &budget, &admin(), open, 200).await;
+    expect(app, M::POST, &budget, &admin(), open, 200).await;
     let reserve = |key: &str, root: &Value, amount: i64| {
         entry(
             key,
@@ -2265,7 +2284,7 @@ async fn funded_order(scenario: &str) {
         reserve("short", &run, 20),
         reserve("matching", &run, 70),
     ] {
-        expect(&app, M::POST, &budget, &proxy(), request, 200).await;
+        expect(app, M::POST, &budget, &proxy(), request, 200).await;
     }
     let prepare = |month: u32, currency: &str, reservation: &str| {
         flow_change(
@@ -2279,11 +2298,11 @@ async fn funded_order(scenario: &str) {
         prepare(202701, "USD", "short"),
         prepare(202701, "USD", "other"),
     ] {
-        expect(&app, M::POST, &root, &keyed(admin(), "prepare"), bad, 409).await;
+        expect(app, M::POST, &root, &keyed(admin(), "prepare"), bad, 409).await;
     }
     let prepared = prepare(202701, "USD", "matching");
     let accepted = expect(
-        &app,
+        app,
         M::POST,
         &root,
         &keyed(admin(), "prepare"),
@@ -2293,25 +2312,246 @@ async fn funded_order(scenario: &str) {
     .await;
     let mut changed = prepare(202702, "USD", "matching");
     changed["expectedRevision"] = json!(4);
-    expect(
-        &app,
-        M::POST,
-        &root,
-        &keyed(proxy(), "switch"),
-        changed,
-        409,
-    )
-    .await;
-    let recover = |revision| {
-        flow_change(
-            revision,
-            json!({"kind":"effect","request":{"kind":"recover","key":"order-7"}}),
-        )
-    };
+    expect(app, M::POST, &root, &keyed(proxy(), "switch"), changed, 409).await;
     let settle = entry(
         "invoice",
         json!({"kind":"settle","reservation":"matching","amount":0}),
     );
+    (prepared, accepted, settle, reserve("extra", &run, 41))
+}
+
+fn sent_commands(writes: &Writes) -> usize {
+    writes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|name| name.as_str() == "orbitSyntheticDeliveries")
+        .count()
+}
+
+async fn service_record(app: &App, count: u64) -> Value {
+    let service = app.store.durable_collection("orbitSyntheticDeliveries");
+    assert_eq!(service.count_documents(doc! {}).await.unwrap(), count);
+    if count == 0 {
+        return Value::Null;
+    }
+    let mut row = service.find_one(doc! {}).await.unwrap().unwrap();
+    assert_eq!(
+        row.get_document("_id").unwrap(),
+        &doc! {"issuer":ISSUER,"organization":ORG,"key":"order-7","step":"Original"}
+    );
+    row.remove("_id");
+    mongodb::bson::deserialize_from_document(row).unwrap()
+}
+
+async fn interrupt_funded(at: Cut) {
+    use tokio::time::{sleep, timeout, Duration};
+    let (app, provider, _, _, writes, _) = bound(funded_uri()).await;
+    let database = app.store.db.name().to_owned();
+    let (prepared, accepted, settle, extra) = prepare_funded(&app, false).await;
+    let admin = || browser(&app, ACCOUNT, Some("g".into()));
+    let root = format!("/api/v1/companies/{ORG}/blueprint");
+    let budget = format!("/api/v1/companies/{ORG}/budget");
+    let month = format!("{budget}?period=202701");
+    let mark = Arc::new(Interruption {
+        at,
+        reached: Default::default(),
+        resume: Default::default(),
+    });
+    // Drop the in-flight request at this task's barrier, without fabricating a lease expiry.
+    timeout(Duration::from_secs(15), async {
+        let send = INTERRUPT.scope(
+            mark.clone(),
+            call(&app, M::POST, &root, keyed(proxy(), "submit"), recover(4)),
+        );
+        tokio::select! {
+            _=mark.reached.notified()=>(),
+            r=send=>panic!("{at:?} request returned early {} {}",r.0,r.2),
+        }
+    })
+    .await
+    .unwrap();
+    let receipt = expect(
+        &app,
+        M::GET,
+        &format!("{root}/operations/submit"),
+        &admin(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(receipt["revision"], 5);
+    let state = expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await;
+    let item = &state["workflows"]["effects"][0];
+    let lease = &item["attempts"][0];
+    assert_eq!(lease["generation"], 5);
+    assert_eq!(lease["armed"], true);
+    let until = lease["until"].as_u64().unwrap();
+    assert_eq!(until, lease["started"].as_u64().unwrap() + 30);
+    let recorded = at == Cut::AfterRecord;
+    let count = u64::from(at != Cut::BeforeSend);
+    let mut proof = service_record(&app, count).await;
+    assert_eq!(sent_commands(&writes), count as usize);
+    let book = expect(&app, M::GET, &month, &admin(), Value::Null, 200).await;
+    assert_eq!(book["revision"], 4);
+    assert_eq!(book["receipts"][3]["balance"]["held"], 160);
+    assert_eq!(book["receipts"][3]["entry"]["command"]["amount"], 70);
+    if recorded {
+        assert_eq!(state["revision"], 7);
+        assert_eq!(item["phase"], "confirmed");
+        assert_eq!(item["proofs"], json!([proof]));
+        assert!(book.get("protectedEffects").is_none());
+    } else {
+        assert_eq!(state["revision"], 6);
+        assert_eq!(item["phase"], "checking");
+        assert_eq!(item["proofs"], json!([]));
+        assert_eq!(book["protectedEffects"], json!(["matching"]));
+        assert_eq!(
+            expect(&app, M::POST, &budget, &admin(), settle.clone(), 409).await["error"],
+            "budget_effect_pending"
+        );
+    }
+    assert_eq!(
+        expect(&app, M::POST, &budget, &proxy(), extra.clone(), 409).await["error"],
+        "budget_limit"
+    );
+    println!("{at:?} cut submit={} delivery={count} phase={} lease={}..{until} held={} protected={} extra41=409",receipt,item["phase"],lease["started"],book["receipts"][3]["balance"]["held"],book["protectedEffects"]);
+    drop(app);
+    if !recorded {
+        sleep(Duration::from_secs(until.saturating_sub(now()) + 1)).await;
+    }
+    let mut reconciled = None;
+    let mut original = None;
+    let mut sends = count as usize;
+    for round in 1..=2 {
+        let (app, writes, _) = channel_app(
+            funded_uri(),
+            database.clone(),
+            Default::default(),
+            None,
+            &provider,
+        )
+        .await;
+        let admin = || browser(&app, ACCOUNT, Some("g".into()));
+        assert_eq!(
+            expect(
+                &app,
+                M::POST,
+                &root,
+                &keyed(admin(), "submit"),
+                recover(4),
+                200
+            )
+            .await,
+            receipt
+        );
+        assert_eq!(
+            expect(
+                &app,
+                M::POST,
+                &root,
+                &keyed(proxy(), "prepare"),
+                prepared.clone(),
+                200
+            )
+            .await,
+            accepted
+        );
+        if !recorded {
+            let h = if round == 1 { admin() } else { proxy() };
+            let ack = expect(
+                &app,
+                M::POST,
+                &root,
+                &keyed(h, "reconcile"),
+                recover(6),
+                200,
+            )
+            .await;
+            assert_eq!(ack["revision"], 7);
+            assert_eq!(reconciled.get_or_insert(ack.clone()), &ack);
+        }
+        let snapshot = expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await;
+        let current = &snapshot["workflows"]["effects"][0];
+        assert_eq!(current["phase"], "confirmed");
+        assert_eq!(current["funding"], item["funding"]);
+        assert_eq!(current["binding"], item["binding"]);
+        assert_eq!(current["attempts"][0], *lease);
+        assert_eq!(
+            current["attempts"].as_array().unwrap().len(),
+            if recorded { 1 } else { 2 }
+        );
+        if !recorded {
+            assert_eq!(current["attempts"][1]["generation"], 7);
+            assert_eq!(current["attempts"][1]["armed"], count == 0);
+        }
+        assert_eq!(original.get_or_insert(current.clone()), current);
+        let delivered = service_record(&app, 1).await;
+        if proof.is_null() {
+            proof = delivered.clone();
+        }
+        assert_eq!(delivered, proof);
+        assert_eq!(current["proofs"], json!([proof]));
+        assert_eq!(current["binding"], proof["binding"]);
+        sends += sent_commands(&writes);
+        assert_eq!(sends, 1);
+        let revision = snapshot["revision"].as_i64().unwrap();
+        assert_eq!(
+            expect(
+                &app,
+                M::POST,
+                &root,
+                &keyed(admin(), "duplicate"),
+                recover(revision),
+                409
+            )
+            .await["error"],
+            "effect_unavailable"
+        );
+        assert_eq!(
+            expect(&app, M::POST, &budget, &admin(), extra.clone(), 409).await["error"],
+            "budget_limit"
+        );
+        let after = expect(&app, M::GET, &month, &proxy(), Value::Null, 200).await;
+        assert_eq!(after["receipts"], book["receipts"]);
+        assert_eq!(after["revision"], 4);
+        assert!(after.get("protectedEffects").is_none());
+        println!("{at:?} recovery={round} rev={revision} delivered=1 insert_commands={sends} proof={proof} hold={} extra41=409",after["receipts"][3]);
+        if round == 2 {
+            let invoice = expect(&app, M::POST, &budget, &admin(), settle.clone(), 200).await;
+            assert_eq!(invoice["balance"]["held"], 90);
+            assert_eq!(
+                expect(&app, M::POST, &budget, &proxy(), settle.clone(), 200).await,
+                invoice
+            );
+            let closed = expect(&app, M::GET, &month, &admin(), Value::Null, 200).await;
+            assert_eq!(closed["revision"], 5);
+            assert_eq!(closed["receipts"][4], invoice);
+            assert_eq!(service_record(&app, 1).await, proof);
+            println!("{at:?} settled once {invoice}");
+            app.store.db.drop().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI"]
+async fn blueprint_funded_four_interruptions() {
+    tokio::join!(
+        Box::pin(interrupt_funded(Cut::BeforeSend)),
+        Box::pin(interrupt_funded(Cut::BeforeReply)),
+        Box::pin(interrupt_funded(Cut::BeforeRecord)),
+        Box::pin(interrupt_funded(Cut::AfterRecord)),
+    );
+}
+
+async fn funded_order(scenario: &str) {
+    let (app, _provider, _, _, _, _) = bound(funded_uri()).await;
+    let admin = || browser(&app, ACCOUNT, Some("g".into()));
+    let root = format!("/api/v1/companies/{ORG}/blueprint");
+    let budget = format!("/api/v1/companies/{ORG}/budget");
+    let blind = matches!(scenario, "blind" | "race");
+    let (prepared, accepted, settle, _) = prepare_funded(&app, blind).await;
     if blind || scenario == "settled" {
         let send = call(&app, M::POST, &root, keyed(proxy(), "submit"), recover(4));
         let release = call(&app, M::POST, &budget, admin(), settle);
