@@ -119,3 +119,17 @@ pub fn valid_name(bytes: usize, has_control: bool) -> bool {
 pub fn replay_binding(same_subject: bool, same_key: bool, same_name: bool) -> bool {
     own_receipt(same_subject, same_key) && same_name
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(present => ensures
+    present == (current > 0 && current == requested && node && edge),
+))]
+pub fn duty_chart(current: i64, requested: i64, node: bool, edge: bool) -> bool {
+    current > 0 && current == requested && node && edge
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(present => ensures
+    present == (same_node && version && listed && revision > 0),
+))]
+pub fn duty_staff(same_node: bool, version: bool, listed: bool, revision: i64) -> bool {
+    same_node && version && listed && revision > 0
+}

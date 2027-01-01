@@ -162,7 +162,7 @@ fn dispatch_error(failure: Failure) -> ApiError {
         _ => ApiError(StatusCode::SERVICE_UNAVAILABLE, "blueprint_unavailable"),
     }
 }
-// verus-boundary fed252633523566aab6b36518ae400baa72bde32cfb859691a44bf8a4926bc30 Requests the MongoDB tenant document after crate::company_policy::allowed and renders pending Guild steps.
+// verus-boundary f9db13a41e44bde63a1f9ef384d87205527db505bae698725bdc5b8ca0c0d8d0 Requests the MongoDB tenant document after crate::company_policy::allowed and renders pending Guild steps.
 pub(crate) async fn pending_dispatches(
     app: &App,
     member: &CompanyMember,
@@ -175,15 +175,15 @@ pub(crate) async fn pending_dispatches(
     ) {
         return Err(crate::DENIED);
     }
-    let book = super::ledger(app, member)
+    let workspace = super::ledger(app, member)
         .load()
         .await
-        .map_err(dispatch_error)?
-        .workflows;
+        .map_err(dispatch_error)?;
+    let book = &workspace.workflows;
     let at = now();
     let mut out = vec![];
     for run in &book.runs {
-        if !run.permitted(&book.versions, at) {
+        if !workspace.send_allowed(run, at) || !run.permitted(&book.versions, at) {
             continue;
         }
         if let Some(next) = run.dispatch(&book.versions, at).map_err(dispatch_error)? {

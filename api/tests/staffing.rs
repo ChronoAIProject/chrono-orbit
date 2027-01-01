@@ -284,3 +284,90 @@ async fn staffing_separates_concurrent_roles_load_and_required_services() {
     .await;
     app.store.db.drop().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn controls_match_live_chart_roster_and_duty_without_inheriting_admin_fallback() {
+    use crate::blueprint::DutyNeed;
+    use crate::companies::responsibility_context as check;
+    let permissions = Arc::new(Mutex::new(Authority::default()));
+    let (_n, _g, app, other, h, p, _) = setup_with(permissions.clone()).await;
+    let mut edge = DutyNeed {
+        node: Some("p1".into()),
+        edge: Some("line-1-0".into()),
+        version: Some(2),
+        scope: "local".into(),
+        ..Default::default()
+    };
+    let delegated = proxy(FOUNDER, "account:read");
+    let (_, observed) = check(&app, &delegated, &M::GET, A, &edge).await.unwrap();
+    assert!(observed.present);
+    assert_eq!(observed.chart, Some(2));
+    assert_eq!(observed.staffing, None);
+    assert!(check(&app, &delegated, &M::GET, A, &edge).await.is_err());
+    edge.scope = "other".into();
+    assert!(!check(&app, &h, &M::GET, A, &edge).await.unwrap().1.present);
+    edge.scope = "local".into();
+    edge.node = Some("p2".into());
+    assert!(!check(&app, &h, &M::GET, A, &edge).await.unwrap().1.present);
+    for (i, c) in [
+        approve("ops", 1),
+        trial("ops", PEER),
+        hire(2, 50),
+        onboard(3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        write(&app, &h, &p, i as i64, c, 200).await;
+    }
+    let need = DutyNeed {
+        workspace: Some(WS.into()),
+        position: Some("ops".into()),
+        agent: Some(PEER.into()),
+        scope: "ops".into(),
+        node: Some("p0".into()),
+        version: Some(2),
+        edge: None,
+    };
+    let (_, live) = check(&app, &h, &M::POST, A, &need).await.unwrap();
+    assert!(live.present);
+    assert_eq!((live.chart, live.staffing), (Some(2), Some(4)));
+    for bad in [
+        DutyNeed {
+            version: Some(1),
+            ..need.clone()
+        },
+        DutyNeed {
+            agent: Some(THIRD.into()),
+            ..need.clone()
+        },
+        DutyNeed {
+            node: Some("p1".into()),
+            ..need.clone()
+        },
+    ] {
+        assert!(!check(&app, &h, &M::GET, A, &bad).await.unwrap().1.present);
+    }
+    assert!(
+        check(&app, &proxy(FOUNDER, "account:read"), &M::GET, A, &need)
+            .await
+            .is_err()
+    );
+    let second = login(&other, FOUNDER).await;
+    write(
+        &other,
+        &second,
+        &p,
+        4,
+        json!({"kind":"duty","order":{"kind":"suspend","agentId":PEER}}),
+        200,
+    )
+    .await;
+    let (_, stopped) = check(&app, &h, &M::POST, A, &need).await.unwrap();
+    assert!(!stopped.present);
+    assert_eq!(stopped.staffing, Some(5));
+    permissions.lock().unwrap().revoked = true;
+    assert!(check(&app, &h, &M::POST, A, &need).await.is_err());
+    app.store.db.drop().await.unwrap();
+}

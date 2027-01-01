@@ -21,6 +21,7 @@ function Terms({charter:c,t}:{charter:Charter;t:Copy}) {
       <p>{b.convener}</p>
       <pre>{pretty(b)}</pre>
     </details>)}
+    {c.controls&&<details><summary>{t.controls} · {c.controls.rules.length}</summary><pre>{pretty(c.controls)}</pre></details>}
     {c.articles.map(a=><details key={a.key}>
       <summary>{a.level} · {a.action} → {a.limit} {a.assembly}</summary>
       <p>{a.key} · {a.text}</p>

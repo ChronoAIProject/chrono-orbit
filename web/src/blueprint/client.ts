@@ -141,9 +141,24 @@ export function blueprintClient(subject: string, organization: string, signal: A
       throw error
     }
   }
+  async function annual<T extends AnnualView>(path:string,year:number) {
+    const view=await send<T>(path+'?year='+year)
+    if(!view.issuer||view.organizationId!==organization||view.subject!==subject||view.year!==year)
+      throw new BlueprintError('account_changed',409)
+    return view
+  }
   return {
+    strategy:(year:number)=>annual<StrategyView>('/strategy',year),
+    previewStrategy:(cmd:PlanSubmission)=>send<PlanEvaluation>('/strategy/preview',cmd),
+    freeze:(key:string,cmd:PlanSubmission)=>send<Receipt>('/strategy',cmd,key),
     load: () => send<Workspace>(''),
     desk,
+    controls: async (need?:DutyNeed) => {
+      const view=await send<ControlView>('/controls'+(need?'?need='+encodeURIComponent(JSON.stringify(need)):''))
+      if(!view.issuer||view.organizationId!==organization||view.subject!==subject)throw new BlueprintError('account_changed',409)
+      return view
+    },
+    control: (key:string,command:ControlCommand) => send<Receipt>('/controls',command,key),
     governance: async (at?:number) => {
       const view = await send<GovernanceView>('/governance'+(at==null?'':'?at='+at))
       if(!view.issuer || view.organizationId!==organization || view.subject!==subject || (at!=null && view.at!==at))
@@ -480,6 +495,7 @@ export type Procedure = {
   weighted:boolean; numerator:number; denominator:number; quorum:number; noticeSeconds:number; countWindowSeconds:number; written:boolean; proxy:boolean; vetoClass:string|null
 }
 export type Charter = {
+  controls?:{officers:string[];rules:DutyRule[]}
   purpose:string; scope:string; jurisdiction:string; legalBasis:string; reviewer:string
   holdings:{subject:string;class:string;units:number}[]
   assemblies:{key:string;convener:string;seats:string[];procedure:Procedure}[]
@@ -526,3 +542,48 @@ export function foundingTerms(model:'sole'|'partners'|'board',people:string[],re
     ]
   }
 }
+
+export type DutyNeed = {
+  workspace?:string|null; position?:string|null; scope:string; agent?:string|null
+  node?:string|null; edge?:string|null; version?:number|null
+}
+export type DutyGrant = {
+  key:string;subject:string;role:'handle'|'approve'|'review'|'consult'|'inform';via:string|null
+  objects:string[];amountMinor:number;from:number;until:number;delegate:boolean;need:DutyNeed
+}
+export type DutyRule = {
+  action:string;obligation:'internal'|'signature'|'medical'|'delivery';lowImpact:boolean;reversible:boolean
+  separate:boolean;review:boolean;perItem:number;total:number;emergencyMax:number;grants:DutyGrant[]
+}
+export type BusinessObject = {object:string;amountMinor:number;run:string|null;emergency:number|null}
+type DutyStep = {revision:number;edition:number;actor:string;at:number;chain:DutyGrant[];facts:{chart:number|null;staffing:number|null;present:boolean}}
+type DutyCase = {action:string;item:BusinessObject;stage:'awaitApproval'|'awaitReview'|'authorized'|'handoff'|'prohibited';steps:DutyStep[]}
+export type StopTarget = {kind:'company'}|{kind:'flow';flow:string}|{kind:'employee';agent:string}
+type Recovery = {revision:number;actor:string;at:number;disposition:string;open:string[]}
+type StopOrder = {id:number;edition:number;actor:string;at:number;target:StopTarget;reason:string;recovery:Recovery|null}
+type Emergency = {id:number;edition:number;actor:string;at:number;action:string;subject:string;object:string;reason:string;amountMinor:number;until:number}
+type Exposure = {key:string;status:string;references:string[];unresolved:boolean}
+export type ControlView = {
+  issuer:string;organizationId:string;subject:string;revision:number;edition:number;officer:boolean;rules:DutyRule[]
+  selectors:DutyNeed[];next:{action:string;object:string|null;grant:string}[]
+  book:{cases:DutyCase[];stops:StopOrder[];emergencies:Emergency[]};exposures:Exposure[]
+}
+export type ControlAction =
+ | {kind:'process';action:string;grant:string;entries:BusinessObject[]}
+ | {kind:'stop';target:StopTarget;reason:string}
+ | {kind:'resume';stop:number;disposition:string;open:string[]}
+ | {kind:'emergency';action:string;subject:string;object:string;reason:string;amountMinor:number;until:number}
+export type ControlCommand = {expectedRevision:number;edition:number;need:DutyNeed;action:ControlAction}
+
+export type AnnualView={issuer:string;organizationId:string;subject:string;edition:number;revision:number;year:number}
+export type TargetGoal={key:string;parent:string|null;result:string;owner:string;baseline:number;target:number;unit:string;source:string;due:string;readings:{event:string;value:number;department:string}[]}
+export type Investment={key:string;goal:string;department:string;mandatory:boolean;costMinor:number;reason:string;risk:number;baseScore:number;perUnit:number;milestone:string;stop:string}
+export type AnnualPlan={year:number;mission:string;framework:string;customer:string;assumption:string;evidence:string;gap:string;currency:string;demand:number;capitalMinor:number;riskLimit:number;goals:TargetGoal[];projects:Investment[]}
+export type PlanSubmission={expectedRevision:number;edition:number;base:number|null;plan:AnnualPlan}
+export type PlanEvaluation={
+  allocations:{key:string;score:number;selected:boolean;reason:string;allocatedMinor:number}[]
+  totals:{goal:string;observed:number|null;events:number;duplicateReports:number;projects:string[]}[]
+  remainingMinor:number;blocked:string[];affectedDepartments:string[]
+}
+export type PlanEdition={version:number;baseline:number;parent:number|null;edition:number;author:string;at:number;authority:DutyGrant[];plan:AnnualPlan;evaluation:PlanEvaluation}
+export type StrategyView=AnnualView&{versions:PlanEdition[]}
