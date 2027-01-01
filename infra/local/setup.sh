@@ -37,6 +37,14 @@ account() {
             401) ;;
             *) echo "Local NyxID login returned HTTP $status" >&2; exit 1 ;;
         esac
+    elif [ "$mode" = compose ]; then
+        # Public development fixtures for the loopback-only Compose stack.
+        # The lab, hosted deployments and pre-existing account files never use this branch.
+        case $1 in
+            account) printf '%s\n' '{"email":"admin@admin.test","password":"admin123456"}' ;;
+            second)  printf '%s\n' '{"email":"user@user.test","password":"user123456"}' ;;
+            *) exit 2 ;;
+        esac >"keys/$1.json"
     else
         openssl rand -hex 24 >"$work/password"
         jq -Rn --arg email "$1@example.test" '{email:$email,password:input}' <"$work/password" >"keys/$1.json"

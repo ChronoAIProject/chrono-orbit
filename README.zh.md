@@ -27,7 +27,7 @@ mise trust
 mise run app-dev
 ```
 
-打开 <http://localhost:5173/zh/> 进入界面工作室。本地 NyxID 在 <http://localhost:3000>，登录和授权仅使用本机测试账号。首次启动自动创建两个账号及 OAuth 客户端。在仓库的 Git 公共目录（`git rev-parse --path-format=absolute --git-common-dir`）下查看 `chrono-app/dev-cluster/keys/account.json` 和 `second.json`。不要提交、上传或打印凭据。
+打开 <http://localhost:5173/zh/> 进入界面工作室。本地 NyxID 在 <http://localhost:3000>，登录和授权仅使用本机测试账号。首次启动本地 Compose 时，模板创建管理员 `admin@admin.test`、普通用户 `user@user.test` 和 OAuth 客户端。默认密码仅供回环地址上的本机演示，不能用于共享环境。重启保留已有账号，独立实验集群仍随机生成密码。在仓库的 Git 公共目录（`git rev-parse --path-format=absolute --git-common-dir`）下查看 `chrono-app/dev-cluster/keys/account.json` 和 `second.json`。不要提交、上传或打印凭据。
 
 运行 `mise run app-dev check` 验收跨副本登录、双账号退出隔离、并发读取和单副本故障恢复。运行 `mise run app-dev down` 停止容器，保留数据库和密钥。[本地集群与数据隔离](infra/chrono-cd/README.zh.md#mongodb)
 

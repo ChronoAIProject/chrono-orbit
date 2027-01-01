@@ -25,7 +25,7 @@ mise trust
 mise run app-dev
 ```
 
-Open <http://localhost:5173>. Local NyxID is at <http://localhost:3000>. First startup creates two local test accounts and a confidential OAuth client. Find `chrono-app/dev-cluster/keys/account.json` and `second.json` under the directory returned by `git rev-parse --path-format=absolute --git-common-dir`. Keep these credentials private and local.
+Open <http://localhost:5173>. Local NyxID is at <http://localhost:3000>. On first startup, local Compose creates an administrator `admin@admin.test`, a regular user `user@user.test` and a confidential OAuth client. The default passwords are public fixtures for loopback-only development. Never reuse them in shared environments. Restarts preserve existing accounts. The isolated lab still generates random passwords. Find `chrono-app/dev-cluster/keys/account.json` and `second.json` under the directory returned by `git rev-parse --path-format=absolute --git-common-dir`. Keep these credentials private and local.
 
 Run `mise run app-dev check` to verify cross-replica sign-in, account isolation at logout, concurrent reads and single-replica recovery. Run `mise run app-dev down` to stop containers and retain data and keys. [Local cluster and isolation](infra/chrono-cd/README.md#mongodb)
 
