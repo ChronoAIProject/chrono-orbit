@@ -97,6 +97,7 @@
   "dispatchFeedback": "Feedback",
   "dispatchSubmissionUsage": "Submission usage (excluding review)",
   "dispatchUnknownCost": "Cost unknown",
+  "dispatchUnconfirmedTokens": "Usage unconfirmed. Counts may be defaults",
   "dispatchTokens": "Input / output tokens",
   "dispatchCostSource": "Cost source (millionths of the workspace billing unit)",
   "dispatchReceipt": "Workflow receipt",

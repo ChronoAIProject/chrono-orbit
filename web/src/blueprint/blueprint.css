@@ -308,6 +308,10 @@
 .bp-studio-content article>button[aria-expanded=true]:not(.primary-button) { background:var(--wash); border-color:var(--line); color:var(--text-accent); }
 .bp-studio .bp-history { margin-block:10px; padding-inline-start:14px; border-inline-start:2px solid var(--line); }
 .bp-history details + details { border-top:1px solid var(--line); }
+.bp-history .bp-slots { clear:both; margin-block:14px; }
+.bp-history .bp-slots dt, .bp-review-note strong { display:flex; gap:6px; align-items:center; font-size:13px; color:var(--text-accent); font-weight:600; margin-bottom:6px; }
+.bp-history .bp-slots dd, .bp-review-note { line-height:1.75; overflow-wrap:anywhere; }
+.bp-review-note { background:var(--wash); border-radius:10px; padding:12px 14px; margin-block:12px; font-size:14px; }
 .bp-studio aside code { display:block; overflow-wrap:anywhere; }
 
 .bp-studio dt { font-size:12px; color:var(--muted); }

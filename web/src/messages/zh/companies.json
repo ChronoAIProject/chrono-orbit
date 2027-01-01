@@ -97,6 +97,7 @@
   "dispatchFeedback": "退改意见",
   "dispatchSubmissionUsage": "本次交稿用量（不含复核）",
   "dispatchUnknownCost": "费用待核",
+  "dispatchUnconfirmedTokens": "用量待核，记录可能为默认值",
   "dispatchTokens": "输入 / 输出用量（Token）",
   "dispatchCostSource": "费用来源（工作区计费单位的百万分之一）",
   "dispatchReceipt": "流程回执",

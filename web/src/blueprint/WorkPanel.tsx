@@ -3,12 +3,12 @@ import { ChartMap } from '../ChartMap'
 import { chartHistory, compareStructure, organizationChart } from '../chart'
 import type { Chart, ChartView, StructureItem } from '../chart'
 import type { CompanyDetail } from '../companies'
-import { readDelivery, submissionCost } from '../dispatch'
+import { readDelivery, submissionCost, submissionTokens } from '../dispatch'
 import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useRef, useState } from 'react'
 import { History as HistoryIcon, GitCompareArrows, ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal, Undo2, ClipboardCheck, CircleX, Play, Timer, Hourglass,
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
-import { workFlows, workInputs, workRequest, studioViews, studioRequest, changedPaths, formatField } from './client'
+import { workFlows, workInputs, workRequest, studioViews, studioRequest, changedPaths, formatField, traceOutcome } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field } from './client'
 
 type Props = {
@@ -323,15 +323,27 @@ function Values({view, values, layout = studioLayout(view)}: {
 }
 
 export function History({rows, view, t, chartCopy}: HistoryProps) {
-  const [reading, setReading] = useState(false)
-  return <div className="bp-history">
-    {studioLayout(view)?.kind === 'Table' && <button type="button" aria-pressed={reading} onClick={()=>setReading(!reading)}>
-      <FileText size={14}/>{reading ? t.deskTable : t.deskReading}</button>}
+  const panel = useRef<HTMLDivElement>(null)
+  const [preference, setPreference] = useState<boolean>()
+  const [narrow, setNarrow] = useState(false)
+  const layout = studioLayout(view)
+  const table = layout?.kind === 'Table'
+  const columns = view.columns.length
+  useEffect(() => {
+    if (!panel.current || !table || preference != null) return
+    const observer = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width < columns * 200))
+    observer.observe(panel.current)
+    return () => observer.disconnect()
+  }, [table, columns, preference])
+  const reading = table && (preference ?? narrow)
+  return <div className="bp-history" ref={panel}>
+    {table && <button type="button" aria-pressed={reading} onClick={()=>setPreference(!reading)}>
+      {reading ? <LayoutDashboard size={14}/> : <FileText size={14}/>}{reading ? t.deskTable : t.deskReading}</button>}
     {rows.slice().reverse().map(row => <details key={row.review} open={row.verdict === 'approve'}>
       <summary>#{row.fence} · {row.verdict === 'approve' ? chartCopy.dispatchApproved : chartCopy.dispatchReturned}</summary>
-      <Values view={view} values={row.selected} layout={reading ? null : studioLayout(view)}/>
-      {row.feedback && <p><strong>{t.studioFeedback}</strong> · {row.feedback}</p>}
-      <p><strong>{chartCopy.dispatchSubmissionUsage}</strong> · {chartCopy.dispatchTokens} · {row.inputTokens ?? '—'} / {row.outputTokens ?? '—'}</p>
+      <Values view={view} values={row.selected} layout={reading ? null : layout}/>
+      {row.feedback && <div className="bp-review-note"><strong><ClipboardCheck size={15}/>{t.studioFeedback}</strong>{row.feedback}</div>}
+      <p><strong>{chartCopy.dispatchSubmissionUsage}</strong> · {chartCopy.dispatchTokens} · {submissionTokens(row, chartCopy)}</p>
       <p>{chartCopy.dispatchCostSource} · {submissionCost(row, chartCopy)}</p>
       <small>{row.review}</small>
     </details>)}
@@ -927,7 +939,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
             <p>{t.workFields} · {request.fields.join(' · ')}</p>
             <p>{t.workSkill} · {request.skill} / {request.skillVersion}</p>
             <code>{run.id}</code>
-            {run.trace.map((x,i) => <p key={i}>{x.step} · {x.outcome} · {new Date(x.at * 1000).toLocaleString()}</p>)}
+            {run.trace.map((x,i) => <p key={i}>{x.step} · {traceOutcome(t, x.outcome)} · {new Date(x.at * 1000).toLocaleString()}</p>)}
             {artifact && <>
               <p>{t.workReviewed} · {artifact.holder} → {artifact.reviewer}</p>
               <p>{t.workProof} · {artifact.run} / {artifact.fence} / {artifact.approval}</p>

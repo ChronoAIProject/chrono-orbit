@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ListChecks } from 'lucide-react'
 import { CompanyError } from './companies'
 import type { CompanyDetail } from './companies'
-import { dispatches, readDelivery, submissionCost } from './dispatch'
+import { dispatches, readDelivery, submissionCost, submissionTokens } from './dispatch'
 import type { Delivery, Operation, Queue } from './dispatch'
 
 type Props = { company: CompanyDetail; t: Record<string, string>; reload: () => void }
@@ -107,7 +107,7 @@ export function DispatchPanel({ company, t, reload }: Props) {
                 <div><dt>{t.dispatchAuthor}</dt><dd>{s.holder} · {s.run}</dd></div>
                 <div><dt>{t.dispatchReviewer}</dt><dd>{s.reviewer} · {s.review}</dd></div>
                 {s.feedback && <div><dt>{t.dispatchFeedback}</dt><dd>{s.feedback}</dd></div>}
-                <div><dt>{t.dispatchTokens}</dt><dd>{s.inputTokens ?? '—'} / {s.outputTokens ?? '—'}</dd></div>
+                <div><dt>{t.dispatchTokens}</dt><dd>{submissionTokens(s, t)}</dd></div>
                 <div><dt>{t.dispatchCostSource}</dt><dd>{submissionCost(s, t)}</dd></div>
               </dl>
             </section>)}

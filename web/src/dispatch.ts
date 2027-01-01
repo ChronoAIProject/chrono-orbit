@@ -47,6 +47,13 @@ export type Submission = {
   reviewer: string; verdict: 'approve' | 'request_changes'; feedback: string | null
   inputTokens: number | null; outputTokens: number | null; spendSource: string; spendMicros: number | null
 }
+// Missing counters also round-trip as a pair of zeros. Keep the observed
+// numbers, but don't present those defaults as evidence of zero usage.
+export function submissionTokens({inputTokens, outputTokens}: Pick<Submission, 'inputTokens' | 'outputTokens'>, t: Record<string, string>) {
+  const counts = (inputTokens ?? '—') + ' / ' + (outputTokens ?? '—')
+  return inputTokens === 0 && outputTokens === 0 ? t.dispatchUnconfirmedTokens + ' · ' + counts : counts
+}
+
 // Only Guild's two reported sources can establish a charge, including zero.
 export function submissionCost(row: Pick<Submission, 'spendSource' | 'spendMicros'>, t: Record<string, string>) {
   const {spendSource, spendMicros} = row

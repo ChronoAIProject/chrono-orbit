@@ -2,7 +2,7 @@ import { Effects } from './Effects'
 import { DecisionEditor, DecisionHistory } from './Decision'
 import { useEffect, useState } from 'react'
 import { ArrowRight, GitBranch, Play, Plus, Trash2 } from 'lucide-react'
-import { stepRule, newWorkflow, workflowStart } from './client'
+import { stepRule, newWorkflow, workflowStart, traceOutcome } from './client'
 import type { Change, FlowAction, FlowBook, FlowGraph, FlowInput, FlowNode, FlowRun, FlowSample, FlowSignal, FlowTrigger,
   FlowVersion, SampleEvent, StepKind, StepRule } from './client'
 
@@ -85,7 +85,7 @@ function Timeline({ t, run, graph, book, onSignal, preview, revoke }: {
     <h3>{state} · {frame.step}</h3>
     <p>{t.cost} {run.spentMinor} · {t.flow_starts} {run.starts} {run.reason && field(t, run.reason)}</p>
     {run.paused.length > 0 && <p role="alert">{t.held} · {run.paused.join(' → ')}</p>}
-    <ol>{run.trace.map((e, i) => <li key={i}><b>{e.version ? 'v' + e.version : t.trace} · {e.step}</b> {field(t, e.outcome)}
+    <ol>{run.trace.map((e, i) => <li key={i}><b>{e.version ? 'v' + e.version : t.trace} · {e.step}</b> {traceOutcome(t, e.outcome)}
       <small>{e.author} {date(e.at)}</small></li>)}</ol>
     {run.decisions.map(d=><DecisionHistory t={t} record={d} key={d.binding.activation} table={a?.table} send={onSignal} revoke={preview ? undefined : revoke}/>)}
     {run.reports.map(r => <p key={r.ticket}>{r.ticket} · {r.state} · {r.evidence}</p>)}

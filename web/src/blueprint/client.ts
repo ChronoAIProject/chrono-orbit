@@ -260,6 +260,14 @@ type WorkBinding = {
   artifact?: { id: string; source: { id: string; version: number; fields: string[] }
     holder: string; reviewer: string; run: string; fence: number; approval: string }
 }
+export function traceOutcome(t: Record<string, string>, outcome: string) {
+  if (outcome.startsWith('guild:')) {
+    const status = outcome.slice(6).toLowerCase()
+    return status === 'failed' ? t.studioFailed : t['studioStatus_' + status] ?? t.flow_guild
+  }
+  return t['flow_' + outcome] ?? outcome
+}
+
 export type FlowRun = {
   author: string; work?: WorkBinding
   decisions: DecisionRecord[]
