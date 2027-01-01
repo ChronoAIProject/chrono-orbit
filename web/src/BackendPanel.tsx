@@ -41,6 +41,7 @@ export function BackendPanel({ employee, t, reload }: Props) {
     if (view && !view.pending && !retry) void run({ requestId: crypto.randomUUID(), expectedRevision: view.revision, change })
   }
   const plan = view?.registration
+  const latest = view?.moves.at(-1)
   const gap = view?.unavailable[protocol]
   return <details className="employee-key-editor backend-panel">
     <summary><Server size={17} />{t.beTitle}<ChevronDown size={18} /></summary>
@@ -107,11 +108,44 @@ export function BackendPanel({ employee, t, reload }: Props) {
               sourceRevision: plan.source.revision })}>{t.beMove}</button>
           </> : <p>{t.beOther}</p>)}
       </section>}
-      {view.moves.map(item => <article key={item.command.requestId}>
+      {latest && !view.pending && protocol === 'guildNative' && <section className="staff-summary">
+        <h3>{t.beVerifyTitle}</h3>
+        <p>{t.beVerifyHint}</p>
+        <p>{t.beRuntime} · <code>{latest.after.runtimeId}</code> · #{latest.after.revision}</p>
+        <form className="employee-fields" autoComplete="off" onSubmit={event => {
+          event.preventDefault()
+          const workId = String(new FormData(event.currentTarget).get('workId')).trim()
+          save({ kind: 'verifyWork', movement: latest.command.requestId, workId })
+        }}>
+          <label>{t.beTicket}<input required name="workId" pattern="wrk_[0-7][0-9a-hjkmnp-tv-z]{25}" placeholder="wrk_…" /></label>
+          <button className="primary-button">{t.beVerify}</button>
+        </form>
+      </section>}
+      {view.moves.slice().reverse().map(item => <article key={item.command.requestId}>
         <strong>{new Date(item.observedAt * 1000).toLocaleString()} · #{item.after.revision}</strong>
         <p><code>{item.before.source.runtimeId}</code> → <code>{item.after.runtimeId}</code></p>
         <p>{item.after.externalId} · <code>{item.after.agentId}</code></p>
-        {item.work.map(w => <p key={w.id}><code>{w.id}</code> · {w.status} · #{w.revision} · {w.fence ?? '—'} · {w.history.length}</p>)}
+        {view.checks.filter(c => c.command.change.movement === item.command.requestId).reverse().map(c =>
+          <section className="staff-summary" key={c.command.requestId}>
+            <strong>{t['beWork_' + c.status]} · {new Date(c.observedAt * 1000).toLocaleString()}</strong>
+            <p><code>{c.command.change.workId}</code> #{c.workRevision} · <code>{c.runId}</code></p>
+            <p>{t.beOrder} · <code>{c.moveSequence}</code> → <code>{c.claimSequence}</code>
+              {c.submissionSequence && <> → <code>{c.submissionSequence}</code></>}</p>
+            <dl className="backend-grid">
+              <div><dt>{t.beFence}</dt><dd>{c.fence}</dd></div>
+              <div><dt>{t.bePercent}</dt><dd>{c.progress == null ? '—' : c.progress + '%'}</dd></div>
+              <div><dt>{t.beFields}</dt><dd>{c.checkedFields ?? '—'}</dd></div>
+              <div><dt>{t.beTokens}</dt><dd>{c.inputTokens ?? '—'} / {c.outputTokens ?? '—'}</dd></div>
+              <div><dt>{t.be_cost}</dt><dd>{c.spendMicros == null ? t.be_unknown : c.spendMicros + ' μ · ' + c.spendSource}</dd></div>
+            </dl>
+            <p>{t.beLimits}</p>
+          </section>)}
+        {item.work.map(w => <div key={w.id}>
+          <p><code>{w.id}</code> · {w.status} · #{w.revision} · {w.fence ?? '—'} · {w.history.length}</p>
+          {w.arrival && <p>{t.beArrival} · <code>{w.arrival.runId}</code> · {t.beOrder}
+            {' '}<code>{w.arrival.moveSequence}</code> → <code>{w.arrival.claimSequence}</code>
+            {w.arrival.submissionSequence && <> → <code>{w.arrival.submissionSequence}</code></>}</p>}
+        </div>)}
       </article>)}
     </fieldset>}
   </details>

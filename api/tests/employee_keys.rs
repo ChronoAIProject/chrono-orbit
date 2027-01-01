@@ -12,6 +12,7 @@ pub(super) struct Fixture {
     all: bool,
     broad_actions: bool,
     pause: Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>,
+    pub(super) pause_scope: Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>,
     reject: bool,
     personal: bool,
     disabled: bool,
@@ -56,6 +57,11 @@ pub(super) fn routes(state: Arc<Mutex<Authority>>) -> Router {
     .route("/api/v1/api-keys/{key}/operations",get(move |Path(key):Path<String>|{
         let operations=operations.clone();
         async move{
+            let pause=operations.lock().unwrap().employee.pause_scope.take();
+            if let Some(pair)=pause {
+                pair.0.notify_one();
+                pair.1.notified().await;
+            }
             let lock=operations.lock().unwrap();
             let allowed=!lock.employee.denied;
             let broad=lock.employee.broad_actions;
@@ -138,6 +144,9 @@ fn update(key: &str, service: &str, request: &str, revision: i64) -> Value {
         "change":{"kind":"assign","grant":{"keyId":key,"access":[{"serviceId":service,"endpointIds":[ENDPOINT]}],
             "validUntil":now()+3600,"maxCostMinor":100}}})
 }
+pub(super) fn assignment() -> Value {
+    update(FIRST_KEY, REQUEST, REQUEST, 0)
+}
 fn sync(revision: i64) -> Value {
     json!({"issuer":ISSUER,"subject":FOUNDER,"revision":revision})
 }
@@ -162,7 +171,7 @@ async fn employee_key_identity_matrix_rotation_and_revocation() {
     let colleague = target(COLLEAGUE);
     let guild = format!("{path}/guild");
     let gate = format!("{path}/check");
-    let input1 = update(FIRST_KEY, REQUEST, REQUEST, 0);
+    let input1 = assignment();
     expect(&app, M::PUT, &path, &founder, input1.clone(), 404).await;
     expect(
         &app,

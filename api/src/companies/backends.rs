@@ -8,6 +8,9 @@ use axum::extract::rejection::JsonRejection;
 use mongodb::bson;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod work;
+use work::{CheckedWork, WorkObservation};
+
 type Target = (String, String, String);
 const BAD: ApiError = ApiError(StatusCode::UNPROCESSABLE_ENTITY, "invalid_backend");
 const LOST: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "backend_unconfirmed");
@@ -37,14 +40,24 @@ const CAPABILITIES: [&str; 10] = [
 enum BackendAction {
     Register {
         protocol: String,
+        #[serde(rename = "runtimeId")]
         runtime_id: String,
+        #[serde(rename = "witnessId")]
         witness_id: String,
+        #[serde(rename = "runId")]
         run_id: String,
+        #[serde(rename = "profileVersion")]
         profile_version: i64,
         required: Vec<String>,
     },
+    VerifyWork {
+        movement: String,
+        #[serde(rename = "workId")]
+        work_id: String,
+    },
     Move {
         registration: String,
+        #[serde(rename = "sourceRevision")]
         source_revision: i64,
     },
 }
@@ -75,6 +88,8 @@ struct WorkProof {
     run_id: Option<String>,
     revision: i64,
     history: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arrival: Option<WorkObservation>,
 }
 #[derive(Clone, Serialize, Deserialize, PartialEq, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -110,6 +125,9 @@ struct Ledger {
     pending: Option<BackendCommand>,
     moves: Vec<MoveReceipt>,
     registrations: Vec<BackendCommand>,
+    #[serde(default)]
+    #[schema(required = true)]
+    checks: Vec<CheckedWork>,
 }
 /// Static limitations of the integration shipped in Orbit, never claims about a live deployment.
 #[derive(Serialize, ToSchema)]
@@ -201,6 +219,8 @@ struct Agent {
     #[serde(default)]
     key_ids: Vec<String>,
     #[serde(default)]
+    keys: Vec<serde::de::IgnoredAny>,
+    #[serde(default)]
     resources: Vec<Value>,
     #[serde(default)]
     supports: Vec<String>,
@@ -243,12 +263,19 @@ struct Run {
     fence: i64,
     spend_source: Option<String>,
     usage: Usage,
+    progress: Option<Progress>,
+}
+#[derive(Deserialize)]
+struct Progress {
+    percent: Option<u8>,
 }
 #[derive(Deserialize)]
 struct Usage {
+    input_tokens: Option<i64>,
+    output_tokens: Option<i64>,
     spend_micros: Option<i64>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Work {
     id: String,
     workspace_id: String,
@@ -341,6 +368,16 @@ impl Agent {
     }
 }
 impl Context<'_> {
+    // verus-boundary 3f68136b5c9aa0b97e89142d9fb879d91d209d30957339102378cf972b3b7bb5 A local assignment or an unsettled delivery can precede Guild visibility. Read the exact employee journal without dispatching or settling a key operation.
+    async fn credentials_clear(&self, a: &Agent) -> Result<bool> {
+        let closed =
+            employee_keys::closed(self.app, self.account, self.org, self.ws, self.agent).await?;
+        Ok(policy::credentials_clear(
+            closed,
+            a.key_ids.len(),
+            a.keys.len(),
+        ))
+    }
     // verus-boundary f0c499ec238b065cb1320f20efc31b3220321319808b8362904008bb71bf9bbf Read the exact active workspace and identity using a current browser-only grant.
     async fn personal(&self) -> Result<Guild<'_>> {
         let guild = Guild::personal(self.app, self.account)?;
@@ -404,7 +441,7 @@ impl Context<'_> {
         }
         Ok(r)
     }
-    // verus-boundary 792ab259292a80c14a2325a2f2361ed5422c1dba64c9362dac91e16e4a9d6767 Record the complete involved-item set, fences and ordered history references. An unproven external effect or prior claim on open work prevents a transfer.
+    // verus-boundary 50bda60b131df1e663da74a6ba0987c0c85bb69d7f1b5f7e8454e8bb30dfce82 Record the complete involved-item set, fences and ordered history references. An unproven external effect or prior claim on open work prevents a transfer.
     async fn history(&self, g: &Guild<'_>) -> Result<(Vec<WorkProof>, bool)> {
         let items = pages::<Work>(
             g,
@@ -446,9 +483,7 @@ impl Context<'_> {
             history.sort();
             if history.is_empty()
                 || history.windows(2).any(|w| w[0] == w[1])
-                || history
-                    .iter()
-                    .any(|v| v.len() != 19 || !v.bytes().all(|b| b.is_ascii_digit()))
+                || history.iter().any(|v| !policy::sequence(v.as_bytes()))
             {
                 return Err(LOST);
             }
@@ -459,13 +494,14 @@ impl Context<'_> {
                 run_id: i.run_id,
                 revision: i.revision,
                 history,
+                arrival: None,
             })
         }
         work.sort_by(|a, b| a.id.cmp(&b.id));
         Ok((work, safe))
     }
 
-    // verus-boundary 8bfa09f72d455457ba2a351f33cc7aaa4f63a29ee5e92f6830b20caa49d9a74f The independent probe must live on the requested runtime, hold both scopes now and supply a completed Guild receipt. Unverified features never become permissions.
+    // verus-boundary 948a8b7cd58df6fba04cf5a22539f6e57979d2ce120413614e2fba05c699d9e7 The independent probe must live on the requested runtime, hold both scopes now and supply a completed Guild receipt. Unverified features never become permissions.
     async fn inspect(&self, g: &Guild<'_>, input: &BackendCommand) -> Result<Registration> {
         let BackendAction::Register {
             runtime_id,
@@ -548,7 +584,7 @@ impl Context<'_> {
         if let Some(gap) = unavailable().get(protocol.as_str()) {
             blockers.push(gap.blocker.into());
         }
-        if !source.key_ids.is_empty() {
+        if !self.credentials_clear(&source).await? {
             blockers.push("credentials".into())
         }
         if !source.skills.is_empty() {
@@ -619,7 +655,7 @@ impl Context<'_> {
             Err(_) => Err(LOST),
         }
     }
-    // verus-boundary b41e4e6e63bdf2a992c3a77e49af02afaf66bdffbffb2ccffd6d87afba275c12 Reconcile only by observation of the same worker, an exact next binding revision and unchanged work histories. Neither an old key nor a lost response authorizes a resend.
+    // verus-boundary ab053aca8052815907d1835fc4b1c306384d3c6364329054f684e92163eabd14 Reconcile only by observation of the same worker, an exact next binding revision and unchanged history through the move. Later claims must be proven separately. Neither an old key nor a lost response authorizes a resend.
     async fn reconcile(&self, g: &Guild<'_>, v: &mut Ledger) -> Result<()> {
         let before = v.registration.as_ref().ok_or(LOST)?;
         let BackendAction::Register {
@@ -646,17 +682,20 @@ impl Context<'_> {
         let Ok(a) = self.employee(g, self.agent).await else {
             return Ok(());
         };
-        let Ok((work, safe)) = self.history(g).await else {
+        let Ok((mut work, safe)) = self.history(g).await else {
             return Ok(());
+        };
+        let same = if work == before.work {
+            safe && a.active_runs == 0
+        } else {
+            self.arrivals(g, &a, &before.work, &mut work).await.is_ok()
         };
         if !policy::confirmed(
             a.id == before.source.agent_id
                 && a.external_id == before.source.external_id
                 && a.access == before.source.access,
-            safe && work == before.work,
+            same,
             &a.runtime_id == runtime_id
-                && a.active_runs == 0
-                && a.key_ids.is_empty()
                 && a.skills.is_empty()
                 && a.resources.is_empty()
                 && a.supports.is_empty(),
@@ -678,6 +717,11 @@ impl Context<'_> {
             return Ok(());
         }
         g.verify_workspace(self.org, self.ws).await?;
+        // A grant admitted before the move could have committed while Guild was responding.
+        // Keep the original intent and receipts intact until both sides are clear.
+        if !self.credentials_clear(&a).await? {
+            return Ok(());
+        }
         let command = v.pending.take().ok_or(LOST)?;
         v.moves.push(MoveReceipt {
             command,
@@ -688,7 +732,7 @@ impl Context<'_> {
         });
         self.commit(v).await
     }
-    // verus-boundary f756f428379d2f9162ceb8e3048aa2f36e09ebd9706efeb11f30e8c2d60379f8 Re-probe an explicit registration before reserving a move. On replay an existing pending intent takes only the read-back path, even if the old binding remains visible.
+    // verus-boundary 455a7eb21c7d956185eec11114efb89aaeaff692403766b1265c3722fe507bce Re-probe an explicit registration before reserving a move. On replay an existing pending intent takes only the read-back path, even if the old binding remains visible.
     async fn apply(&self, v: &mut Ledger, input: BackendCommand) -> Result<()> {
         if input.subject != self.account.subject
             || input.issuer != self.account.issuer
@@ -701,6 +745,7 @@ impl Context<'_> {
             .registrations
             .iter()
             .chain(v.moves.iter().map(|m| &m.command))
+            .chain(v.checks.iter().map(|c| &c.command))
             .find(|c| c.request_id == input.request_id)
         {
             return if prev == &input { Ok(()) } else { Err(STALE) };
@@ -712,17 +757,30 @@ impl Context<'_> {
             .registration
             .as_ref()
             .is_some_and(|r| r.command.subject == input.subject);
-        let registered = matches!(input.change, BackendAction::Register { .. });
+        let needs_plan = matches!(input.change, BackendAction::Move { .. });
         if !policy::fresh(
             v.pending.is_some(),
-            registered || v.registration.is_some(),
-            registered || same_person,
+            !needs_plan || v.registration.is_some(),
+            !needs_plan || same_person,
             v.revision,
             input.expected_revision,
         ) {
             return Err(STALE);
         }
         match &input.change {
+            BackendAction::VerifyWork { movement, work_id } => {
+                let moved = v
+                    .moves
+                    .last()
+                    .filter(|m| &m.command.request_id == movement)
+                    .ok_or(STALE)?;
+                let observation = self.verify_work(&g, &moved.after, work_id, None).await?;
+                v.checks.push(CheckedWork {
+                    command: input,
+                    observation,
+                });
+                self.commit(v).await
+            }
             BackendAction::Register { .. } => {
                 let plan = self.inspect(&g, &input).await?;
                 g.verify_workspace(self.org, self.ws).await?;
@@ -765,6 +823,9 @@ impl Context<'_> {
                 }
                 staffing::movable(self.app, self.account, self.org, self.ws, self.agent).await?;
                 g.verify_workspace(self.org, self.ws).await?;
+                if !self.credentials_clear(&live).await? {
+                    return Err(STALE);
+                }
                 v.pending = Some(input);
                 self.commit(v).await?;
                 // Guild does not define If-Match for this POST. Even a 200 alone is not a binding proof.
@@ -780,6 +841,8 @@ impl Context<'_> {
     paths(read, update),
     components(schemas(
         BackendView,
+        CheckedWork,
+        WorkObservation,
         ProtocolGap,
         BackendCommand,
         BackendAction,
@@ -849,7 +912,7 @@ async fn read(
 ) -> Result<Json<BackendView>> {
     handle(&app, &headers, &Method::GET, target, None).await
 }
-/// Register a witnessed native target or confirm a move in person. Repeating a pending command reconciles without resending.
+/// Register a native target, confirm a move or check existing work after a move in person. verifyWork only reads Guild and records the observed progress, output shape and metering. No business acceptance or billing. A pending move reconciles without resending.
 #[utoipa::path(put,path="/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/backend",operation_id="updateEmployeeBackend",
  security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String,Path),("workspace"=String,Path),("agent"=String,Path)),request_body=BackendCommand,
  responses((status=200,body=BackendView),(status=401,description="Sign in"),(status=403,description="Requires manager authority, personal grant for changes"),(status=404,description="Unavailable"),(status=409,description="Changed or not transferable"),(status=422,description="Invalid registration"),(status=503,description="Unconfirmed, recover original request")))]
