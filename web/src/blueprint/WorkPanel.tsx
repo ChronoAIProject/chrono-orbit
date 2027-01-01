@@ -487,7 +487,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       }
     }} title={target.label + " · " + id}>{target.label}<ArrowUpRight size={14}/></button>
   }
-  const name = (id: string) => current?.nodes.find(n => n.id === id)?.label ?? id
+  const name = (id: string) => current?.nodes.find(n => n.id === id)?.label ??
+    (chart === undefined ? '…' : '…' + id.slice(-6))
   const movement = (status: string) => status === 'failed' ? t.studioFailed : t['studioStatus_' + status] ?? status
   function recordLink(v: StudioView, id: string, label: string, short = false) {
     if (!company || company.subject !== subject || v.rows.filter(r => r.id === id).length !== 1 ||
@@ -627,7 +628,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       </div>
       <div className="desk-next">
         <h2>{recent.length ? t.deskWaiting : t.deskLatest}</h2>
-        {!attention.length && <p>{t.deskNoData}</p>}
+        {!attention.length && <section className="desk-placeholder"><ClipboardCheck size={28}/><span>{t.deskNoData}</span></section>}
         {attention.map(r => {
           const a = r.work?.artifact
           const target = views.find(v => v.rows.some(row => row.origin === r))
@@ -687,9 +688,14 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           }} />}
           {node && <button onClick={()=>highlight('')}>{t.deskClear}</button>}
           <small>{chartCopy.chartActive} · {new Date(chart.at * 1000).toLocaleString()} · {t.studioMapHint}</small>
-        </> : <p>{chart === undefined ? t.loading : chart === null ? chartCopy.chartUnknown : chartCopy.chartNone}</p>}
+        </> : <section className="desk-placeholder">
+          <Network size={38} aria-hidden="true" />
+          <span>{chart === undefined ? t.loading : chart === null ? chartCopy.chartUnknown : chartCopy.chartNone}</span>
+          {chart && company?.role === 'admin' && <a href={companyHref.split('#')[0] + '#chart'}>
+            {chartCopy.chartTitle}<ArrowUpRight size={15}/></a>}
+        </section>}
       </details>
-      {team && <p>{t.deskHint}</p>}
+      {team && current && <p>{t.deskHint}</p>}
       {!team && <div>
       {missingRecord ? <p role="status" className="bp-problems">{t.studioMissingRecord}</p> :
         !view ? <section><h2>{t.studioEmpty}</h2><p>{t.workNeed_model}</p>
@@ -765,7 +771,10 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       <header><h2><Inbox size={17}/>{t.studioTrail}</h2>
         {!jobs && <button onClick={()=>openPage('jobs')}>{t.deskAllActivity}<ArrowUpRight size={14}/></button>}</header>
       {queue === null && <p role="status">{chartCopy.dispatch_unconfirmed}</p>}
-      {!mine.length && <p>{t.workEmpty}</p>}
+      {!mine.length && <section className="desk-placeholder">
+        <div aria-hidden="true"><Layers3/><ArrowRight size={17}/><Users/><ArrowRight size={17}/><FileText/></div>
+        <span>{t.workEmpty}</span>
+      </section>}
       {!visible.length && !!mine.length && <p>{t.deskUnmatched}</p>}
       {visible.map(run => {
         const { request, artifact } = run.work!

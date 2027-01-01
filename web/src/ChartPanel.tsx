@@ -12,6 +12,13 @@ const lifetime = { from: 0, until: null }
 type Group = keyof Chart
 
 export function ChartPanel({ company, t, reload }: Props) {
+  const panel = useRef<HTMLDetailsElement>(null)
+  useEffect(() => {
+    if (location.hash === '#chart' && panel.current) {
+      panel.current.open = true
+      panel.current.scrollIntoView({block:'start'})
+    }
+  }, [])
   const [view, setView] = useState<ChartView>()
   const [chart, setChart] = useState(empty)
   const [at, setAt] = useState('')
@@ -131,7 +138,7 @@ export function ChartPanel({ company, t, reload }: Props) {
       {chart[group].map((_, i) => render(group, i))}
     </section>
 
-  return <details className="employee-keys chart-panel" aria-busy={busy} onToggle={event => {
+  return <details id="chart" ref={panel} className="employee-keys chart-panel" aria-busy={busy} onToggle={event => {
     if (event.target === event.currentTarget && event.currentTarget.open && !view && !pending) void run()
   }}>
     <summary><Network size={19} />{t.chartTitle}<ChevronDown size={18} /></summary>

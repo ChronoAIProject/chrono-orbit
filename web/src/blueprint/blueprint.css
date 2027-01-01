@@ -402,3 +402,8 @@
   .desk-hop>svg { flex-basis:30px; transform:rotate(90deg); }
   .desk-route .desk-hop button:not(.primary-button) { gap:4px; padding:10px 12px; }
 }
+
+.desk-placeholder { display:grid; justify-items:center; align-content:center; gap:12px; min-height:134px; margin-top:15px; padding:16px; text-align:center; background:var(--wash); border-radius:9px; border:1px dashed #d8dae7; color:var(--muted); font-size:13px; }
+.desk-placeholder > div { display:flex; gap:14px; align-items:center; }
+.desk-placeholder svg { color:#9687d9; }
+.desk-placeholder span { max-width:32ch; }
