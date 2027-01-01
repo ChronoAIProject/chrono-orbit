@@ -281,6 +281,17 @@ mise run app-dev lab-down
 
 在 `summer_jobs.log` 中沿发货单 42 的 HTTP 202 回执读到 `Unknown`，再核对恢复后的 `Completed` 和原打印凭据。中断时有 `interrupted pending=1`，接管后应有 `shipment=42 labels=1 pending=0`。检查两条 `ack=failed` 记录，运行中一条还应有 `read_failure=true`。最后核对 `backlog=32 effects=32 pending=0`。本地 Redis 主节点开启追加日志（AOF），没有副本。CI 另提供拒绝写入和未开启 AOF 的两个独立实例。
 
+## 核对发布证据
+
+[#81](https://github.com/ChronoAIProject/chrono-orbit/issues/81) 的复验起点是 [#98 候选](https://github.com/ChronoAIProject/chrono-orbit/actions/runs/53077057496) 与 [dev 落地](https://github.com/ChronoAIProject/chrono-orbit/actions/runs/53077980591)。两次检查成功，发布和部署均跳过。没有生产验收结论。以下顺序对应 [#1 技能登记](https://github.com/ChronoAIProject/chrono-orbit/issues/1#issuecomment-8266238795) 中的六项。
+
+1. **verify · 双端。** 按方法、路径和操作 ID 对照网页动作、原始声明与 NyxID 实际发现结果。用同一主体、组织、资源和时间分别核对允许、拒绝、过期和跨公司时的字段、错误、落库效果和原键回执。8b2478b 的 API 和 Web 源码树与 6bba935 相同。该样本声明 78 项，发现 72 项。组织权限读写、代理声明选项、服务账号动作授权读写、删除讨论主题共六项未发现。按 [catalog.rs](https://github.com/ChronoAIProject/chrono-orbit/blob/6bba9350553beb56f3dece901bbc66fe6e9cce85/api/src/catalog.rs#L180-L228) 核实安全方案，不能据此放宽本人要求。
+2. **verify · 实现。** 例如章程从网页 `Governance.tsx` 经 `client.ts` 或 `getOrbitGovernance`、`commitOrbitGovernance` 到 [governance.rs](https://github.com/ChronoAIProject/chrono-orbit/blob/6bba9350553beb56f3dece901bbc66fe6e9cce85/api/src/blueprint/governance.rs#L452-L548)。对照 `charter_terms`、`resolution_ready`、`valid_edition` 在 `verify.blueprint` 下的契约与调用。核对计票、发布时间、生效前后读回及拒绝时没有新增版本。逐函数看原始证明、错误实现的失败结果和实际调用。单列外部命令模拟、真实数据库与正式身份及执行器联调。
+3. **ship-change · 版本。** 核对第一父 1e9ff7b、第二父 9df0e4e、临时合并 f64879b 与落地 6bba935。后两者树均为 `7f4b18d7338b68e9ee27ae5a1b6f7abc32aac9b8`。在两次 Actions 归档对照摘要、`check.json`、两端登记、43 个变更路径、计划及 34 个操作的结果和输出。另核镜像、部署、实际服务摘要和业务回执。#99 的 369c30c 单列。
+4. **interrogate · 先验拒绝。** 离线复算[原汇总表达式](https://github.com/ChronoAIProject/chrono-orbit/blob/6bba9350553beb56f3dece901bbc66fe6e9cce85/.github/workflows/publish.yml#L162-L180)。对 `select`、`files`、Web、API 成功且仅 spec 未选并跳过的输入，分别将文件检查改成失败、API 改成跳过，`jq -e` 都退出 1。恢复输入后分别附上遗漏 #36、回执版本为 1e9ff7b、授权失效、只有截图的业务证据，四次都退出 0。第 81 行另拒绝手动候选与事件提交不符。汇总没有检查上述四类业务证据，任一缺口都应保留未验。
+5. **ship-change · 保全。** 交付方按版本在受控目录保留脱敏输入、预期、响应、独立回读、差异和摘要清单。先校验清单，再沿操作 ID、函数与作业序号追到原件。两次 CI 归档于 2027-04-01 UTC 到期，有未决项时提前移交必要原件。验收与复盘完成且保全解除后清理。公仓不放身份、私有样本或原始环境。
+6. **verify · 跨版本与恢复。** 用隔离副本让旧写者读取含新字段的最新版本，再写无关变更，核对 `market` 和 `settlements` 完整保留或写入被拒。另测陈旧版本被拒。旧 [storage.rs](https://github.com/ChronoAIProject/chrono-orbit/blob/1e9ff7b7c061df0fedab2c4c49202414262aa88f/api/src/blueprint/storage.rs#L231-L283) 按修订号替换整份文档，读新写旧可能抹掉未知字段。#99 增加的 `improvements` 和 `reports` 也需核对。保留故障前后原键账务、授权、工单、运行和外部效果的双向对账。单节点多副本、离线恢复及双公司短测各自只支持对应结论。生产放流、完整故障矩阵与规定规模的持续负载分别取证。
+
 ## 读懂结果
 
 用 `git rev-parse --path-format=absolute --git-common-dir` 定位 Git 公共目录。进入其下的 `chrono-app/reliability/`，以命令打印的本次目录为准。
