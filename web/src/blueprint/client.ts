@@ -50,7 +50,63 @@ export type Instance = {
   record: RecordInput
   history: { revision: number; author: string; transition: string; state: string }[]
 }
+type MarketStamp = { revision: number; actor: string; at: number }
+type Purpose = 'marketing' | 'service'
+type Stage = 'nurture' | 'qualified' | 'handoff' | 'lost'
+type Assignment = { owner: string; due: number; evidence: string }
+type Channel = { purpose: Purpose; channel: string }
+export type MarketAction =
+  | ({ kind: 'capture'; customer: string; instance: string; segment: string; campaign: string | null } & Assignment)
+  | ({ kind: 'separate'; customer: string; target: string; instance: string } & Assignment)
+  | ({ kind: 'advance'; customer: string; stage: Stage } & Assignment)
+  | ({ kind: 'consent'; customer: string; evidence: string; until: number | null } & Channel)
+  | ({ kind: 'queue'; customer: string } & Channel)
+  | { kind: 'simulate'; customer: string; queued: number }
+  | { kind: 'measure'; from: number; until: number }
+
+export type MarketBook = {
+  customers: {
+    key: string
+    sources: (Assignment & { stamp: MarketStamp; instance: string; version: number; customer: string; segment: string; campaign: string | null })[]
+    steps: (Assignment & { stamp: MarketStamp; stage: Stage })[]
+    permissions: (Channel & { stamp: MarketStamp; evidence: string; until: number | null })[]
+    messages: (Channel & { stamp: MarketStamp; permission: number; status: 'queued' | 'suppressed' | 'simulated'; decision: MarketStamp | null })[]
+  }[]
+  corrections: { stamp: MarketStamp; customer: string; target: string; instance: string; evidence: string }[]
+  reports: { stamp: MarketStamp; from: number; until: number; cohort: string[]; converted: number; conversionBps: number | null
+    credits: { customer: string; qualification: number; campaign: string | null; basisPoints: number }[] }[]
+}
+
+export function marketAction(form: FormData): MarketAction {
+  const field = (name: string) => String(form.get(name) ?? '').trim()
+  const time = (name: string) => {
+    const seconds = Date.parse(field(name) + 'Z') / 1000
+    if (!Number.isSafeInteger(seconds) || seconds < 0) throw new BlueprintError('market_conflict', 422)
+    return seconds
+  }
+  const kind = field('kind')
+  const customer = field('customer')
+  const instance = field('instance')
+  const evidence = field('evidence')
+  const assignment = () => ({ owner: field('owner'), due: time('due'), evidence })
+  if (kind === 'measure') return { kind, from: time('from'), until: time('until') }
+  if (kind === 'capture') return { kind, customer, instance, ...assignment(), segment: field('segment'), campaign: field('campaign') || null }
+  if (kind === 'separate') return { kind, customer, instance, ...assignment(), target: field('target') }
+  const stage = field('stage')
+  if (kind === 'advance' && (stage === 'qualified' || stage === 'handoff' || stage === 'lost' || stage === 'nurture'))
+    return { kind, customer, stage, ...assignment() }
+  const purpose = field('purpose')
+  if (purpose === 'service' || purpose === 'marketing') {
+    const channel = field('channel')
+    if (kind === 'queue') return { kind, customer, purpose, channel }
+    if (kind === 'consent' || kind === 'withdraw')
+      return { kind: 'consent', customer, purpose, channel, evidence, until: kind === 'withdraw' ? null : time('until') }
+  }
+  throw new BlueprintError('market_conflict', 422)
+}
+
 export type Workspace = {
+  market: MarketBook
   templates: TemplateBook
   workflows: FlowBook
   revision: number
@@ -61,6 +117,7 @@ export type Workspace = {
   views: { key: string; counts: Record<string, number>; rows: { id: string; state: string; values: Record<string, unknown> }[] }[]
 }
 export type Change =
+  | { kind: 'market'; action: MarketAction }
   | { kind: 'flow'; action: FlowAction }
   | { kind: 'template'; action: TemplateAction }
   | { kind: 'requestPlan'; request: PlanRequest }

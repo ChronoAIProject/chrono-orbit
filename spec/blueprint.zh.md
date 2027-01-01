@@ -480,3 +480,30 @@ verify.blueprint 新增 period_open、journal_terms、journal_unique、voucher_b
 | 5 | openchrono:deploy-local、openchrono:ship-change | 本树发现、合成身份双端同值、越组织 404、失效 401、降权 403、冲突 409，Chrome 回放部分核销、挂账、待冲销和应付恢复。真实 NyxID、联合多副本、真实金融机构及生产未验 |
 
 verify.blueprint 证明 pay_request、pay_approval、pay_dispatch、pay_match、pay_clear、charge_allowed、cash_due、remaining_due、statement_status、cash_forecast。移除独立审批条件的变异违反后置条件。数据库原子写、时钟、既有凭证映射与模拟银行序列化依赖运行时和行为测试。应用不验证人工录入凭据的外部真实性。
+
+第四公司在 8436a9f 的补证覆盖上表前四项的合成流程。r101 到 r153，代理和网页读回同值。原八张凭证保留，共二十张凭证，逐张借贷平衡，合计 8930。七笔流水无差异。工资 300 只申请，退款和退票分别恢复 500、1000。未接入真实银行。
+
+## #50 线索与商机
+
+同一位客户在甲公司同意接收服务消息，不能据此让乙公司排队营销。公司管理员从已有业务记录登记访谈证据、分群、活动、负责人及跟进期限。在蓝图的“线索与商机”页和 getOrbitBlueprint / commitOrbitBlueprint 共用公司级权限、预期修订和原请求键。读写入口为公司下的 blueprint，写入 change.kind 为 market，action 如下。只用合成代号，时间为 UTC 秒。拒绝实际外发，负责人代号只记录分工，不授予身份或数据权限。
+
+```text
+已发布版本的实例 --> capture 按公司内客户代号归并
+  |-- separate 纠错 --> 留原始来源及修订，作废旧许可，拆出的客户从培育开始
+  |-- consent 授予或撤回 --> queue 按当前目的和渠道检查
+  |     |-- 同一许可仍有效 --> simulate 仅记录模拟结果
+  |     +-- 撤回、替换、失效 --> 拒绝模拟，重新授权不恢复旧队列
+  +-- advance 记录证据与期限 --> 合格 --> 另一人接手
+        |-- 丢单 --> 停止营销排队，重新培育
+        +-- measure 固定窗口 --> 首次合格和来源分配
+```
+
+| 验收 | 技能 | 判法 |
+| --- | --- | --- |
+| 1 | openchrono:verify | 每个实例只引用一次。三个来源合并为一个客户，另一个工作区同名客户不变。每个来源保存原负责人和期限，后到的来源不能改变现有跟进安排。拆出后不继承许可，两侧均需新授权 |
+| 2 | openchrono:interrogate | 仅最新的同渠道、同用途许可有效，到期秒即拒。撤回传 until=null，模板升级期间仍允许撤回。两端并发写按同一修订竞争。同键重放不能恢复已抑制的消息，服务类独立检查 |
+| 3 | openchrono:implement | 步骤保留操作主体、负责人、期限及依据。按首次登记时间在左闭右开窗口内的客户计算，窗口内多次合格只计首次。空样本比率未知。拆出客户按纠错时刻入组。已生成报告固定在原修订，后续可用纠正后的来源另算 |
+| 4 | openchrono:verify | 首次合格前的不同活动各占一份，同一活动只算一次。每位合格客户共 10000 基点，向下取整的余数及缺失来源单列未知。移走唯一合格前来源不能把功劳转给后来活动 |
+| 5 | openchrono:verify、app-frameworks、frontend-design、openchrono:deploy-local | 双端核租户、当前角色、同键异参、过期和撤回。市场数据不进入模板导出。使用合成数据，真实外发和生产条件待验 |
+
+verify.blueprint 验证录入、拆分、许可截止、阶段转换、窗口、商机比率和份额守恒。数据库写入、身份、时钟和来源集合投影由工作区行为及双端测试核对。重点反例见 blueprint_market、blueprint_upgrades 与 blueprint_channels。

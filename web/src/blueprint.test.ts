@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { foundingTerms, blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, workflowExample, workflowStart, sourceRevision, migrationPlan, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
+import { marketAction, foundingTerms, blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, workflowExample, workflowStart, sourceRevision, migrationPlan, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
 import type { Pending, Version, Workspace } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
 
@@ -491,4 +491,29 @@ test('settlement recovery is the same order and key, never a new bank instructio
     await assert.rejects(c.settlement(2027),/account_changed/)
     view[field]=before
   }
+})
+
+test('market actions keep the exact scope and UTC seconds and never infer a grant from an empty expiry', () => {
+  const form = new FormData()
+  for(const [k,v] of Object.entries({kind:'consent', customer:'alpha', purpose:'service', channel:'mail', evidence:'ref'})) form.set(k,v)
+  assert.throws(()=>marketAction(form), BlueprintError)
+  form.set('until','2027-01-01T00:00:01')
+  const expected = { kind:'consent', customer:'alpha', purpose:'service', channel:'mail', evidence:'ref', until:1798761601 }
+  assert.deepEqual(marketAction(form),expected)
+  form.set('kind','withdraw')
+  assert.deepEqual(marketAction(form),{...expected,until:null})
+  form.set('kind','queue')
+  assert.deepEqual(marketAction(form),{kind:'queue',customer:'alpha',purpose:'service',channel:'mail'})
+  form.set('kind','measure')
+  form.set('from','2026-12-31T23:59')
+  assert.deepEqual(marketAction(form),{kind:'measure',from:1798761540,until:1798761601})
+})
+test('capture preserves missing campaign and separation requires another customer without transferring consent', () => {
+  const f=new FormData()
+  const fields={customer:'buyer',owner:'anne',instance:'src',evidence:'interview'}
+  for(const [k,v] of Object.entries({...fields,kind:'capture',segment:'design',due:'2027-01-01T00:00',purpose:'marketing'}))f.set(k,v)
+  assert.deepEqual(marketAction(f),{...fields,kind:'capture',segment:'design',due:1798761600,campaign:null})
+  f.set('kind','separate')
+  f.set('target','new')
+  assert.deepEqual(marketAction(f),{...fields,kind:'separate',target:'new',due:1798761600})
 })

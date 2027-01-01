@@ -359,3 +359,18 @@ fn field_rename_preserves_values_and_latest_template_is_the_next_ancestor() {
     assert_eq!(report.definition.objects[0].label, "our team");
     assert_eq!(report.definition.objects[0].fields[0].label, "updated");
 }
+
+#[test]
+fn market_withdrawal_is_allowed_during_a_template_rollout() {
+    let mut w = setup(1);
+    let id = w.instances[0].id.clone();
+    change(&mut w,json!({"kind":"market","action":{"kind":"capture","instance":id,"customer":"alpha","segment":"trial","owner":"sales","due":crate::identity::now()+3600,"evidence":"interview"}})).unwrap();
+    let mut consent = json!({"kind":"market","action":{"kind":"consent","customer":"alpha","channel":"mail","purpose":"marketing","evidence":"optin","until":crate::identity::now()+3600}});
+    change(&mut w, consent.clone()).unwrap();
+    let plan = candidate(&mut w, incoming(), &["map"]);
+    stage(&mut w, &plan);
+    assert!(change(&mut w, consent.clone()).is_err());
+    consent["action"]["until"] = Value::Null;
+    consent["action"]["evidence"] = json!("optout");
+    change(&mut w, consent).unwrap();
+}

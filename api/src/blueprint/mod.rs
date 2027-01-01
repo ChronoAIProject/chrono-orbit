@@ -21,7 +21,12 @@ use desk::*;
 #[path = "../../tests/blueprint_desk.rs"]
 mod desk_tests;
 mod dispatch;
+mod market;
+use market::*;
 mod effect;
+#[cfg(test)]
+#[path = "../../tests/blueprint_market.rs"]
+mod market_tests;
 use crate::budget::EffectFunding;
 use effect::*;
 mod accounting;
@@ -458,6 +463,7 @@ async fn preview_upgrade(
     ControlPlan,DutyChoice,DutyRule,DutyGrant,DutyRole,DutyNeed,DutyFacts,BusinessObject,ControlAction,ControlCommand,ControlView,DutyCase,DutyStep,DispositionStage,ControlBook,StopTarget,StopOrder,Emergency,Recovery,Exposure,Obligation,
     Level,Limit,BallotChoice,Holding,Assembly,Procedure,Article,Charter,Governance,Edition,Motion,Elector,ProxyVote,Ballot,Count,Minute,Resolution,ExecutionTask,Proposal,GovernanceAction,GovernanceCommand,GovernanceView,
     DeskRequest,DeskSnapshot,DeskBook,DeskLayout,Panel,Agenda,Assignment,FollowUp,InboxNote,Activity,ActivityStep,
+    MarketAction,MarketBook,MarketStamp,Customer,Acquisition,ConsentRecord,LeadStage,LeadStep,Separation,Outreach,Purpose,MessageState,Funnel,CreditShare,
     EffectRequest,EffectFunding,EffectPhase,Provider,EffectStep,EffectIntent,Attempt,EffectProof,
     DecisionTable,DecisionRow,Predicate,FactTest,Verdict,Seat,Delegation,DecisionBinding,DecisionAnswer,DecisionStatus,DecisionRecord,DecisionReply,
     FlowSample,SampleEvent,FlowBook,FlowVersion,FlowGraph,FlowNode,FlowAction,FlowInput,Limits,Action,Branch,Trigger,JoinMode,

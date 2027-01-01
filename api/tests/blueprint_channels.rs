@@ -2733,3 +2733,101 @@ async fn blueprint_payable_approval_send_inquiry_and_bounce_use_three_identities
     println!("settlement bounce {result}");
     app.store.db.drop().await.unwrap()
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_market_cannot_deliver_after_a_cross_channel_withdrawal() {
+    let (app, _provider, role, _, _, _) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let url = format!("/api/v1/companies/{ORG}/blueprint");
+    let mut source = Value::Null;
+    for (i,change) in [
+    json!({"kind":"draft","definition":graph()}),
+    json!({"kind":"publish","draft":1}),
+    json!({"kind":"create","version":2,"record":{"object":"brief","values":{"title":"synthetic"}}}),
+ ].into_iter().enumerate(){
+   source=expect(&app,M::POST,&url,&keyed(web(),&format!("source-{i}")),json!({"expectedRevision":i,"change":change}),200).await["instance"].clone();
+ }
+    let cmd = |rev, action: Value| json!({"expectedRevision":rev,"change":{"kind":"market","action":action}});
+    let input = cmd(
+        3,
+        json!({"kind":"capture","customer":"sample","instance":source,"segment":"studio","evidence":"interview-1","campaign":"spring","owner":"sales","due":now()+3600}),
+    );
+    let contact = |kind: &str| json!({"kind":kind,"customer":"sample","purpose":"marketing","channel":"mail"});
+    let mut grant = contact("consent");
+    grant["until"] = json!(now() + 60);
+    grant["evidence"] = json!("permit-1");
+    let mut withdraw = contact("consent");
+    withdraw["evidence"] = json!("withdraw-1");
+    for (i, body) in [
+        input.clone(),
+        cmd(4, grant.clone()),
+        cmd(5, contact("queue")),
+        cmd(6, withdraw),
+        cmd(7, grant),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = format!("market-{i}");
+        let [first, second] = if i % 2 == 0 {
+            [web(), proxy()]
+        } else {
+            [proxy(), web()]
+        };
+        let saved = expect(&app, M::POST, &url, &keyed(first, &key), body.clone(), 200).await;
+        assert_eq!(
+            saved,
+            expect(&app, M::POST, &url, &keyed(second, &key), body, 200).await
+        );
+    }
+    let delivery = cmd(8, json!({"kind":"simulate","customer":"sample","queued":6}));
+    for h in [web(), proxy()] {
+        expect(&app, M::POST, &url, &keyed(h, "out"), delivery.clone(), 409).await;
+    }
+    let a = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
+    assert_eq!(
+        a,
+        expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await
+    );
+    assert_eq!(a["revision"], 8);
+    assert_eq!(
+        a["market"]["customers"][0]["messages"][0]["status"],
+        "suppressed"
+    );
+    let mut changed = input.clone();
+    changed["change"]["action"]["campaign"] = json!("other");
+    expect(
+        &app,
+        M::POST,
+        &url,
+        &keyed(proxy(), "market-0"),
+        changed,
+        409,
+    )
+    .await;
+    for h in [web(), proxy()] {
+        expect(
+            &app,
+            M::POST,
+            &url.replace(ORG, OTHER),
+            &keyed(h, "outside"),
+            input.clone(),
+            404,
+        )
+        .await;
+    }
+    *role.lock().unwrap() = "member";
+    for h in [web(), proxy()] {
+        expect(
+            &app,
+            M::POST,
+            &url,
+            &keyed(h, "market-0"),
+            input.clone(),
+            403,
+        )
+        .await;
+    }
+    app.store.db.drop().await.unwrap();
+}
