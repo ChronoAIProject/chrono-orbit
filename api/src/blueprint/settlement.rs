@@ -816,9 +816,17 @@ impl Ledger<'_> {
     fn bank_key(&self, order: i64) -> Document {
         doc! {"issuer":self.issuer,"organization":self.organization,"order":order}
     }
-    // verus-boundary c6e4a6eab8eb0a50849665234b81a9321358380b141ad6a1890e509f4e7b7ae8 Binds the majority acknowledged intent and current mandate to effect_send and inserts the synthetic result for inquiry.
+    // verus-boundary 936e6050bd3311c063a871b9a5d4d6e4cab637c9488c7533023262327026bea5 Joins the synthetic debit to the current ledger and lifecycle guards before writing its independent bank receipt.
     pub(super) async fn simulate_bank(&self, id: i64, revision: i64) -> Outcome<()> {
         let w = self.load().await?;
+        self.insert_simulated("orbitSyntheticBank", true, w.revision, false, || {
+            self.bank_record(&w, id, revision)
+        })
+        .await
+    }
+
+    // verus-boundary 72141b6b9e33f31789c285895814e56f9427009142583c4ed65a157df6e1458a Map the original send revision, live approval chain and clock to effect_send and encode the exact scoped statement.
+    fn bank_record(&self, w: &Workspace, id: i64, revision: i64) -> Outcome<Document> {
         let p = w
             .settlements
             .iter()
@@ -861,11 +869,7 @@ impl Ledger<'_> {
         })
         .map_err(|_| Failure::Unavailable)?;
         record.insert("_id", self.bank_key(id));
-        self.store
-            .durable_collection("orbitSyntheticBank")
-            .insert_one(record)
-            .await?;
-        Ok(())
+        Ok(record)
     }
     // verus-boundary 4ff272163d015bb4b3c1d611a2627d6d344008b66a5c78f2226aa298fa3d3f44 Reads the original tenant-scoped synthetic bank document for effect_proof comparison.
     pub(super) async fn bank_proof(&self, id: i64) -> Outcome<Option<BankProof>> {
@@ -963,7 +967,7 @@ pub(super) async fn settlement_read(
 #[utoipa::path(post,path="/api/v1/companies/{organization}/blueprint/settlements",operation_id="commitOrbitSettlements",
  params(("organization"=String,Path),("Idempotency-Key"=String,Header)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),request_body=SettlementCommand,
  responses((status=200,body=Receipt),(status=403,description="No mandate"),(status=404,description="Unknown source"),(status=409,description="Unmatched or pending"),(status=422,description="Malformed input"),(status=503,description="Unconfirmed")))]
-// verus-boundary 9cf6610a58d15ca1670646cc4106824bfcb8be8903e8e8cd2803832eb1dd6a8c Verifies the current account, resolves original proof and dispatches only the confirmed fresh write.
+// verus-boundary 747f1bd3e75e33549e0b902bda42e9846d3d963b62a0fb66e250672cd40aaf24 Verifies the current account, resolves original proof and dispatches only the confirmed fresh write.
 pub(super) async fn settlement_write(
     State(a): State<App>,
     Path(org): Path<String>,
@@ -987,19 +991,17 @@ pub(super) async fn settlement_write(
             at: now(),
         },
     )?;
-    if matches!(
+    let new_work = matches!(
         cmd.action,
         SettlementAction::Request { .. } | SettlementAction::Send { .. }
-    ) {
-        db.admit_command(key, &data).await?;
-    }
+    );
     let proof = match cmd.action {
         SettlementAction::Probe { order } => db.bank_proof(order).await?,
         _ => None,
     };
     let mut send = None;
     let (receipt, fresh) = db
-        .transact_fresh(key, &data, |w| {
+        .transact_fresh(key, &data, new_work, |w| {
             if let SettlementAction::Send { order, .. } = cmd.action {
                 send = Some(order)
             }

@@ -570,12 +570,12 @@ struct PlanQuery {
     wait: Option<bool>,
 }
 
-/// Read the requesting administrator's job. wait=true opens one bounded MongoDB change stream.
+/// Read the requesting administrator's job. wait=true waits once for completion or browser session end.
 #[utoipa::path(get,path="/api/v1/companies/{organization}/blueprint/plans/{id}",operation_id="getOrbitPlan",
  params(("organization"=String, Path, description="Bound organization UUID"),("id"=i64,Path,description="requestPlan receipt revision"),("wait"=Option<bool>,Query,description="Wait once up to 90s for completion")),
  security(("NyxIDProxy"=[]),("BrowserSession"=[])),
  responses((status=200,body=PlanWork),(status=401,description="Personal sign-in required"),(status=403,description="Administrator required"),(status=404,description="No visible request"),(status=503,description="Wait unavailable. Keep the request number.")))]
-// verus-boundary edaf041811c28bac176f8579d57c8cd57dcda67b3ef187ebe4cdb71ce4e20f2b Performs company authorization before a scoped read and rechecks account identity after the stream wait permitted by policy::readable_job.
+// verus-boundary 2f5d1e6a93fcd9cfeafeef343fa81ba695644f9a5c63d597950f7152adcbc94f Races the authenticated browser invalidation signal with the scoped wait allowed by policy::readable_job. Rechecks Manage and same_account after the wait before reading the result.
 async fn plan_work(
     State(a): State<App>,
     Path((org, id)): Path<(String, i64)>,
@@ -592,7 +592,16 @@ async fn plan_work(
         return Err(Failure::Auth(crate::invalid("immediate_read_required")));
     }
     if wait {
-        scope.wait_once(id).await?;
+        // Watch the exact session before waiting for a draft. A logout doesn't
+        // modify the blueprint, and a proxy assertion cannot be reused here.
+        let end = crate::auth::browser_invalidation(&a, &h)
+            .await
+            .map_err(Failure::Auth)?;
+        tokio::select! {
+            biased;
+            error = end => return Err(Failure::Auth(error)),
+            ready = scope.wait_once(id) => ready?,
+        }
         let current = companies::authorize(&a, &h, &Method::GET, &org, CompanyAction::Manage)
             .await
             .map_err(Failure::Auth)?;

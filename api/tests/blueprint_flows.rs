@@ -590,3 +590,103 @@ fn daily_future_starts_follow_a_new_publication_and_hold_on_incompatible_form() 
     assert!(w.workflows.schedules[0].paused);
     assert!(w.workflows.next_due().is_none());
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn clock_must_not_launch_a_slot_across_pause_or_resume() {
+    use super::effect_tests::{Cut, Interruption, INTERRUPT};
+    use futures_util::TryStreamExt;
+    use mongodb::bson::doc;
+    use std::sync::Arc;
+    let uri = std::env::var("TEST_MONGODB_STREAM_URI")
+        .or_else(|_| std::env::var("TEST_MONGODB_URI"))
+        .unwrap();
+    let mut observed = Vec::new();
+    for resume in [false, true] {
+        let env = crate::Settings::from([
+            ("MONGODB_URI".into(), uri.clone()),
+            (
+                "MONGODB_DATABASE".into(),
+                format!("clock_gate_{}", instance_id()),
+            ),
+        ]);
+        let app = crate::Application::new(
+            serde_json::from_str(include_str!("../../app.config.json")).unwrap(),
+            &env,
+        )
+        .await
+        .unwrap();
+        let tenant = scope(&app);
+        let due = crate::identity::now() - 1;
+        tenant.transact("schedule",b"daily",|w|{
+            let mut g=graph(0);
+            g["triggers"]=json!(["daily"]);
+            let v=publish(w,g,None);
+            let receipt=apply(w,"admin",json!({"kind":"schedule","version":v,"calendar":{"zone":"UTC","first":"2099-01-01","days":1,"hour":5,"minute":30},"input":input(5)}))?;
+            w.workflows.schedules[0].slots=vec![due];
+            Ok(receipt)
+        }).await.unwrap();
+        assert_eq!(tenant.load().await.unwrap().next_wake(), Some(due));
+        let cut = Arc::new(Interruption {
+            at: Cut::BeforeJournal,
+            reached: Default::default(),
+            resume: Default::default(),
+        });
+        let mut changed = app
+            .store
+            .durable_collection("orbitBlueprints")
+            .watch()
+            .pipeline(vec![
+                doc! {"$match":{"documentKey._id":tenant.tenant(),"operationType":"replace"}},
+            ])
+            .await
+            .unwrap();
+        let states = app.store.durable_collection("orbitLifecycle");
+        let key = doc! {"issuer":tenant.issuer,"organization":tenant.organization,"year":0_i64};
+        let pause = async {
+            cut.reached.notified().await;
+            states
+                .insert_one(
+                    doc! {"_id":&key,"revision":1_i64,"records":{"mode":"paused","resumed":0_i64}},
+                )
+                .await
+                .unwrap();
+            assert!(!tenant.operating(None).await.unwrap());
+            if resume {
+                states.update_one(doc!{"_id":&key},doc!{"$set":{"revision":2_i64,"records.mode":"active","records.resumed":crate::identity::now() as i64}}).await.unwrap();
+                assert!(tenant.operating(None).await.unwrap());
+            }
+            assert!(!tenant.operating(Some(due)).await.unwrap());
+            cut.resume.notify_one();
+            tokio::select! {
+                event=changed.try_next()=>{event.unwrap().unwrap();},
+                _=cut.reached.notified()=> {
+                    // The conflicted tick can record one skip using the updated gate.
+                    cut.resume.notify_one();
+                    changed.try_next().await.unwrap().unwrap();
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::select! {
+                _=pause=>{},
+                result=INTERRUPT.scope(cut.clone(),clock(&app))=>panic!("clock stopped {result:?}"),
+            }
+        })
+        .await
+        .unwrap();
+        let after = tenant.load().await.unwrap();
+        println!(
+            "scheduled across pause, resume={resume}, revision={}, consumed={}, runs={}",
+            after.revision,
+            after.workflows.schedules[0].consumed,
+            after.workflows.runs.len()
+        );
+        assert_eq!(after.revision, 4);
+        assert_eq!(after.workflows.schedules[0].consumed, 1);
+        assert_eq!(after.next_wake(), None);
+        observed.push(after.workflows.runs.len());
+        app.store.db.drop().await.unwrap();
+    }
+    assert_eq!(observed, vec![0, 0]);
+}

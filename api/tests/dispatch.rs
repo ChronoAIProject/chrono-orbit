@@ -86,6 +86,15 @@ async fn no_public_dispatch_status_or_ticket_and_no_anonymous_receipt() {
 
 const WS: &str = "wsp_01j00000000000000000000000";
 const ITEM: &str = "wrk_01j00000000000000000000009";
+const PARENT: &str = "wrk_01j00000000000000000000007";
+const BLOCKER: &str = "wrk_01j00000000000000000000008";
+
+#[derive(Default, Clone)]
+struct Journal {
+    history: Vec<Value>,
+    runs: Vec<Value>,
+    asks: Vec<Value>,
+}
 
 #[derive(Default)]
 struct Evidence {
@@ -96,6 +105,9 @@ struct Evidence {
         tokio::sync::oneshot::Receiver<()>,
     )>,
     item: Value,
+    journal: Option<Journal>,
+    parent: Option<&'static str>,
+    blockers: Vec<&'static str>,
     review: Option<&'static str>,
     gap: bool,
 }
@@ -115,13 +127,17 @@ fn board(state: Arc<Mutex<Evidence>>) -> Router {
         assert_eq!(item["assignee"]["type"],"department");
         assert_eq!(item["start"],false);
         assert_eq!(item["review"]["type"],"leader");
-        assert_eq!(item["blocked_by"],json!([]));
-        assert!(item.get("parent_id").is_none());
+        assert_eq!(item["blocked_by"],json!(s.blockers));
+        assert_eq!(item.get("parent_id"),s.parent.map(Value::from).as_ref());
         s.post.push((h["idempotency-key"].to_str().unwrap().into(),bytes.to_vec()));
+        if s.parent.is_some_and(|p| s.blockers.contains(&p)){
+            return (StatusCode::CONFLICT,Json(json!({"code":"dependency_cycle"})));
+        }
         if s.item.is_null(){
             item["id"]=json!(ITEM);
             item["workspace_id"]=json!(WS);
             item["revision"]=json!(1);
+            item["revisions_requested"]=json!(0);
             item["status"]=json!("backlog");
             s.item=item;
             return (StatusCode::SERVICE_UNAVAILABLE,Json(Value::Null));
@@ -152,29 +168,67 @@ fn board(state: Arc<Mutex<Evidence>>) -> Router {
     }))
     .route(&format!("{one}/history"),get(move ||async move{
         let s=history.lock().unwrap();
+        if let Some(j)=&s.journal {return Json(json!({"items":j.history}))}
         let states=["backlog","queued","working","in_review","completed"];
         let mut items=vec![json!({"sequence":"0000000000000000001","change":{"type":"created"}})];
         for (i,pair) in states.windows(2).enumerate(){
             if s.item["status"]==pair[0]{break}
             if s.gap && i==1 {continue}
-            items.push(json!({"sequence":format!("{:019}",i+2),"change":{"type":"moved","from":pair[0],"to":pair[1]}}));
+            let cause=["start","claim","submit_for_review","approve"][i];
+            items.push(json!({"sequence":format!("{:019}",i+2),"run_id":(i==1 || i==2).then_some("run_1"),"change":{"type":"moved","from":pair[0],"cause":cause,"to":pair[1]}}));
         }
         items.reverse();
         Json(json!({"items":items}))
     }))
     .route(&format!("{one}/runs"),get(move ||async move{
         let s=runs.lock().unwrap();
+        if let Some(j)=&s.journal {return Json(json!({"items":j.runs}))}
         let items=if s.item["status"]=="completed"{vec![json!({"work_item_id":ITEM,"id":"run_1","holder":{"id":"worker","type":"agent"},"usage":{"input_tokens":87,"output_tokens":37,"spend_micros":0},"spend_source":"unknown","fence":1,"state":"submitted","result":s.item["result"]})]}else{vec![]};
         Json(json!({"items":items}))
     }))
     .route("/v1/workspaces/{workspace}/asks",get(move |axum::extract::Query(query):axum::extract::Query<HashMap<String,String>>|async move{
         assert_eq!(query["state"],"answered");
         assert_eq!(query["work_item_id"],ITEM);
+        if let Some(j)=&state.lock().unwrap().journal {return Json(json!({"items":j.asks}))}
         let items=state.lock().unwrap().review.map(|by|json!({"id":"ask_1","work_item_id":ITEM,"state":"answered",
         "body":{"kind":"review","round":1,"run_id":"run_1"},"answer":{"kind":"review","verdict":"approve"},
         "answered_by":{"id":by,"type":"member"},"answered_at":"2026-12-01T12:00:00Z"})).into_iter().collect::<Vec<_>>();
         Json(json!({"items":items}))
     }))
+}
+
+async fn publish(app: &App, h: &HeaderMap, parent: Option<&str>, blockers: &[&str]) {
+    departments::assign(app, h).await;
+    let root = format!("{DIRECTORY}/{A}/blueprint");
+    let graphs: Value = serde_json::from_str(include_str!("blueprint_flows.json")).unwrap();
+    let mut graph = graphs[9].clone();
+    let node = &mut graph["nodes"][0]["action"];
+    node["role"] = json!("p0");
+    node["parent"] = json!(parent);
+    node["blockers"] = json!(blockers);
+    node["completed"] = json!("customer");
+    graph["nodes"].as_array_mut().unwrap().push(json!({
+        "key":"customer","costMinor":0,
+        "action":{"kind":"wait","event":"customer","seconds":600,"next":"done","timeout":"late"}
+    }));
+    let actions = [
+        json!({"kind":"save","graph":graph}),
+        json!({"kind":"publish","draft":1}),
+        json!({"kind":"start","trigger":"manual","key":"article","input":{"amountMinor":1,"values":{"brief":"synthetic"}},"version":2}),
+    ];
+    for (i, action) in actions.into_iter().enumerate() {
+        let mut headers = h.clone();
+        headers.insert("idempotency-key", format!("dispatch-{i}").parse().unwrap());
+        expect(
+            app,
+            M::POST,
+            &root,
+            &headers,
+            json!({"expectedRevision":i,"change":{"kind":"flow","action":action}}),
+            200,
+        )
+        .await;
+    }
 }
 
 #[tokio::test]
@@ -188,35 +242,11 @@ async fn lost_guild_responses_use_one_key_and_require_intact_independent_review(
     let mut app = replica(&server, &db).await;
     Arc::get_mut(&mut app).unwrap().guild_origin = Some(external.url.clone());
     let h = login(&app, FOUNDER).await;
-    departments::assign(&app, &h).await;
+    publish(&app, &h, None, &[]).await;
     let root = format!("{DIRECTORY}/{A}/blueprint");
     let path = discovered_path(&app, "put", "syncCompanyDispatch")
         .await
         .replace("{organization}", A);
-    let graphs: Value = serde_json::from_str(include_str!("blueprint_flows.json")).unwrap();
-    let mut graph = graphs[9].clone();
-    let node = &mut graph["nodes"][0]["action"];
-    node["role"] = json!("p0");
-    node["parent"] = Value::Null;
-    node["blockers"] = json!([]);
-    let actions = [
-        json!({"kind":"save","graph":graph}),
-        json!({"kind":"publish","draft":1}),
-        json!({"kind":"start","trigger":"manual","key":"article","input":{"amountMinor":1,"values":{"brief":"synthetic"}},"version":2}),
-    ];
-    for (i, action) in actions.into_iter().enumerate() {
-        let mut headers = h.clone();
-        headers.insert("idempotency-key", format!("dispatch-{i}").parse().unwrap());
-        expect(
-            &app,
-            M::POST,
-            &root,
-            &headers,
-            json!({"expectedRevision":i,"change":{"kind":"flow","action":action}}),
-            200,
-        )
-        .await;
-    }
     let delegated = || proxy(FOUNDER, "account:read");
     let q = expect(&app, M::GET, &path, &delegated(), Value::Null, 200).await;
     let mut op = json!({"issuer":ISSUER,"subject":FOUNDER,"key":q["pending"][0]["key"],"chartVersion":2,"workspaceId":WS,"action":"create"});
@@ -292,6 +322,7 @@ async fn lost_guild_responses_use_one_key_and_require_intact_independent_review(
         assert_eq!(s.starts, 1);
         s.item["status"] = json!("completed");
         s.item["revision"] = json!(5);
+        s.item["fence"] = json!(1);
         s.item["result"] = json!({"summary":"reviewed"});
     }
     for (who, gap) in [(None, false), (Some("worker"), false), (Some("lead"), true)] {
@@ -480,8 +511,747 @@ async fn lost_guild_responses_use_one_key_and_require_intact_independent_review(
     app.store.db.drop().await.unwrap();
 }
 
+struct Case {
+    app: App,
+    peer: App,
+    h: HeaderMap,
+    path: String,
+    op: Value,
+    state: Arc<Mutex<Evidence>>,
+    _identity: MockServer,
+    _guild: MockServer,
+}
+
+impl Case {
+    async fn prepared(
+        parent: Option<&'static str>,
+        blockers: Vec<&'static str>,
+        uri: String,
+    ) -> Self {
+        let identity = authority(Default::default()).await;
+        let state = Arc::new(Mutex::new(Evidence {
+            parent,
+            blockers: blockers.clone(),
+            ..Default::default()
+        }));
+        let guild = departments::board_with_work(board(state.clone())).await;
+        let db = format!("dispatch_{}", ObjectId::new());
+        let mut app = replica_at(&identity, &db, uri.clone()).await;
+        let mut peer = replica_at(&identity, &db, uri).await;
+        for node in [&mut app, &mut peer] {
+            Arc::get_mut(node).unwrap().guild_origin = Some(guild.url.clone());
+        }
+        let h = login(&app, FOUNDER).await;
+        publish(&app, &h, parent, &blockers).await;
+        let path = discovered_path(&app, "put", "syncCompanyDispatch")
+            .await
+            .replace("{organization}", A);
+        let pending = expect(&app, M::GET, &path, &h, Value::Null, 200).await;
+        let op = json!({"issuer":ISSUER,"subject":FOUNDER,"key":pending["pending"][0]["key"],
+                            "chartVersion":2,"workspaceId":WS,"action":"create"});
+        Self {
+            app,
+            peer,
+            h,
+            path,
+            op,
+            state,
+            _identity: identity,
+            _guild: guild,
+        }
+    }
+
+    async fn queued(parent: Option<&'static str>, blockers: Vec<&'static str>) -> Self {
+        Self::queued_at(parent, blockers, std::env::var("TEST_MONGODB_URI").unwrap()).await
+    }
+
+    async fn queued_at(
+        parent: Option<&'static str>,
+        blockers: Vec<&'static str>,
+        uri: String,
+    ) -> Self {
+        let mut c = Self::prepared(parent, blockers.clone(), uri).await;
+        for action in ["create", "start"] {
+            c.op["action"] = json!(action);
+            c.sync(&c.app, 503).await;
+            let ticket = c.sync(&c.peer, 200).await;
+            assert_eq!(ticket["ticket"], ITEM);
+            assert_eq!(ticket["blockedBy"], json!(blockers));
+        }
+        c.op["action"] = json!("reconcile");
+        c
+    }
+
+    async fn sync(&self, app: &App, status: u16) -> Value {
+        expect(app, M::PUT, &self.path, &self.h, self.op.clone(), status).await
+    }
+
+    async fn flow(&self, revision: u64) -> Value {
+        let root = format!("{DIRECTORY}/{A}/blueprint");
+        let book = expect(&self.peer, M::GET, &root, &self.h, Value::Null, 200).await;
+        assert_eq!(book["revision"], revision);
+        book["workflows"]["runs"][0].clone()
+    }
+
+    async fn finish(self) {
+        {
+            let s = self.state.lock().unwrap();
+            assert_eq!((s.post.len(), s.starts), (2, 1));
+            assert_eq!(s.post[0], s.post[1]);
+            println!(
+                "dispatch mapping key={} fixed ticket={ITEM} starts={}",
+                self.op["key"], s.starts
+            );
+        }
+        self.app.store.db.drop().await.unwrap();
+    }
+}
+
+#[test]
+fn only_a_live_nonempty_month_can_take_a_trial_guard() {
+    for n in [i64::MIN, -1, 0, i64::MAX] {
+        assert_eq!(rules::trial_guard_revision(true, n), None);
+    }
+    for n in [1, 2, i64::MAX - 1] {
+        assert_eq!(rules::trial_guard_revision(false, n), None);
+        assert_eq!(rules::trial_guard_revision(true, n), Some(n + 1));
+    }
+}
+
+async fn compete(c: &Case, path: &str, cmd: &Value) -> Value {
+    let gate = &rules::AFTER_TRIAL_BOOK;
+    // Both requests have the same prepared target and the same original
+    // month. Even the writer losing the conflict must return that receipt.
+    let wait = || Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    let (left, right) = (wait(), wait());
+    let first = gate.scope(
+        left.clone(),
+        call(&c.app, M::PUT, path, c.h.clone(), cmd.clone()),
+    );
+    let second = gate.scope(
+        right.clone(),
+        call(&c.peer, M::PUT, path, c.h.clone(), cmd.clone()),
+    );
+    let release = async {
+        tokio::join!(left.0.notified(), right.0.notified());
+        left.1.notify_one();
+        right.1.notify_one();
+    };
+    let (a, b, ()) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(first, second, release)
+    })
+    .await
+    .unwrap();
+    println!("same-slot race {} {} / {} {}", a.0, a.2, b.0, b.2);
+    assert_eq!((a.0, b.0), (StatusCode::OK, StatusCode::OK));
+    assert_eq!(a.2, b.2);
+    a.2
+}
+
+async fn late_trial(pause: bool, snapshot: bool) {
+    let uri = if snapshot {
+        std::env::var("TEST_MONGODB_STREAM_URI").or_else(|_| std::env::var("TEST_MONGODB_URI"))
+    } else {
+        std::env::var("TEST_MONGODB_URI")
+    }
+    .unwrap();
+    let c = Case::queued_at(None, vec![], uri).await;
+    let mut j = Journal::queued();
+    j.submit("worker", "reviewed", "approve", "");
+    j.install(&c);
+    let done = c.sync(&c.app, 200).await;
+    let template = discovered_path(&c.app, "put", "updateCompanyTestChannel").await;
+    assert_eq!(
+        template,
+        discovered_path(&c.peer, "get", "getCompanyTestChannel").await
+    );
+    let path = template
+        .replace("{organization}", A)
+        .replace("{key}", done["key"].as_str().unwrap());
+    let budget = format!("{DIRECTORY}/{A}/budget");
+    let monthly = format!("{budget}?period=202701");
+    let post_entry = async |key: &str, command: Value| {
+        let request = json!({"issuer":ISSUER,"subject":FOUNDER,"entry":{"period":202701,"key":key,"command":command}});
+        expect(&c.peer, M::POST, &budget, &c.h, request, 200).await
+    };
+    let close = |reservation: &str| json!({"kind":"settle","reservation":reservation,"amount":0});
+    let month = || expect(&c.peer, M::GET, &monthly, &c.h, Value::Null, 200);
+    let readback = async || {
+        expect(
+            &c.peer,
+            M::GET,
+            &path,
+            &proxy(FOUNDER, "account:read"),
+            Value::Null,
+            200,
+        )
+        .await
+    };
+    let open = json!({"kind":"open","currency":"CNY","limits":{"company":100,"project":100,"department":100,"employee":100,"root":100}});
+    let hold = json!({"kind":"reserve","scope":{"employee":"worker","department":done["departmentId"],"project":"brief","root":ITEM},"amount":10});
+    post_entry("month", open).await;
+    post_entry("hold", hold.clone()).await;
+    let mut cmd = json!({"issuer":ISSUER,"subject":FOUNDER,"action":"prepare","target":{"period":202701,
+        "ticket":ITEM,"serviceId":REQUEST,"approval":done["approval"],"resultDigest":done["resultDigest"]}});
+    let prepared = expect(&c.app, M::PUT, &path, &c.h, cmd.clone(), 200).await;
+    assert_eq!(prepared["count"], 0);
+    assert_eq!(prepared["target"], cmd["target"]);
+    cmd["action"] = json!("deliver");
+    expect(
+        &c.peer,
+        M::PUT,
+        &path,
+        &proxy(FOUNDER, "account:read"),
+        cmd.clone(),
+        403,
+    )
+    .await;
+    expect(&c.peer, M::GET, &path, &HeaderMap::new(), Value::Null, 401).await;
+    let gates = c.peer.store.durable_collection("orbitLifecycle");
+    let id = doc! {"issuer":ISSUER,"organization":A,"year":0_i64};
+
+    let paused = doc! {"_id":&id,"revision":1_i64,"records":{"mode":"paused","resumed":0_i64}};
+    let gate = if snapshot {
+        &rules::AFTER_TRIAL_BOOK
+    } else {
+        &rules::BEFORE_TRIAL_WRITE
+    };
+    let race = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    let (before, (code, _, body)) = {
+        let late = gate.scope(
+            race.clone(),
+            call(&c.app, M::PUT, &path, c.h.clone(), cmd.clone()),
+        );
+        tokio::pin!(late);
+        tokio::select! {
+            _ = race.0.notified()=>{},
+            result = &mut late=>panic!("deliver ended before write {result:?}"),
+        }
+        if pause {
+            gates.insert_one(paused.clone()).await.unwrap();
+        } else {
+            let receipt = post_entry("close", close("hold")).await;
+            assert_eq!(receipt["revision"], 3);
+        }
+        let before = month().await;
+        race.1.notify_one();
+        (before, late.await)
+    };
+    let book = month().await;
+    let read = readback().await;
+    let posts = c
+        .app
+        .store
+        .dispatches()
+        .await
+        .unwrap()
+        .count_documents(doc! {"trial.post":{"$exists":true}})
+        .await
+        .unwrap();
+    println!("snapshot={snapshot} paused={pause} budget={} prepared={prepared} late={code} {body} proxy={read} stored_posts={posts}",book["revision"]);
+    assert_eq!(code, StatusCode::CONFLICT);
+    let reason = match (snapshot, pause) {
+        (false, false) => "test_channel_budget",
+        (false, true) => "company_paused",
+        (true, false) => "dispatch_changed",
+        (true, true) => "lifecycle_changed",
+    };
+    assert_eq!(body["error"], reason);
+    assert_eq!(read, prepared);
+    assert_eq!(posts, 0);
+    assert_eq!(book["revision"], if pause { 2 } else { 3 });
+    assert_eq!(book, before);
+    assert_eq!(
+        gates.find_one(doc! {"_id":&id}).await.unwrap(),
+        pause.then_some(paused)
+    );
+    // The original preparation is still pinned. Restore funding or resume,
+    // then explicitly deliver once. Neither state change posts by itself.
+    if pause {
+        gates
+            .update_one(
+                doc! {"_id":&id},
+                doc! {"$set":{"records.mode":"active","revision":2_i64}},
+            )
+            .await
+            .unwrap();
+    } else {
+        post_entry("new-hold", hold).await;
+    }
+    assert_eq!(
+        expect(&c.app, M::GET, &path, &c.h, Value::Null, 200).await,
+        prepared
+    );
+    let mut funded = month().await;
+    let operating = gates.find_one(doc! {"_id":&id}).await.unwrap();
+    let posted = if snapshot {
+        compete(&c, &path, &cmd).await
+    } else {
+        // Usage changes the accounting revision, but never closes the hold.
+        // A post must record the version actually checked at the write.
+        let deliver = gate.scope(
+            race.clone(),
+            expect(&c.app, M::PUT, &path, &c.h, cmd.clone(), 200),
+        );
+        tokio::pin!(deliver);
+        tokio::select! {
+            _ = race.0.notified()=>{},
+            result = &mut deliver=>panic!("deliver ended before usage {result:?}"),
+        }
+        let active = if pause { "hold" } else { "new-hold" };
+        let usage = post_entry(
+            "meter",
+            json!({"kind":"usage","reservation":active,"unit":"token","quantity":1}),
+        )
+        .await;
+        assert_eq!(usage["revision"], funded["revision"].as_i64().unwrap() + 1);
+        funded = month().await;
+        race.1.notify_one();
+        deliver.await
+    };
+    assert_eq!(posted["count"], 1);
+    assert_eq!(funded, month().await);
+    assert_eq!(operating, gates.find_one(doc! {"_id":&id}).await.unwrap());
+    let slot = c
+        .peer
+        .store
+        .dispatches()
+        .await
+        .unwrap()
+        .find_one(doc! {"trial.post.summary":"reviewed","trial.post.run":run_id(1)})
+        .await
+        .unwrap()
+        .unwrap();
+    let post = slot
+        .get_document("trial")
+        .unwrap()
+        .get_document("post")
+        .unwrap();
+    assert_eq!(post.get_i64("budgetRevision").unwrap(), funded["revision"]);
+    // Even if the acknowledgement is lost, subsequent suspension or settlement
+    // must not hide the completed post or make the slot writable again.
+    if pause {
+        gates
+            .update_one(
+                doc! {"_id":&id},
+                doc! {"$set":{"records.mode":"paused","revision":3_i64}},
+            )
+            .await
+            .unwrap();
+    } else {
+        post_entry("new-close", close("new-hold")).await;
+    }
+    assert_eq!(
+        posted,
+        expect(&c.peer, M::PUT, &path, &c.h, cmd.clone(), 200).await
+    );
+    assert_eq!(posted, readback().await);
+    cmd["target"]["period"] = json!(202702);
+    expect(&c.app, M::PUT, &path, &c.h, cmd, 409).await;
+    println!(
+        "same-key replay after closure={posted} original budgetRevision={}",
+        funded["revision"]
+    );
+    c.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn late_trial_after_settlement() {
+    late_trial(false, false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn late_trial_after_first_pause() {
+    late_trial(true, false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn late_trial_settled_after_transaction_read() {
+    late_trial(false, true).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn late_trial_paused_after_transaction_read() {
+    late_trial(true, true).await;
+}
+
+fn run_id(n: u64) -> String {
+    format!("run_{n:026}")
+}
+
+impl Journal {
+    fn queued() -> Self {
+        Self {
+            history: vec![
+                json!({"sequence":"0000000000000000001","change":{"type":"created"}}),
+                json!({"sequence":"0000000000000000003","change":{"type":"moved","from":"backlog","cause":"start","to":"queued"}}),
+            ],
+            ..Default::default()
+        }
+    }
+
+    fn step(&mut self, cause: &str, to: &str, run: Option<u64>) {
+        let from = &self.history.last().unwrap()["change"]["to"];
+        self.history
+            .push(json!({"sequence":format!("{:019}",self.history.len()*2+1),
+            "run_id":run.map(run_id),"change":{"type":"moved","from":from,"cause":cause,"to":to}}));
+    }
+
+    fn claim(&mut self, worker: &str, state: &str) -> u64 {
+        let n = self.runs.len() as u64 + 1;
+        self.step("claim", "working", Some(n));
+        self.runs.push(
+            json!({"id":run_id(n),"work_item_id":ITEM,"fence":n,"state":state,
+            "holder":{"type":"agent","id":worker},"usage":{},"accepts_guidance":false,
+            "started_at":"2026-12-01T12:00:00Z"}),
+        );
+        n
+    }
+
+    fn submit(&mut self, worker: &str, summary: &str, verdict: &str, feedback: &str) {
+        let n = self.claim(worker, "submitted");
+        self.runs.last_mut().unwrap()["result"] = json!({"summary":summary});
+        self.step("submit_for_review", "in_review", Some(n));
+        let round = self.asks.len() + 1;
+        self.asks.push(json!({"id":format!("ask_{round:026}"),"work_item_id":ITEM,"state":"answered",
+            "body":{"kind":"review","round":round,"run_id":run_id(n)},
+            "answer":{"kind":"review","verdict":verdict,"feedback":feedback},
+            "answered_by":{"type":"member","id":"independent"},"answered_at":"2026-12-01T12:00:10Z"}));
+        self.step(
+            verdict,
+            if verdict == "approve" {
+                "completed"
+            } else {
+                "queued"
+            },
+            None,
+        );
+    }
+
+    fn install(&self, c: &Case) {
+        let mut s = c.state.lock().unwrap();
+        s.item["revision"] = json!(self.history.len());
+        s.item["status"] = self.history.last().unwrap()["change"]["to"].clone();
+        s.item["fence"] = self.runs.last().map_or(Value::Null, |r| r["fence"].clone());
+        s.item["result"] = self
+            .runs
+            .iter()
+            .rev()
+            .find(|r| r["state"] == "submitted")
+            .map_or(Value::Null, |r| r["result"].clone());
+        s.item["revisions_requested"] = json!(self
+            .asks
+            .iter()
+            .filter(|a| a["answer"]["verdict"] == "request_changes")
+            .count());
+        s.item["waiting_for"] = Value::Null;
+        s.item["run_id"] = if s.item["status"] == "working" {
+            self.runs.last().unwrap()["id"].clone()
+        } else {
+            Value::Null
+        };
+        s.journal = Some(self.clone());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn rework_needs_the_first_review_before_advancing_the_flow() {
+    let c = Case::queued(Some(PARENT), vec![BLOCKER]).await;
+    let mut j = Journal::queued();
+    j.submit(
+        "author",
+        "first draft",
+        "request_changes",
+        "supply evidence",
+    );
+    j.submit("successor", "second draft", "approve", "");
+    j.install(&c);
+    c.state
+        .lock()
+        .unwrap()
+        .journal
+        .as_mut()
+        .unwrap()
+        .asks
+        .remove(0);
+    c.sync(&c.app, 503).await;
+    assert_eq!(c.flow(3).await["reports"], json!([]));
+    for defect in [
+        "self_review",
+        "missing_feedback",
+        "duplicate",
+        "round",
+        "review_count",
+        "gap",
+        "not_submitted",
+        "skipped_review",
+        "orphan_review",
+        "claim_swapped",
+    ] {
+        let mut copy = j.clone();
+        match defect {
+            "self_review" => copy.asks[0]["answered_by"] = copy.runs[1]["holder"].clone(),
+            "missing_feedback" => copy.asks[0]["answer"]["feedback"] = json!(" "),
+            "duplicate" => copy.asks.push(copy.asks[0].clone()),
+            "round" => copy.asks[1]["body"]["round"] = json!(1),
+            "gap" => copy.runs[0]["fence"] = json!(2),
+            "not_submitted" => copy.runs[1]["state"] = json!("expired"),
+            "review_count" => (),
+            "orphan_review" => {
+                let mut extra = copy.asks[0].clone();
+                extra["body"]["run_id"] = json!(run_id(3));
+                copy.asks.push(extra);
+            }
+            "claim_swapped" => copy.history[2]["run_id"] = json!(run_id(2)),
+            "skipped_review" => {
+                copy.history.truncate(copy.history.len() - 2);
+                copy.step("submit", "completed", Some(2));
+            }
+            _ => unreachable!(),
+        }
+        copy.install(&c);
+        if defect == "review_count" {
+            c.state.lock().unwrap().item["revisions_requested"] = json!(0);
+        }
+        let error = c.sync(&c.peer, 503).await;
+        assert_eq!(error["error"], "dispatch_unconfirmed");
+        println!("dispatch refused {defect}: {error}");
+    }
+    assert_eq!(c.flow(3).await["reports"], json!([]));
+    c.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn an_old_approval_cannot_stand_in_for_the_latest_claim() {
+    let c = Case::queued(None, vec![]).await;
+    let mut j = Journal::queued();
+    j.submit("author", "first draft", "approve", "");
+    j.install(&c);
+    c.state.lock().unwrap().item["fence"] = json!(2);
+    c.sync(&c.app, 503).await;
+    assert_eq!(c.flow(3).await["reports"], json!([]));
+    c.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn one_edit_can_have_two_fields_at_the_same_guild_sequence() {
+    let c = Case::queued(Some(PARENT), vec![]).await;
+    let mut j = Journal::queued();
+    j.install(&c);
+    for (field, before, after) in [
+        ("priority", json!("normal"), json!("high")),
+        ("labels", json!([]), json!(["article"])),
+    ] {
+        j.history.push(json!({"sequence":"0000000000000000004",
+            "change":{"type":"edited","field":field,"before":before,"after":after}}));
+    }
+    {
+        let mut s = c.state.lock().unwrap();
+        s.item["revision"] = json!(3);
+        s.item["priority"] = json!("high");
+        s.item["labels"] = json!(["article"]);
+        s.journal = Some(j);
+    }
+    let queued = c.sync(&c.app, 200).await;
+    assert_eq!(queued["movements"], json!(["backlog", "queued"]));
+    println!("dispatch accepted two edited fields in sequence 4: {queued}");
+    {
+        let mut s = c.state.lock().unwrap();
+        let journal = s.journal.as_mut().unwrap();
+        journal.history.push(journal.history[2].clone());
+    }
+    c.sync(&c.peer, 503).await;
+    assert_eq!(c.flow(3).await["reports"], json!([]));
+    c.finish().await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn parent_is_not_a_blocker_and_a_guild_cycle_refusal_never_starts_work() {
+    let c = Case::prepared(
+        Some(PARENT),
+        vec![PARENT],
+        std::env::var("TEST_MONGODB_URI").unwrap(),
+    )
+    .await;
+    let conflict = c.sync(&c.app, 409).await;
+    assert_eq!(conflict["error"], "guild_rejected");
+    let q = expect(&c.peer, M::GET, &c.path, &c.h, Value::Null, 200).await;
+    assert!(q["tickets"][0]["ticket"].is_null());
+    assert_eq!(q["pending"][0]["key"], c.op["key"]);
+    assert_eq!(c.flow(3).await["reports"], json!([]));
+    assert_eq!(c.state.lock().unwrap().starts, 0);
+    println!("dispatch cycle refusal {conflict} starts=0");
+    c.app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn waiting_and_unsuccessful_exits_follow_the_published_branch() {
+    for (cause, status, exit) in [
+        ("permanent_failure", "failed", "failure"),
+        ("reject", "rejected", "revise"),
+        ("cancel", "canceled", "closed"),
+    ] {
+        let c = Case::queued(None, vec![BLOCKER]).await;
+        let mut j = Journal::queued();
+        if cause == "permanent_failure" {
+            j.claim("author", "failed");
+        } else {
+            if cause == "cancel" {
+                j.claim("author", "submitted");
+                j.runs[0]["result"] = json!({"summary":"not reviewed"});
+                j.step("submit_for_review", "in_review", Some(1));
+                j.install(&c);
+                let reviewing = c.sync(&c.app, 200).await;
+                assert_eq!(reviewing["status"], "in_review");
+                assert!(reviewing["receipt"].is_null());
+                j.step("no_reviewer", "waiting", None);
+            } else {
+                j.step("unclaimed", "waiting", None);
+            }
+            j.install(&c);
+            c.state.lock().unwrap().item["waiting_for"] =
+                json!({"type":"decision","ask_id":"ask_00000000000000000000000001"});
+            let wait = c.sync(&c.peer, 200).await;
+            assert_eq!(wait["waitingFor"], "decision");
+            assert!(wait["receipt"].is_null());
+            assert_eq!(c.flow(3).await["reports"], json!([]));
+            println!("dispatch decision wait {wait}");
+        }
+        j.step(cause, status, (cause == "permanent_failure").then_some(1));
+        j.install(&c);
+        let done = c.sync(&c.app, 200).await;
+        assert_eq!(done["status"], status);
+        assert!(done["approval"].is_null() && done["resultDigest"].is_null());
+        let flow = c.flow(4).await;
+        assert_eq!(flow["reports"][0]["state"], status);
+        assert_eq!(flow["stack"][0]["step"], exit);
+        assert_eq!(flow["result"], false);
+        assert_eq!(done, c.sync(&c.peer, 200).await);
+        println!("dispatch exit {status} -> {exit} {done}");
+        c.finish().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn catch_up_across_pause_handoff_expiry_and_two_reviews_exactly_once() {
+    let c = Case::queued(None, vec![]).await;
+    let mut j = Journal::queued();
+    j.claim("writer", "active");
+    j.install(&c);
+    let working = c.sync(&c.app, 200).await;
+    assert_eq!(working["status"], "working");
+    assert_eq!(working["runs"], json!([run_id(1)]));
+    j.runs[0]["state"] = json!("paused");
+    j.step("pause", "waiting", Some(1));
+    j.install(&c);
+    c.state.lock().unwrap().item["waiting_for"] =
+        json!({"type":"asks","ask_ids":["ask_00000000000000000000000008"]});
+    let paused = c.sync(&c.peer, 200).await;
+    println!("dispatch working {working}\ndispatch paused {paused}");
+    assert_eq!(paused["waitingFor"], "asks");
+    assert!(paused["receipt"].is_null());
+    j.step("resume", "queued", None);
+    j.claim("writer", "handed_off");
+    j.runs[1]["note"] = json!("attachments supplied");
+    j.step("hand_off", "queued", Some(2));
+    j.claim("absent", "expired");
+    j.step("lease_expired", "queued", Some(3));
+    j.submit(
+        "author",
+        "first draft",
+        "request_changes",
+        "supply evidence",
+    );
+    j.submit("successor", "second draft", "approve", "");
+    j.install(&c);
+    {
+        // A missing claim and expiry form a closed loop, so status continuity alone cannot see it.
+        let mut s = c.state.lock().unwrap();
+        let history = &mut s.journal.as_mut().unwrap().history;
+        history.retain(|e| e["run_id"] != run_id(3));
+    }
+    c.sync(&c.app, 503).await;
+    assert_eq!(c.flow(3).await["reports"], json!([]));
+    let delegated = || proxy(FOUNDER, "account:read");
+    let cached = expect(&c.peer, M::GET, &c.path, &delegated(), Value::Null, 200).await;
+    assert_eq!(cached["tickets"], json!([paused]));
+    j.install(&c);
+    {
+        let mut s = c.state.lock().unwrap();
+        let journal = s.journal.as_mut().unwrap();
+        journal.runs.reverse();
+        journal.asks.reverse();
+    }
+    let (done, second) = tokio::join!(c.sync(&c.app, 200), c.sync(&c.peer, 200));
+    assert_eq!(done, second);
+    assert_eq!(done, c.sync(&c.app, 200).await);
+    assert_eq!(
+        done["runs"],
+        json!([run_id(1), run_id(2), run_id(3), run_id(4), run_id(5)])
+    );
+    assert_eq!(done["receipt"]["revision"], 4);
+    let flow = c.flow(4).await;
+    assert_eq!(flow["reports"].as_array().unwrap().len(), 1);
+    assert_eq!(flow["reports"][0]["ticket"], ITEM);
+    assert_eq!(flow["stack"][0]["step"], "customer");
+    assert!(flow["result"].is_null());
+    let queue = expect(&c.peer, M::GET, &c.path, &delegated(), Value::Null, 200).await;
+    assert_eq!(queue["tickets"], json!([done]));
+    assert_eq!(
+        queue,
+        expect(&c.app, M::GET, &c.path, &c.h, Value::Null, 200).await
+    );
+    let path = format!("{}/{}/delivery", c.path, c.op["key"].as_str().unwrap());
+    let delivery = expect(&c.app, M::GET, &path, &c.h, Value::Null, 200).await;
+    let versions = delivery["submissions"].as_array().unwrap();
+    assert_eq!(versions.len(), 2);
+    assert_eq!(versions[0]["summary"], "first draft");
+    assert_eq!(versions[0]["feedback"], "supply evidence");
+    assert_eq!(versions[0]["fence"], 4);
+    assert_eq!(versions[1]["summary"], "second draft");
+    assert_eq!(versions[1]["verdict"], "approve");
+    assert_eq!(versions[1]["fence"], 5);
+    println!(
+        "dispatch original {}\ndispatch catch-up {done}\nworkflow {flow}\ndelivery {delivery}",
+        json!({"history":j.history,"runs":j.runs,"asks":j.asks})
+    );
+    // The same checks apply after a receipt exists. Do not replace missing history with cached output.
+    j.asks.remove(0);
+    j.install(&c);
+    expect(&c.peer, M::GET, &path, &c.h, Value::Null, 503).await;
+    assert_eq!(
+        queue,
+        expect(&c.peer, M::GET, &c.path, &delegated(), Value::Null, 200).await
+    );
+    c.finish().await;
+}
+
 #[test]
 fn reporting_distinguishes_missing_cost_from_a_confirmed_zero_and_requires_ordered_reviews() {
+    assert!(rules::history_entry(5, 5, true, true));
+    assert!(!rules::history_entry(5, 5, false, true));
+    assert!(!rules::history_entry(5, 5, true, false));
+    assert!(!rules::history_entry(5, 4, true, true));
+    assert!(rules::claimed_run(1, 2, 1, true, true, false, true));
+    assert!(!rules::claimed_run(1, 2, 1, true, true, true, true));
+    assert!(rules::claimed_run(2, 2, 2, true, true, true, true));
+    assert!(!rules::claimed_run(2, 2, 1, true, true, true, true));
+    assert!(!rules::claimed_run(1, 1, 1, false, true, false, false));
+    assert!(rules::review_round(0, 1, 1, false));
+    assert!(rules::review_round(1, 2, 1, true));
+    assert!(!rules::review_round(1, 2, 2, true));
+    assert!(!rules::review_round(1, 1, 1, true));
+    assert!(!rules::review_round(u64::MAX, 0, u64::MAX, true));
     assert_eq!(rules::reported_micros(false, Some(0)), None);
     assert_eq!(rules::reported_micros(true, None), None);
     assert_eq!(rules::reported_micros(true, Some(0)), Some(0));

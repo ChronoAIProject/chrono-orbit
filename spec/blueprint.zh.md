@@ -73,7 +73,7 @@ sh infra/local/blueprint-plan.sh --job "$organization" "$request_id"
 
 `--synthetic FILE` 支持仅含合成需求的离线 PlanWork 输入，返回本机原件目录。若先生成后联调，可将该目录最后一段 64 位摘要作为 `ORBIT_PLAN_RESUME` 交给同一执行端，仅在需求、原提案和对象标签完全相等时续交。不要改写旧输出去适配另一份需求。
 
-网页版提交后，服务端用 MongoDB 副本集的变更流等待一次，最多 90 秒，醒来再次检查账号和当前角色。无副本集或等待结束后，用原号取回即可。刷新后只列本人的未决请求。NyxID 的签名断言为一次性，代理调用方直接 GET 读取同一结果。每次生成都会写入一个未发布版本。直接修改提案用 `revisePlan`，调整其他定义用 `edit`。保留原规划稿、上版、生成者、修改人和原约束。生成对象的步骤通过提案修改，避免名称与实际状态机不一致。
+网页版提交后，服务端用 MongoDB 副本集的变更流等待一次，最多 90 秒。等待期间原浏览器会话在本地注销或授权到期，即使没有交稿也返回 401，未决请求保留。交稿或超时后再次检查账号和当前角色。无副本集或等待结束后，可由原发起人重新验权并按原号读取。刷新后只列本人的未决请求。NyxID 的签名断言为一次性，代理调用方直接 GET 读取同一结果。每次生成都会写入一个未发布版本。直接修改提案用 `revisePlan`，调整其他定义用 `edit`。保留原规划稿、上版、生成者、修改人和原约束。生成对象的步骤通过提案修改，避免名称与实际状态机不一致。
 
 ## 预演的范围
 
@@ -118,6 +118,8 @@ sh infra/local/blueprint-plan.sh --job "$organization" "$request_id"
 会签可绑定具体管理员主体。未绑定分支由有管理权限的人按岗位处理，distinct 限制每人一票。角色名不授予人员权限。等待保存在同一租户文档，含版本、激活号、分支、调用栈、截止 UTC 秒和轨迹。每个 API 副本使用一个变更流和一个最近截止计时器，启动时先订阅再读库。没有逐实例任务。相同到期时间按修订逐个提交。变更流断开时记录错误，等待 1 秒后重新订阅。持续失败时等待时间加倍，最多 60 秒。重新订阅后按 wakeAt 稀疏索引读取最早到期记录，覆盖断流期间新增的等待。各副本仍按原版本与到期时刻竞争同一笔写入。HTTP 停止时取消订阅和重连。工作区仍受 8 MiB 上限约束。迁移保留同名同规则的等待、输入、已投票和预算，嵌套中或规则不兼容则列出受影响栈帧。Guild 已派步骤和过期步骤拒绝迁移。
 
 ### 与 #36 对接
+
+openchrono:interrogate、openchrono:implement、openchrono:verify 在对账和交付两处复用逐轮检查。领取的运行编号和围栏序号逐次对应工单历史。工作区事件可以跳号，一次编辑只有不同字段允许同号。评审从第 1 轮起，退改必须有意见和独立评审，最后一轮获批且与最新运行结果相同才可完成。缺首轮评审、使用上一代批准或跳过评审保留未决，不写流程报告。双副本对同一单只入一份报告，客户验收仍独立。见 api/tests/dispatch.rs 的 rework_needs_the_first_review_before_advancing_the_flow 和 catch_up_across_pause_handoff_expiry_and_two_reviews_exactly_once。该回归使用 Guild 合同夹具，真实同单完整异常矩阵仍待核。
 
 调用者用当前请求取得 `companies::authorize(..., CompanyAction::Manage)` 的成员。仅服务端调用 `blueprint::pending_dispatches(&App, &CompanyMember)`。Dispatch.key 由运行号和本次激活号组成，按签发方和组织隔离。version 是当前栈帧版本，step、attempt、role、goal、acceptance、parent、blockers、deadline、subject、values 分别传节点、激活序号、岗位、目标、验收、父工单、独立阻塞项、截止、启动者和输入。#36 必须先核对真实 Guild 身份、服务授权、工单关系、产物与评审，按键对账。中间状态在 Guild 中保留。终态由 `blueprint::record_dispatch(&App, &CompanyMember, DispatchReport { key, ticket, state, evidence })` 交回，返回原子 Receipt。状态取 Completed、Rejected、Failed 或 Canceled。网页和代理不能提交终态。简报样例将退改限制为一次，工单完成后仍等待独立确认。真实客户授权、渠道外发及账单不由该样例证明。
 
@@ -353,7 +355,7 @@ Guild 领工 -> 当前工单和运行代次 -> brief.sh 核对 -> 本机 Codex �
 
 | 验收 | 技能与方法 | 可核对证据与缺口 |
 | --- | --- | --- |
-| #40.1 | prd-development、app-frameworks、openchrono:architect | foundingTerms 和 missing_law_lower_override 对照三类席位、权益、创办合意。数据库双端只实测单持有人和独立审查人 |
+| #40.1 | prd-development、app-frameworks、openchrono:architect、openchrono:verify | foundingTerms 和 missing_law_lower_override 核对起始条款。blueprint_governance_one_template_three_constitutions_and_sole_controls 在三个独立 MongoDB 库导入同一 brief 第 1 版。全部权益人直接同意并经独立审查后，重建应用再提案。独资 100/100 通过，合伙 65/100 未达三分之二，董事会持有 30 和 10 份的两席按人数 2/3 通过。浏览器会话与签名代理均用合成身份 |
 | #40.2 | openchrono:interrogate、openchrono:implement | no_implicit_jurisdiction 和 amendment_cannot_erase 验证辖区未知、需适格判断、缺条款、伪装动作和移除法定限制 |
 | #40.3 | openchrono:verify | missing_law_lower_override 返回 articles/0 与 articles/5 两端位置。逐条核对相同动作的上层限制 |
 | #40.4 | openchrono:implement、openchrono:verify | old_amendment_rules 检查旧门槛、有效日期和历史不变。独立审查、创办全体直接表决与原件分离 |
@@ -361,7 +363,7 @@ Guild 领工 -> 当前工单和运行代次 -> brief.sh 核对 -> 本机 Codex �
 | #41.1 | app-frameworks、openchrono:architect | issuance_dilution_and_transfer 对比记录日 60/30/10、增资后 60/30/30、转让后 50/40/30。拒绝超额，保留原快照 |
 | #41.2 | openchrono:interrogate、openchrono:verify | threshold_recusal 和 headcount_tie 对照 60 失败、70 通过、90 遭类别否决、回避、平票、法定数、一致及书面规则 |
 | #41.3 | openchrono:implement、openchrono:verify | withdrawal_deadline 与 threshold_recusal 检查重投、代理到期边界、回避、撤案与改稿 |
-| #41.4 | openchrono:implement、openchrono:verify | 双端竞争同一唱票键，读取同一任务与一份内部报告。重复执行、代报和越权被拒，外部签署无凭证保持未核 |
+| #41.4 | openchrono:implement、openchrono:verify | 双端竞争同一唱票键，只产生一份任务。threshold_recusal 拒绝重复和越权报告。下述联合候选的议案 38 在 r43 通过，越权代报 409，r44 登记内部报告，r55 仍可按议案号回查。任务保存在决议内，外部派发、实际履行和签署均未核实 |
 | #41.5 | openchrono:verify、openchrono:ship-change | 合成身份加真实 MongoDB，双端同时间读回逐字段一致。Chrome 回放内部报告，真实多机构、多主体、外部执行与生产仍缺原件 |
 
 verify.blueprint 中 #40 使用 governance_access、constitution_authority、charter_terms、assembly_rule、constitutional_limit、statute_preserved、valid_edition。#41 使用 notice_period、proxy_grant、approval_actor、ballot_open、voter_eligible、assembly_pass、voting_threshold、motion_current、resolution_ready、governance_count_time、capital_update 和 report_once。乘积按无溢出的整数交叉相乘。投票聚合、条款与身份证据映射、MongoDB、服务端时间和外部资格均需分别验证。
@@ -401,7 +403,7 @@ process 一次最多 100 个对象。相同动作和对象只接受一个案子�
 | #42.1 | prd-development、openchrono:interrogate、openchrono:implement | actor_and_ancestor_separation 与 blueprint_controls_across_sessions 验证两份会话、个人委托同主体不能自批，咨询与知会被拒。未验真实跨副本失效 |
 | #42.2 | openchrono:architect、openchrono:verify | delegation_is_intersection 对照三跳时间、上限、对象、再转授与循环。只支持同一查证条件下转委托 |
 | #42.3 | app-frameworks、openchrono:implement、openchrono:verify | inactive_position 与 delegation_is_intersection 验代理到期、版本错误、缺在岗或离岗、候补接续与已办依据保留。另用独立数据库和授权夹具核对现场任职与停职 |
-| #42.4 | openchrono:interrogate、openchrono:verify | actor_and_ancestor_separation 和 batch_waits_on_item_twenty_one 验缺独立主体等待、独任直通及超额冻结 |
+| #42.4 | openchrono:interrogate、openchrono:implement、openchrono:verify | #40.1 同一独资版只向同一人授予经办和审批。要求分离的 10 等待，自批 409，值班人代批 403。可逆低风险动作单笔和累计上限均为 10，单笔 11 等待，10 一步内部获准，再加 1 等待。重建后四案原样保留。另见 actor_and_ancestor_separation 和 batch_waits_on_item_twenty_one |
 | #42.5 | openchrono:verify、openchrono:ship-change | OpenAPI 发现，双会话与个人代理、跨租户 404、失效 401、降权 403、同键恢复，Chrome 用 MongoDB 结果回放。真实两端、现场岗位和生产仍待验 |
 | #43.1 | prd-development、app-frameworks、openchrono:verify | 双端同键并发一批 21 件，前 20 件每件 10，累计 200，最后一件等待。独立断言整批失败不留部分结果。未证实真实员工无人值守履行 |
 | #43.2 | openchrono:architect、openchrono:interrogate | external_obligations 与双端 sign 验交接、禁办和伪造事实拒绝。无外部证明接口，保持未决 |
@@ -1064,3 +1066,23 @@ verify.blueprint 验证生产代码中的 software_entitled、software_plan、bu
 联合复验（#66、#75，openchrono:interrogate、openchrono:implement、openchrono:verify）。software_buyer_scope_and_one_experiment_across_clients 在暂停状态下曾新建实验 r9。现在新建、进入灰度和采纳前核对营业状态，暂停时均返回 409 company_paused。恢复营业后网页和代理使用同一实验键并发时只增加一条记录。再次暂停后仍能按原键读取 r9，故障观测、终止、恢复及复盘保持可用。此处为进入操作前核对，未证明跨集合并发切换或实际部署的原子性。
 
 咨询模板适用范围复验（#16、#65，openchrono:interrogate、openchrono:verify）。旧模板也可以把其他业务对象命名为 consulting。仅凭对象名判断曾导致无关凭证报 consulting_pending。现按原发布版本和实例核对 order、plan、price，再从实例取订单号。consulting_name_does_not_take_over_an_unrelated_template 保护同名旧业务。指派时只按章程核对拟任资格，能否实际读写须在本人请求时重新验证当前组织身份。
+
+### 暂停与模拟银行受理（#47、#75）
+
+openchrono:interrogate 在独占副本集把测试停在同库模拟银行落盘前。已登记 r13 发送意图，再写入本公司的暂停状态并回读，原实现仍出现接收行。openchrono:architect、openchrono:implement 复用 #38 同库接收事务，先核对载有授权的蓝图修订与本公司营业状态，再按当前时间复核签署链和付款原件。任一冲突回滚，不退回普通写入。只有明确单机才沿用普通写入，单机不能提交 #75 决议。
+
+openchrono:verify 的 blueprint_bank_does_not_insert_after_pause_wins 要求模拟接收记录为 0，原发送回执 r13 可查但不再首发，应付 1000 未核销。暂停状态由测试夹具写入。本项不证明外部支付中止或自动恢复。已入账仅丢响应的借记、退票和退款仍由原单查证。
+
+### 并发暂停与蓝图回执（#50、#51、#54、#63、#66、#75）
+
+openchrono:interrogate 在真实副本集的写入前挂起已经通过预检的请求，独立写入并回读暂停投影。市场模拟发信 r6→7、签新单 r4→5、客服调查 r12→13、编辑部模拟发布 r10→11 和实验 r8→9 均曾被接受。暂停夹具只代表本公司状态，未接外部机构。
+
+openchrono:architect、openchrono:implement 把这些新命令的蓝图、效果和回执条件写与本公司营业检查放入同一笔多数提交事务。范围沿用原先的营业预检，包含新计划、认领、流程启动、纠偏立项和模拟付款请求。先按主体、原键与摘要查回，未决不换键。合同暂停与终止按同版报价识别，停止营业也能办。资金保护、补偿及原件核实仍走原路径。只有明确独立可写单机沿用预检后单文档条件写，拓扑未知不降级。
+
+openchrono:verify 用 pause_before_journal 核对 409 company_paused 与整份蓝图不变，客服两轮均核。editorial_tenant_journal_and_review_are_shared_between_clients 还在首笔事务已写未提交时发同键。第二笔发生版本竞争后只订阅本公司一次，等候事件最多 500 毫秒。事件和超时均不代表结果，依多数读取的原键回执判断，缺证保持冲突或未决。两端各得 r11、仅一份模拟效果，暂停中原键可读且可查证。未覆盖独立外部服务的原子停发、分片、切主或生产。
+
+### 暂停或复业时已在处理的旧时段（#35、#75）
+
+openchrono:interrogate 在真实副本集的定时器预检后、蓝图条件写前分别插入暂停和暂停后复业。原来两种情况各启动一次。openchrono:architect、openchrono:implement 让定时任务在同一事务内按原时段与最近复业秒复核 company_operating。所有公司状态决议在 Cabinet::persist 中先写公司蓝图版本，蓝图提交已占住同一行，因此在这笔事务中只读该公司状态即可，不会为普通蓝图额外创建生命周期集合。独立月账与采购仍使用各自的事务保护。
+
+openchrono:verify 的 clock_must_not_launch_a_slot_across_pause_or_resume 使用时段和暂停投影夹具。两种交错都只消费一次原时段，r4、consumed=1、runs=0。原流程到期收尾和服务升级不因停业丢失。未覆盖远程发送或多节点切主。

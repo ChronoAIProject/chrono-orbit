@@ -232,14 +232,14 @@ async fn support_two_restarted_clock_clients_persist_both_breaches_once() {
     let key = format!("clock-1-{due}");
     let fire = |w: &mut Workspace| w.fire_once(1, due, due + 30);
     let (x, y) = tokio::join!(
-        a.transact_fresh(&key, key.as_bytes(), fire),
-        b.transact_fresh(&key, key.as_bytes(), fire)
+        a.transact_fresh(&key, key.as_bytes(), false, fire),
+        b.transact_fresh(&key, key.as_bytes(), false, fire)
     );
     let (x, y) = (x.unwrap(), y.unwrap());
     assert_eq!(x.0, y.0);
     assert_ne!(x.1, y.1);
     assert!(
-        !b.transact_fresh(&key, key.as_bytes(), fire)
+        !b.transact_fresh(&key, key.as_bytes(), false, fire)
             .await
             .unwrap()
             .1

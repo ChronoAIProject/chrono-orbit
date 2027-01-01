@@ -759,7 +759,7 @@ pub(in crate::blueprint) async fn software_read(
 #[utoipa::path(post,path="/api/v1/companies/{organization}/blueprint/software",operation_id="commitOrbitSoftware",
  security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String,Path),("Idempotency-Key"=String,Header)),request_body=SoftwareChange,
  responses((status=200,body=Receipt),(status=401,description="Sign in"),(status=403,description="Manager required"),(status=404,description="Unavailable"),(status=409,description="Stale or missing release evidence"),(status=422,description="Invalid command"),(status=503,description="Reconcile by original key")))]
-// verus-boundary 220fb55c308341f84508b8dc71aa4ffb47f0217890a6049dfe183bed3cec8c56 Commit a canonical action and its actor-scoped receipt under the tenant ledger revision fence.
+// verus-boundary 3c8f3580e9f42fce118f1f279413bce8dab406025d01e2532208dd8cfe4b08af Commit a canonical action and its actor-scoped receipt under the tenant ledger revision fence.
 pub(in crate::blueprint) async fn software_write(
     State(a): State<App>,
     Path(org): Path<String>,
@@ -773,19 +773,17 @@ pub(in crate::blueprint) async fn software_write(
     let db = ledger(&a, &m);
     let bytes = serde_json::to_vec(&("software", &cmd)).map_err(|_| Failure::Unavailable)?;
     let key = request_key(&h)?;
-    if matches!(
+    let new_work = matches!(
         cmd.step,
         SoftwareStep::Propose { .. }
             | SoftwareStep::Inspect { .. }
             | SoftwareStep::Decide { adopt: true, .. }
-    ) {
-        db.admit_command(key, &bytes).await?;
-    }
-    db.transact(key, &bytes, |w| {
+    );
+    db.transact_fresh(key, &bytes, new_work, |w| {
         w.change_software(&m.subject, cmd, crate::identity::now())
     })
     .await
-    .map(Json)
+    .map(|(receipt, _)| Json(receipt))
 }
 
 #[cfg(test)]

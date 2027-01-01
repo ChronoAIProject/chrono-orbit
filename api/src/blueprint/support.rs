@@ -838,7 +838,7 @@ pub(in crate::blueprint) async fn customer_read(
 #[utoipa::path(post,path="/api/v1/companies/{organization}/blueprint/support",operation_id="commitOrbitSupport",
  security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String,Path),("Idempotency-Key"=String,Header)),
  request_body=SupportCommand,responses((status=200,body=Receipt),(status=401,description="Sign in"),(status=403,description="Manager required"),(status=404,description="Unavailable"),(status=409,description="Stale or missing support evidence"),(status=422,description="Invalid command"),(status=503,description="Reconcile by original key")))]
-// verus-boundary 7710752c25e08ad5c16b9e1d28951774245c6aafdd7e6cf3436d35e4817133d0 Verify company management and serialize one typed action for the shared journaled receipt.
+// verus-boundary 344b436f99d5a73a5b807e3b056d1755ba5c8a92fcfc64d46dc82d7c1bee736b Verify company management and serialize one typed action for the shared journaled receipt.
 pub(in crate::blueprint) async fn support_write(
     State(a): State<App>,
     Path(org): Path<String>,
@@ -852,14 +852,12 @@ pub(in crate::blueprint) async fn support_write(
     let db = ledger(&a, &m);
     let bytes = serde_json::to_vec(&("support", &cmd)).map_err(|_| Failure::Unavailable)?;
     let key = request_key(&h)?;
-    if matches!(cmd.action, SupportAction::Investigate { .. }) {
-        db.admit_command(key, &bytes).await?;
-    }
-    db.transact(key, &bytes, |w| {
+    let new_work = matches!(cmd.action, SupportAction::Investigate { .. });
+    db.transact_fresh(key, &bytes, new_work, |w| {
         w.support_change(&db, &a.signatories, cmd, crate::identity::now())
     })
     .await
-    .map(Json)
+    .map(|(receipt, _)| Json(receipt))
 }
 
 #[cfg(test)]

@@ -17,7 +17,6 @@ use crate::identity::now;
 use crate::store::Store;
 use futures_util::TryStreamExt;
 use mongodb::bson::{self, doc};
-use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use DutyRole::{Approve, Handle, Review};
@@ -314,27 +313,36 @@ pub(crate) async fn admit_new(
     }
 }
 impl Ledger<'_> {
+    // verus-boundary a9cd03723377a0560f361eefa30464ba488246d46232e40e58c4615369680788 Reads the exact gate and evaluates company_operating under a staged replacement of the charter document that every lifecycle decision must write first.
+    pub(super) async fn check_staged_work(
+        &self,
+        session: &mut mongodb::ClientSession,
+        due: Option<u64>,
+    ) -> Outcome<()> {
+        // Cabinet::persist writes the same orbitBlueprints key via guard_revision
+        // even for a company's first pause. This transaction already owns it.
+        // A read here also avoids creating an empty lifecycle collection.
+        let gate = self
+            .store
+            .db
+            .collection::<bson::Document>(COLLECTION)
+            .find_one(doc! {"_id":lifecycle_id(self.issuer,self.organization)})
+            .projection(doc! {"records.mode":1,"records.resumed":1})
+            .session(session)
+            .await?;
+        if let Some(row) = gate {
+            if !gate_allows(&row, due).map_err(Failure::Auth)? {
+                return Err(Failure::Conflict("company_paused"));
+            }
+        }
+        Ok(())
+    }
+
     // verus-boundary 4b8b4b94a39e6c2948546167401d08e45b2b501ef6391ac2a2607f464134373b Gets the same live admission decision at the actual timer slot or provider send.
     pub(super) async fn operating(&self, at: Option<u64>) -> Outcome<bool> {
         allows(self.store, self.issuer, self.organization, at)
             .await
             .map_err(Failure::Auth)
-    }
-    // verus-boundary 5ca07144127e0d95326162849c9c31bb1adfbd6990372dbeeb3394d49e2fb1cc Validates a stopped request against the existing immutable command digest. Never executes a new operation in the stopped case.
-    pub(super) async fn admit_command(&self, key: &str, bytes: &[u8]) -> Outcome<()> {
-        if self.operating(None).await? {
-            return Ok(());
-        }
-        let fingerprint = digest(&SHA256, bytes)
-            .as_ref()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
-        self.load()
-            .await?
-            .replay(self.author, key, &fingerprint)?
-            .ok_or(Failure::Auth(PAUSED))?;
-        Ok(())
     }
 }
 impl LifecycleAction {

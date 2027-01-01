@@ -38,6 +38,13 @@ fn version_roles(document: &mut Document, encode: bool) -> Outcome<()> {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum Admission {
+    Existing,
+    New,
+    Scheduled(u64),
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Hold {
     None,
     Check,
@@ -97,10 +104,10 @@ impl Ledger<'_> {
     }
 
     /// A single majority-acknowledged CAS includes the new version and original receipt.
-    // verus-boundary 578dff8ce79a2a56a36469bb3d547f2c64e93aafb15406a308801f4ed6f5da67 mechanical: serializes the administrator command for the shared MongoDB transaction and receipt lookup.
+    // verus-boundary 192dbb5b08310175258cb99e9c27bb000959b236f59139bf63e44d33e350fe89 mechanical: serializes the administrator command for the shared MongoDB transaction and receipt lookup.
     pub async fn commit(&self, key: &str, command: Command) -> Outcome<Receipt> {
         let bytes = serde_json::to_vec(&command).map_err(|_| Failure::Unavailable)?;
-        if matches!(
+        let new_work = matches!(
             &command.change,
             Change::RequestPlan { .. }
                 | Change::ClaimPlan { .. }
@@ -117,9 +124,7 @@ impl Ledger<'_> {
                             request: super::EffectRequest::Prepare { .. }
                         }
                 }
-        ) {
-            self.admit_command(key, &bytes).await?;
-        }
+        );
         let mut work = None;
         let hold = match &command.change {
             Change::Flow {
@@ -134,31 +139,43 @@ impl Ledger<'_> {
             _ => Hold::None,
         };
         let (receipt, fresh) = self
-            .transact_funded(key, &bytes, hold, |book| {
-                let recover = match &command.change {
-                    Change::Flow {
-                        action:
-                            super::FlowAction::Effect {
-                                request: super::EffectRequest::Recover { key },
-                            },
-                    } => Some(key.clone()),
-                    _ => None,
-                };
-                let receipt = book.apply(self.author, command)?;
-                if let Some(key) = recover {
-                    let item = book
-                        .workflows
-                        .effects
-                        .iter()
-                        .find(|item| item.key == key)
-                        .ok_or(Failure::Unavailable)?;
-                    work = Some((
-                        item.clone(),
-                        item.attempts.last().ok_or(Failure::Unavailable)?.clone(),
-                    ));
-                }
-                Ok(receipt)
-            })
+            .transact_funded(
+                key,
+                &bytes,
+                hold,
+                |_| {
+                    if new_work {
+                        Admission::New
+                    } else {
+                        Admission::Existing
+                    }
+                },
+                |book| {
+                    let recover = match &command.change {
+                        Change::Flow {
+                            action:
+                                super::FlowAction::Effect {
+                                    request: super::EffectRequest::Recover { key },
+                                },
+                        } => Some(key.clone()),
+                        _ => None,
+                    };
+                    let receipt = book.apply(self.author, command)?;
+                    if let Some(key) = recover {
+                        let item = book
+                            .workflows
+                            .effects
+                            .iter()
+                            .find(|item| item.key == key)
+                            .ok_or(Failure::Unavailable)?;
+                        work = Some((
+                            item.clone(),
+                            item.attempts.last().ok_or(Failure::Unavailable)?.clone(),
+                        ));
+                    }
+                    Ok(receipt)
+                },
+            )
             .await?;
         // Only a fresh claim may drive. Replay returns the original acceptance, never a second send.
         if let (true, Some((item, lease))) = (fresh, work) {
@@ -174,25 +191,39 @@ impl Ledger<'_> {
         Ok(receipt)
     }
 
-    // verus-boundary 25317329f2254019e3515843195b23d400f8f4405129efe16c4804a1f32a56da Returns only the original journal receipt from transact_fresh to callers without a send phase.
+    // verus-boundary 9ba5c5902dbdfc3a23627780759340b4bbb3b7318f497c47ebf74d1cf0c9b16c Returns only the original journal receipt from transact_fresh to callers without a send phase.
     pub(super) async fn transact(
         &self,
         key: &str,
         bytes: &[u8],
         mutate: impl FnOnce(&mut Workspace) -> Outcome<Receipt>,
     ) -> Outcome<Receipt> {
-        self.transact_fresh(key, bytes, mutate)
+        self.transact_fresh(key, bytes, false, mutate)
             .await
             .map(|(receipt, _)| receipt)
     }
-    // verus-boundary aa7810b41b9d5bc58723ef6fc183b259d50c778dfa6b12cde2f04ec19d92a59f Forwards the positive acknowledgement flag for non-funded commands that may initiate a bank simulation.
+    // verus-boundary 9250f91dc8ae66abfe9487c503b13a0c51bbb9261588e6ab9f5bc15db1a6a03b Forwards the positive acknowledgement flag for non-funded commands that may initiate a bank simulation.
     pub(super) async fn transact_fresh(
         &self,
         key: &str,
         bytes: &[u8],
+        new_work: bool,
         mutate: impl FnOnce(&mut Workspace) -> Outcome<Receipt>,
     ) -> Outcome<(Receipt, bool)> {
-        self.transact_funded(key, bytes, Hold::None, mutate).await
+        self.transact_funded(
+            key,
+            bytes,
+            Hold::None,
+            |_| {
+                if new_work {
+                    Admission::New
+                } else {
+                    Admission::Existing
+                }
+            },
+            mutate,
+        )
+        .await
     }
 
     // verus-boundary 6252be50e8b935bdb2280ad23d9884836c44d00188a44c5fbcf4b3ebf8663ed1 Performs version-conditional writes of the scoped reservation guard and the tenant blueprint in one journaled majority transaction. No provider operation occurs inside it.
@@ -237,12 +268,94 @@ impl Ledger<'_> {
         Ok(())
     }
 
-    // verus-boundary ce33cb977eb997ab28d2f2711b01d1aefd489412124ea3981d77b29bf8f42b19 Serializes the candidate for fits_workspace and checks the scoped effect hold before CAS. An operation replay precedes live budget checks and recovers uncertain commits.
+    // verus-boundary c00d19d06a75753d2be818e6b623346c93d89b37c4c3008818435ac74ed4af19 Stages a single tenant replacement and verifies check_staged_work in the same majority transaction. A failed guard cannot publish either the operation or its receipt.
+    async fn persist_operating(
+        &self,
+        filter: Document,
+        row: Document,
+        first: bool,
+        due: Option<u64>,
+    ) -> Outcome<()> {
+        use mongodb::options::{Acknowledgment, WriteConcern};
+        let db = &self.store.db;
+        let mut session = db.client().start_session().await?;
+        let concern = WriteConcern::builder()
+            .w(Acknowledgment::Majority)
+            .journal(true)
+            .build();
+        session.start_transaction().write_concern(concern).await?;
+        let result: Outcome<()> = async {
+            let stored = db
+                .collection::<Document>("orbitBlueprints")
+                .replace_one(filter, row)
+                .upsert(first)
+                .session(&mut session)
+                .await
+                .map_err(|e| {
+                    if duplicate_key(&e) || e.contains_label("TransientTransactionError") {
+                        Failure::Conflict("revision_conflict")
+                    } else {
+                        Failure::Unavailable
+                    }
+                })?;
+            if stored.matched_count != 1 && stored.upserted_id.is_none() {
+                return Err(Failure::Conflict("revision_conflict"));
+            }
+            #[cfg(test)]
+            super::effect_tests::checkpoint(super::effect_tests::Cut::JournalStaged).await;
+            self.check_staged_work(&mut session, due).await
+        }
+        .await;
+        if let Err(error) = result {
+            let _ = session.abort_transaction().await;
+            return Err(error);
+        }
+        session.commit_transaction().await?;
+        Ok(())
+    }
+
+    // verus-boundary d6aadd87dcdc64326f496867ffb64072c2a76df69f5f261e1047972f3e14fe55 Waits at most once for a concurrent tenant journal insert or replacement. Only an authoritative majority snapshot can supply a receipt.
+    async fn after_contention(&self, previous: i64) -> Outcome<Workspace> {
+        use futures_util::TryStreamExt;
+        let rows = self.store.durable_collection("orbitBlueprints");
+        // A transaction can lose the write conflict before the winner is visible.
+        // Subscribe before reading to cover a commit between the read and wait.
+        let mut events = rows.watch().pipeline(vec![
+            doc!{"$match":{"documentKey._id":self.tenant(),"operationType":{"$in":["insert","replace"]}}},
+            doc!{"$project":{"operationType":1}},
+        ]).await?;
+        let current = self.load().await?;
+        if current.revision != previous {
+            return Ok(current);
+        }
+        #[cfg(test)]
+        super::effect_tests::checkpoint(super::effect_tests::Cut::JournalContended).await;
+        // Spend at most one ordinary request's latency target waiting for a winner.
+        // A write can precede the stream start yet reach majority only after the
+        // first read. The event is a wake-up, never proof of success or absence.
+        let signal =
+            tokio::time::timeout(std::time::Duration::from_millis(500), events.try_next()).await;
+        let confirmed = self.load().await?;
+        #[cfg(test)]
+        println!(
+            "journal collision {} event={} revision={previous}->{}",
+            self.organization,
+            matches!(signal, Ok(Ok(Some(_)))),
+            confirmed.revision
+        );
+        if confirmed.revision == previous && matches!(signal, Ok(Err(_) | Ok(None))) {
+            return Err(Failure::Unavailable);
+        }
+        Ok(confirmed)
+    }
+
+    // verus-boundary 14c3791445e01b0e80143f8fc672caba09716568648183a1b9f4db31813cfff0 Replays the original receipt before any fresh-work checks. Applies fits_workspace and local_delivery_transaction to select a guarded replacement, retaining the funded reservation and recovery paths.
     pub(super) async fn transact_funded(
         &self,
         key: &str,
         bytes: &[u8],
         hold: Hold,
+        admission: impl FnOnce(&Workspace) -> Admission,
         mutate: impl FnOnce(&mut Workspace) -> Outcome<Receipt>,
     ) -> Outcome<(Receipt, bool)> {
         let fingerprint = digest(&SHA256, bytes)
@@ -253,6 +366,14 @@ impl Ledger<'_> {
         let mut ledger = self.load().await?;
         if let Some(receipt) = ledger.replay(self.author, key, &fingerprint)? {
             return Ok((receipt, false));
+        }
+        let (new_work, due) = match admission(&ledger) {
+            Admission::Existing => (false, None),
+            Admission::New => (true, None),
+            Admission::Scheduled(slot) => (true, Some(slot)),
+        };
+        if new_work && !self.operating(due).await? {
+            return Err(Failure::Conflict("company_paused"));
         }
         let previous = ledger.revision;
         let receipt = mutate(&mut ledger)?;
@@ -311,6 +432,34 @@ impl Ledger<'_> {
                     };
                 }
             }
+        }
+        #[cfg(test)]
+        super::effect_tests::checkpoint(super::effect_tests::Cut::BeforeJournal).await;
+        let topology = if new_work {
+            crate::budget::transactional(&self.store.db).await.ok()
+        } else {
+            None
+        };
+        if super::policy::local_delivery_transaction(new_work, topology)
+            .ok_or(Failure::Unavailable)?
+        {
+            return match self
+                .persist_operating(filter, row, previous == 0, due)
+                .await
+            {
+                Ok(()) => Ok((receipt, true)),
+                Err(error) => {
+                    let current = if matches!(error, Failure::Conflict("revision_conflict")) {
+                        self.after_contention(previous).await?
+                    } else {
+                        self.load().await?
+                    };
+                    current
+                        .replay(self.author, key, &fingerprint)?
+                        .map(|r| (r, false))
+                        .ok_or(error)
+                }
+            };
         }
         let write = self
             .store
