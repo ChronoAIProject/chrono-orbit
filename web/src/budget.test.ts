@@ -54,6 +54,8 @@ test('revoke the displayed book for account changes, retain a pending write afte
       (e: unknown) => budgetAccessLost(e) && !(e instanceof EntryRejected))
   }
   assert.equal(budgetAccessLost(new CompanyError(409, 'budget_limit')), false)
+  assert.equal(budgetAccessLost(new CompanyError(503, 'organization_unavailable')), true)
+  assert.equal(budgetAccessLost(new CompanyError(503, 'budget_unconfirmed')), false)
   await assert.rejects(budgetRequest(company, entry.period, new AbortController().signal, entry, async () =>
     Response.json({ error: 'budget_conflict' }, { status: 409 })), EntryRejected)
 })

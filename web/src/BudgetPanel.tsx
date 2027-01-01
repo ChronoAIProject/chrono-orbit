@@ -115,7 +115,7 @@ function Ledger({ company, period, t, recheck }: {
       {(['available', 'held', 'spent'] as const).map(k => <div key={k}><span>{t[k]}</span>
         <strong>{last.balance[k]} <small>{plan.currency}</small></strong></div>)}
     </div>}
-    <p role="status" aria-live="polite">{busy ? t.working : t[notice]} {book && pending && <code>{pending.key}</code>}</p>
+    <p role="status" aria-live="polite">{busy ? t.working : t[notice]} {!busy && pending && (book || notice === 'budget_unconfirmed') && <code><bdi>{pending.key}</bdi></code>}</p>
     {book?.protectedEffects?.length ? <p>{t.budget_effect_pending} <code>{book.protectedEffects.join(' · ')}</code></p> : null}
     {book && pending && notice === 'missing' && <div>
       <p>{t[pending.command.kind]} · {pending.period}</p>

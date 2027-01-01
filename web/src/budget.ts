@@ -31,7 +31,7 @@ export function budgetOutcome(book: Book, subject: string, entry: Entry) {
 
 export function budgetAccessLost(error: unknown) {
   return error instanceof CompanyError && ([401, 403, 404].includes(error.status) ||
-    (error.status === 409 && error.message === 'account_changed'))
+    (error.status === 409 && error.message === 'account_changed') || error.message === 'organization_unavailable')
 }
 
 export class EntryRejected extends CompanyError {}
