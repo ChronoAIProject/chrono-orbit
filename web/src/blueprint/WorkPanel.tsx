@@ -1,7 +1,8 @@
+import { createParser, isElementNode } from '@openuidev/lang-core'
 import { useRef, useState } from 'react'
-import { ArrowRight } from 'lucide-react'
-import { workFlows, workInputs, workRequest } from './client'
-import type { Change, Version, Workspace } from './client'
+import { ArrowRight, ArrowUpRight, Layers3, Route, Inbox } from 'lucide-react'
+import { workFlows, workInputs, workRequest, studioViews, studioRequest, formatField } from './client'
+import type { Change, Version, Workspace, StudioView, Field } from './client'
 
 type Props = {
   data: Workspace; subject: string; published?: Version; companyHref: string
@@ -119,6 +120,173 @@ export function WorkPanel({ data, subject, published, companyHref, t, locked, wr
             source.current?.focus()
           }}>{t.workContinue} · {s.view}</button>)}
         </details>
+      })}
+    </aside>
+  </div>
+}
+
+const cardParts = ['Heading', 'Paragraph', 'Badge', 'Metric']
+const tableParts = ['Column']
+const containerSchema = (parts: string[]) => ({
+  properties: { children: { type: 'array', items: { anyOf: parts.map(k => ({ $ref: '#/$defs/' + k })) } } },
+  required: ['children'],
+})
+const openUi = createParser({ $defs: {
+  Card: containerSchema(cardParts), Table: containerSchema(tableParts),
+  ...Object.fromEntries([...cardParts, ...tableParts].map(k => [k, {
+    properties: { field: { type: 'string' } }, required: ['field'],
+  }])),
+} })
+
+// Layouts contain identifiers only. Do not evaluate expressions, mount runtime
+// actions or interpolate record values into the language. Parse once per view.
+export function studioLayout(view: Pick<StudioView, 'columns' | 'openUi'>) {
+  const source = view.openUi
+  if (source == null) return undefined
+  if (!source || source.length > 4096 || !/^[a-zA-Z0-9_\s=()[\]",]+$/.test(source) ||
+      source.split('[').length !== 2 || source.split(']').length !== 2 ||
+      (source.match(/\(/g)?.length ?? 0) !== view.columns.length + 1) return null
+  try {
+    const parsed = openUi.parse(source)
+    const {root, meta} = parsed
+    if (!root || root.partial || root.hasDynamicProps || meta.incomplete || meta.errors.length ||
+        meta.statementCount !== 1 || meta.unresolved.length || meta.orphaned.length ||
+        parsed.queryStatements.length || parsed.mutationStatements.length || Object.keys(parsed.stateDeclarations).length ||
+        (root.typeName !== 'Card' && root.typeName !== 'Table')) return null
+    const children = root.props.children
+    const allowed = root.typeName === 'Card' ? cardParts : tableParts
+    const remaining = new Map(view.columns.map(f => [f.key, f]))
+    if (!Array.isArray(children) || !children.length || children.length !== remaining.size) return null
+    const slots: {kind: string; field: Field}[] = []
+    for (const child of children) {
+      if (!isElementNode(child) || child.partial || child.hasDynamicProps || !allowed.includes(child.typeName) ||
+          typeof child.props.field !== 'string') return null
+      const field = remaining.get(child.props.field)
+      if (!field) return null
+      remaining.delete(field.key)
+      slots.push({kind: child.typeName, field})
+    }
+    // OpenUI can recover partial model output. Before display, allow no ignored
+    // trailing text, hidden statements, syntax repairs or computed field names.
+    const args = slots.map(({kind, field}) => kind + '(' + JSON.stringify(field.key) + ')')
+    if (source.replace(/\s/g, '') !== 'root=' + root.typeName + '([' + args.join(',') + '])') return null
+    return { kind: root.typeName, slots }
+  } catch { return null }
+}
+
+export function StudioPanel({data, subject, published, companyHref, locked, t, write, navigate, recordForm}:
+  Props & {recordForm: (object: string) => React.ReactNode}) {
+  const [selected, select] = useState('')
+  const views = studioViews(data, subject)
+  const view = views.find(v => v.key === selected) ?? views[0]
+  const mine = data.workflows.runs.filter(r => r.author === subject && r.work).reverse()
+  const layout = view && studioLayout(view)
+  const configured = published?.definition.handoffs != null
+  const byKey = (key: string) => published?.definition.objects.find(o => o.key === key)?.label ?? key
+  return <div className="bp-studio">
+    <nav aria-label={t.studioViews}>
+      <h2><Layers3 size={17} />{t.studioViews}</h2>
+      {views.map(v => <button key={v.key} aria-pressed={v === view} onClick={() => select(v.key)}>
+        <span>{v.object.label}<small>{v.key}</small></span><b>{v.rows.length}</b>
+      </button>)}
+      <button disabled={locked} onClick={() => navigate('model')}>{t.studioConfigure} <ArrowUpRight size={16}/></button>
+    </nav>
+    <div className="bp-studio-content">
+      {!view ? <section><h2>{t.studioEmpty}</h2><p>{t.workNeed_model}</p>
+        <button className="primary-button" disabled={locked} onClick={() => navigate('model')}>{t.model} <ArrowRight size={16}/></button></section>
+      : <section key={view.key}>
+        <header><div><small>{view.key} · v{view.version}</small><h2>{view.object.label}</h2></div>
+          <span>{layout && 'OpenUI · '}{t.workRecord} · {view.rows.length}</span></header>
+        {layout === null && <p role="status" className="bp-problems">{t.studioFallback}</p>}
+        {(!view.actions.length || view.actions.some(a => !a.spec.fromWorkflow)) &&
+          <details className="bp-grid bp-entry" open={!view.rows.length}>
+            <summary>{t.newRecord} · {view.object.label}</summary>
+            {recordForm(view.object.key)}
+          </details>}
+        {!configured && <p>{t.studioFree}</p>}
+        {view.actions.map(({spec:a,workflow,output,task}) =>
+          <div className="bp-studio-route" key={a.label}>
+            <h3><Route size={16}/>{a.label}</h3>
+            <p>{a.role} → {output?.label ?? a.output} · {a.skill} / {a.skillVersion}</p>
+            {a.fromWorkflow && <small>{t.studioFrom} · {a.fromWorkflow}</small>}
+            {workflow && task ? <details>
+              <summary>{a.workflow} · v{workflow}</summary>
+              <dl><dt>{t.flow_goal}</dt><dd>{String(task.goal)}</dd>
+                <dt>{t.flow_acceptance}</dt><dd>{String(task.acceptance)}</dd>
+                <dt>{t.workFields}</dt><dd>{a.fields.map(k => view.columns.find(f => f.key === k)?.label ?? k).join(' · ')}</dd>
+              </dl>
+            </details> : <button disabled={locked} onClick={() => navigate('workflow')}>{t.studioUnbound} · {a.workflow}</button>}
+          </div>)}
+        {!view.rows.length && <p>{t.studioNoRows}</p>}
+        {layout?.kind === 'Table' && view.rows.some(row => row.values) &&
+          <div className="bp-scroller" role="region" tabIndex={0} aria-label={view.object.label}>
+            <table><thead><tr><th>{t.workRecord}</th>
+              {layout.slots.map(({field}) => <th key={field.key} scope="col">{field.label}</th>)}
+            </tr></thead><tbody>
+              {view.rows.slice().reverse().map(row => row.values && <tr key={row.id}>
+                <th scope="row"><a href={'#record-' + row.id}>{row.id.slice(-6)} ↘</a></th>
+                {layout.slots.map(({field}) => <td key={field.key}>{formatField(row.values?.[field.key])}</td>)}
+              </tr>)}
+            </tbody></table>
+          </div>}
+        {view.rows.slice().reverse().map(row => <article key={row.id} id={'record-' + row.id}>
+          <header><code>{row.id}</code><strong>{row.origin ? t.workArtifact : row.state}</strong></header>
+          {row.origin && <p>{row.origin.flow} · {row.origin.work?.artifact?.holder} → {row.origin.work?.artifact?.reviewer}</p>}
+          {row.values && layout?.kind !== 'Table' &&
+            <dl className="bp-slots">{(layout?.slots ?? view.columns.map(field => ({kind:'Paragraph', field}))).map(({kind, field}) =>
+              <div className={'bp-slot-' + kind} key={field.key}>
+                <dt>{field.label}</dt><dd>{formatField(row.values?.[field.key])}</dd>
+              </div>)}</dl>}
+          {view.actions.filter(({spec:a}) => (a.fromWorkflow ?? undefined) === row.origin?.flow).map(({spec:a,workflow}) =>
+            <details key={a.label}>
+              <summary>{a.label} → {a.role}</summary>
+              {!workflow ? <p>{t.studioUnbound}</p> :
+                <form onSubmit={e => {
+                  e.preventDefault()
+                  const change = studioRequest(view, row.id, a.label, crypto.randomUUID())
+                  if (!locked && change) write(change)
+                }}>
+                  <p>{t.workFields} · {a.fields.map(k => view.columns.find(f => f.key === k)?.label ?? k).join(' · ')}</p>
+                  {row.origin && <p>{t.workOptional}</p>}
+                  <p>{t.workScope}</p>
+                  {studioRequest(view, row.id, a.label, 'preview') ?
+                    <button disabled={locked} className="primary-button">{t.workCreate}<ArrowRight size={15}/></button> :
+                    <p>{t.unavailable_work_field}</p>}
+                </form>}
+            </details>)}
+        </article>)}
+      </section>}
+    </div>
+    <aside>
+      <h2><Inbox size={17}/>{t.studioTrail}</h2>
+      <a href={companyHref}>{t.workQueue} <ArrowUpRight size={15}/></a>
+      {!mine.length && <p>{t.workEmpty}</p>}
+      {mine.map(run => {
+        const { request, artifact } = run.work!
+        const flow = data.workflows.versions.find(v => v.revision === request.workflow)
+        const step = flow?.graph.nodes.find(n => n.key === flow.graph.entry)
+        const source = mine.find(r => r.work?.artifact?.id === request.source)
+        const title = data.versions.find(v => v.revision === request.version)?.definition.objects.find(o => o.key === request.output)?.label
+        const targets = views.filter(v => v.rows.some(r => r.origin === run))
+        return <article key={run.id}>
+          <small>{source?.flow ?? request.view} → {run.flow} · v{request.workflow}</small>
+          <h3>{title ?? request.output}</h3>
+          <p>{t.studioRole} · {String(step?.action.role ?? '—')}</p>
+          <strong>{artifact ? t.workArtifact : run.result == null ? t.workPending : t.workStopped}</strong>
+          <details><summary>{t.studioTrace}</summary>
+            <p>{t.workInput} · v{request.version} <code>{request.source}</code></p>
+            <p>{t.workFields} · {request.fields.join(' · ')}</p>
+            <p>{t.workSkill} · {request.skill} / {request.skillVersion}</p>
+            <code>{run.id}</code>
+            {run.trace.map((x,i) => <p key={i}>{x.step} · {x.outcome} · {new Date(x.at * 1000).toLocaleString()}</p>)}
+            {artifact && <>
+              <p>{t.workReviewed} · {artifact.holder} → {artifact.reviewer}</p>
+              <p>{t.workProof} · {artifact.run} / {artifact.fence} / {artifact.approval}</p>
+              <code>{artifact.id}</code>
+            </>}
+          </details>
+          {targets.map(v => <button key={v.key} onClick={() => select(v.key)}>{byKey(request.output)} · {v.key}<ArrowRight size={14}/></button>)}
+        </article>
       })}
     </aside>
   </div>

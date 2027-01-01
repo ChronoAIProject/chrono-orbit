@@ -15,11 +15,16 @@ export type ObjectType = {
   states: { key: string; terminal: boolean }[]
   transitions: { key: string; from: string; to: string; when: { kind: 'always' } | { kind: 'fieldPresent'; field: string } }[]
 }
+export type Handoff = {
+  label: string; workflow: string; role: string; view: string; fields: string[]
+  output: string; skill: string; skillVersion: string; fromWorkflow?: string | null
+}
 export type Definition = {
+  handoffs?: Handoff[] | null
   roles?: string[]
   objects: ObjectType[]
   edges: { key: string; from: string; to: string; maxTargets: number }[]
-  views: { key: string; object: string; columns: string[]; countByState: boolean }[]
+  views: { key: string; object: string; columns: string[]; countByState: boolean; openUi?: string | null }[]
 }
 export type Outline = { definition: Definition; sampleJson: string; assumptions: string[] }
 export type PlanRequest = {
@@ -165,7 +170,7 @@ export function planRequest(data: FormData, version?: Version): PlanRequest {
 }
 
 export function emptyDefinition(): Definition {
-  return { objects: [], edges: [], views: [] }
+  return { roles: [], objects: [], edges: [], views: [], handoffs: [] }
 }
 
 export function recordInput(definition: Definition, type: ObjectType, data: FormData): RecordInput {
@@ -364,6 +369,57 @@ export function workInputs({revision, definition}: Pick<Version, 'revision' | 'd
     }
   }
   return inputs
+}
+
+// Compute available work from the current publications, never from a saved tab or a display label.
+// Only the server can verify the original values behind a reviewed artifact.
+export function studioViews(data: Workspace, subject: string) {
+  const version = data.versions.find(v => v.revision === data.published)
+  if (!version) return []
+  const { definition } = version
+  const flows = workFlows(data.workflows.versions)
+  const handoffs = definition.handoffs ?? []
+  return definition.views.flatMap(view => {
+    const object = definition.objects.find(o => o.key === view.object)
+    const current = data.views.find(row => row.key === view.key)
+    if (!object || !current) return []
+    const columns = view.columns.flatMap(k => object.fields.filter(f => f.key === k))
+    const actions = handoffs.filter(a => a.view === view.key).map(a => {
+      const flow = flows.find(v => v.graph.key === a.workflow)
+      const task = flow?.graph.nodes.find(n => n.key === flow.graph.entry)?.action
+      const output = definition.objects.find(o => o.key === a.output)
+      const connected = flow && output && definition.roles?.includes(a.role) && task?.role === a.role
+      return { spec: a, output, task, workflow: connected ? flow.revision : undefined }
+    })
+    const rows = current.rows.map(r => ({
+      id: r.id, state: r.state, values: r.values as Record<string, unknown> | undefined,
+      origin: undefined as FlowRun | undefined,
+    }))
+    for (const run of data.workflows.runs) {
+      const binding = run.work
+      if (run.author === subject && run.result === true && binding?.artifact &&
+          binding.request.version === version.revision && binding.request.output === object.key) {
+        rows.push({ id: binding.artifact.id, state: '', values: undefined, origin: run })
+      }
+    }
+    return [{ ...view, object, columns, rows, actions, version: version.revision }]
+  })
+}
+
+export type StudioView = ReturnType<typeof studioViews>[number]
+
+export function studioRequest(view: StudioView, id: string, label: string, key: string): Change | undefined {
+  const action = view.actions.find(a => a.spec.label === label)
+  const row = view.rows.find(r => r.id === id)
+  if (!action?.workflow || !row || !key.trim()) return
+  const a = action.spec
+  if ((a.fromWorkflow ?? undefined) !== row.origin?.flow ||
+      !a.fields.every(k => view.columns.some(f => f.key === k) &&
+        (row.values === undefined || Object.hasOwn(row.values, k)))) return
+  return { kind: 'requestWork', request: {
+    workflow: action.workflow, version: view.version, source: row.id, view: view.key,
+    fields: a.fields, output: a.output, skill: a.skill, skillVersion: a.skillVersion, key,
+  } }
 }
 
 export function workRequest(input: WorkInput, workflow: number, output: string, form: FormData): Change | undefined {

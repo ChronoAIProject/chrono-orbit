@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { FileDown, FileUp, GitBranch, Play, RotateCw } from 'lucide-react'
 import { messages } from '../messages'
 import { pageHref } from '../locale'
-import { listCompanies } from '../companies'
+import { listCompanies, readCompany } from '../companies'
 import type { Organization } from '../companies'
 import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, recordInput, emptyDefinition } from './client'
 import { Lifecycle } from './Lifecycle'
@@ -10,10 +10,12 @@ import { Controls } from './Controls'
 import { Governance } from './Governance'
 import { Upgrade } from './Upgrade'
 import { Workflow } from './Workflow'
-import { WorkPanel } from './WorkPanel'
 import { Planner } from './Planner'
 import type { Change, Field, Instance, Pending, Preview, Problem, Receipt, Version, Workspace } from './client'
 import './blueprint.css'
+
+const StudioPanel = lazy(() => import('./WorkPanel').then(m => ({default:m.StudioPanel})))
+const WorkPanel = lazy(() => import('./WorkPanel').then(m => ({default:m.WorkPanel})))
 
 type Copy = Record<string, string>
 type Props = { locale: string; subject: string | null; hosted: boolean }
@@ -21,6 +23,7 @@ type Props = { locale: string; subject: string | null; hosted: boolean }
 export function BlueprintPage({ locale, subject, hosted }: Props) {
   const t = messages(locale, 'blueprint')
   const organization = new URLSearchParams(location.search).get('organization')
+  const studio = new URLSearchParams(location.search).get('studio') === '1'
   if (!subject) return <main className="shell blueprint"><h1>{t.title}</h1>
     <a className="primary-button" href={pageHref(locale, 'account')}>{t.signIn}</a></main>
   if (organization && new URLSearchParams(location.search).get('lifecycle') === '1') {
@@ -33,8 +36,8 @@ export function BlueprintPage({ locale, subject, hosted }: Props) {
     return <Governance key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
   }
   return <main className="shell blueprint">
-    <div className="bp-title"><h1>{t.title}</h1>{organization &&
-      <a href={pageHref(locale, 'blueprint')}>{t.companies}</a>}</div>
+    <div className="bp-title"><h1>{studio ? t.studioTitle : t.title}</h1>{organization &&
+      <a href={pageHref(locale, 'blueprint') + (studio ? '?studio=1' : '')}>{t.companies}</a>}</div>
     {organization
       ? <Editor key={JSON.stringify([subject, organization, hosted])} subject={subject} hosted={hosted} org={organization} locale={locale} t={t} />
       : <ChooseCompany key={subject} subject={subject} locale={locale} t={t} />}
@@ -58,7 +61,10 @@ function ChooseCompany({ subject, locale, t }: { subject: string; locale: string
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&governance=1'}>{t.governance}</a>
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&controls=1'}>{t.controls}</a>
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&lifecycle=1'}>{t.lifecycle}</a>
-        {org.role === 'admin' && <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId)}>{t.open}</a>}
+        {org.role === 'admin' && <>
+          <a className="primary-button" href={pageHref(locale, 'blueprint') + '?studio=1&organization=' + encodeURIComponent(org.organizationId)}>{t.studioTitle}</a>
+          <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId)}>{t.open}</a>
+        </>}
       </div>
     </li>)}</ul>
     <a className="company-link" href={pageHref(locale, 'companies')}>{messages(locale, 'companies').title}</a>
@@ -73,6 +79,7 @@ function Problems({ items, t }: { items: Problem[]; t: Copy }) {
 
 function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: boolean; org: string; locale: string; t: Copy }) {
   const client = useRef<ReturnType<typeof blueprintClient> | null>(null)
+  const [companyName, setCompanyName] = useState('')
   const [data, setData] = useState<Workspace>()
   const [selected, setSelected] = useState<number>()
   const [definition, setDefinition] = useState('')
@@ -84,7 +91,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   const [problems, setProblems] = useState<Problem[]>([])
   const [receipt, setReceipt] = useState<Receipt>()
   const [pending, setPending] = useState<Pending>()
-  const [tab, setTab] = useState<'model' | 'planner' | 'records' | 'simulate' | 'workflow' | 'work' | 'upgrades'>('model')
+  const [tab, setTab] = useState<'studioTitle' | 'model' | 'planner' | 'records' | 'simulate' | 'workflow' | 'work' | 'upgrades'>(new URLSearchParams(location.search).get('studio') === '1' ? 'studioTitle' : 'model')
   const [waiting, setWaiting] = useState<number>()
   const [retry, setRetry] = useState(0)
   const pendingKey = 'orbit:blueprint:' + JSON.stringify([subject, org])
@@ -122,6 +129,9 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     const controller = new AbortController()
     const session = blueprintClient(subject, org, controller.signal, fetch, hosted)
     client.current = session
+    readCompany(subject, org, controller.signal).then(detail => {
+      if (!controller.signal.aborted) setCompanyName(detail.company.name)
+    }).catch(() => { if (!controller.signal.aborted) setCompanyName('') })
     setBusy(true)
     setProblems([])
     session.load().then(workspace => {
@@ -232,7 +242,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     ? changedPaths(published.definition, version.definition) : null
   return <>
     <div className="bp-toolbar">
-      <span>{t.company} <code>{org}</code></span>
+      <span><strong>{data && companyName || t.company}</strong> <code>{org}</code></span>
       <a href={'?organization='+encodeURIComponent(org)+'&lifecycle=1'}>{t.lifecycle}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&controls=1'}>{t.controls}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&governance=1'}>{t.governance}</a>
@@ -254,11 +264,19 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
         {/^[a-f0-9-]{36}$/.test(org) && <code>sh infra/local/blueprint-plan.sh --job {org} {id}</code>}
         <button disabled={locked || unsaved} onClick={() => void receive(id, false)}>{t.readPlan}</button>
       </section>)}
-      <nav aria-label={t.title} className="bp-tabs">{(['model', 'planner', 'simulate', 'records', 'workflow', 'work', 'upgrades'] as const).map(key =>
+      <nav aria-label={t.title} className="bp-tabs">{(['studioTitle', 'model', 'planner', 'simulate', 'records', 'workflow', 'work', 'upgrades'] as const).filter(k => k !== 'work' || published?.definition.handoffs == null).map(key =>
         <button key={key} disabled={!!waiting} aria-pressed={tab === key} onClick={() => setTab(key)}>{t[key]}</button>)}</nav>
-      {tab === 'work' && <WorkPanel key={data.revision} data={data} subject={subject} published={published}
+      <Suspense fallback={<p role="status">{t.loading}</p>}>
+      {(tab === 'studioTitle' || (tab === 'work' && published?.definition.handoffs != null)) &&
+        <StudioPanel key={published?.revision ?? 'none'} data={data} subject={subject} published={published}
+          locked={locked} t={t} write={write} navigate={setTab}
+          recordForm={key => published && <RecordForm key={key + ':' + data.revision} version={published} only={key}
+            data={data} t={t} locked={locked} write={write} />}
+          companyHref={pageHref(locale, 'companies') + '/' + encodeURIComponent(org) + '#dispatch'} />}
+      {tab === 'work' && published?.definition.handoffs == null && <WorkPanel key={data.revision} data={data} subject={subject} published={published}
         locked={locked} t={t} write={write} navigate={setTab}
         companyHref={pageHref(locale, 'companies') + '/' + encodeURIComponent(org) + '#dispatch'} />}
+      </Suspense>
       {tab === 'upgrades' && <Upgrade key={data.revision} t={t} data={data} locked={locked} write={write} report={report}
         preview={async plan => {
           if (!client.current || locked) return
@@ -378,21 +396,20 @@ function control(field: Field, instances: Instance[], t: Copy) {
   }
 }
 
-function Records({ version, data, locked, write, t }: {
-  version: Version; data: Workspace; locked: boolean; write: (change: Change) => void; t: Copy
+function RecordForm({ version, data, locked, write, t, only }: {
+  version: Version; data: Workspace; locked: boolean; write: (change: Change) => void; t: Copy; only?: string
 }) {
   const { objects, edges } = version.definition
-  const [key, setKey] = useState(objects[0].key)
+  const [key, setKey] = useState(only ?? objects[0].key)
   const object = objects.find(o => o.key === key)!
   const instances = data.instances.filter(item => item.version === version.revision)
-  return <div className="bp-grid bp-records">
-    <form key={key + ':' + data.revision} onSubmit={event => {
+  return <form key={key + ':' + data.revision} onSubmit={event => {
       event.preventDefault()
       write({ kind: 'create', version: version.revision, record: recordInput(version.definition, object, new FormData(event.currentTarget)) })
     }}>
       <h2>{t.newRecord} · v{version.revision}</h2>
-      <label>{t.type}<select value={key} onChange={event => setKey(event.target.value)}>
-        {objects.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}</select></label>
+      {!only && <label>{t.type}<select value={key} onChange={event => setKey(event.target.value)}>
+        {objects.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}</select></label>}
       {object.fields.map(field => <label key={field.key}>{field.label}{field.required && ' *'}{control(field, instances, t)}</label>)}
       {edges.filter(edge => edge.from === key).map(edge => <label key={edge.key}>{edge.key} (≤ {edge.maxTargets})
         <select name={'edge:' + edge.key} multiple={edge.maxTargets > 1}>
@@ -400,6 +417,14 @@ function Records({ version, data, locked, write, t }: {
         </select></label>)}
       <button className="primary-button" disabled={locked}>{t.create}</button>
     </form>
+}
+
+function Records({ version, data, locked, write, t }: {
+  version: Version; data: Workspace; locked: boolean; write: (change: Change) => void; t: Copy
+}) {
+  return <div className="bp-grid bp-records">
+    <RecordForm version={version} data={data} locked={locked} write={write} t={t} />
+
     <aside>
       {data.views.map(view => <section key={view.key}>
         <h2>{view.key}</h2>

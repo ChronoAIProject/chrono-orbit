@@ -329,13 +329,20 @@
               },
               "countByState": {
                 "type": "boolean"
+              },
+              "openUi": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
               "key",
               "object",
               "columns",
-              "countByState"
+              "countByState",
+              "openUi"
             ],
             "additionalProperties": false
           }

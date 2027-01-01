@@ -124,6 +124,9 @@ pub struct View {
     pub object: String,
     pub columns: Vec<String>,
     pub count_by_state: bool,
+    /// A presentation suggestion. Field visibility comes exclusively from columns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_ui: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]

@@ -1,7 +1,7 @@
 FROM node:24-alpine AS build
 WORKDIR /app/web
 COPY web/package.json web/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+RUN OPENUI_TELEMETRY_DISABLED=1 npm ci --no-audit --no-fund
 COPY locales.json /app/locales.json
 COPY docs/quickstart*.md docs/identity*.md docs/architecture*.md docs/deployment*.md /app/docs/
 COPY web/ ./

@@ -7,4 +7,5 @@ run = 'sh infra/local/cluster.sh "$usage_action"'
 hide = true
 sources = ["web/package.json", "web/package-lock.json"]
 outputs = ["web/node_modules/.package-lock.json"]
+env = { OPENUI_TELEMETRY_DISABLED = "1" }
 run = "mise exec node@24 -- npm ci --prefix web"
