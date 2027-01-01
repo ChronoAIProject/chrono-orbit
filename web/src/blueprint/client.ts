@@ -416,6 +416,47 @@ export function studioViews(data: Workspace, subject: string) {
 
 export type StudioView = ReturnType<typeof studioViews>[number]
 
+// Only for the signed-in administrator's history and output reader. Keep the
+// current forms and actions on studioViews. Never join a migrated row by ID.
+export function deliveryViews(data: Workspace, subject: string, current: StudioView[]): StudioView[] {
+  const revisions = new Set(data.workflows.runs.flatMap(run=>run.author===subject && approvedWork(run)
+    ? [run.work!.request.version] : []))
+  const published = data.versions.find(v=>v.revision===data.published)
+  if (!published?.draft || ![...revisions].some(r=>r<published.revision)) return current
+  const counts = new Map<string,number>()
+  for (const id of [...data.instances.map(i=>i.id),...data.workflows.runs.map(r=>r.work?.artifact?.id)]) {
+    if (id) counts.set(id,(counts.get(id) ?? 0)+1)
+  }
+  const history = data.versions.flatMap(old=>{
+    if (!old.draft || old.revision>=published.revision || !revisions.has(old.revision) ||
+        data.versions.filter(v=>v.revision===old.revision).length!==1) return []
+    const definitions = old.definition.views.flatMap(v=>{
+      const matches = current.filter(c=>c.version===published.revision && c.key===v.key && c.object.key===v.object)
+      const model = old.definition.objects.find(o=>o.key===v.object)
+      if (!model || matches.length!==1) return []
+      const columns = v.columns.filter(key=>{
+        const original = model.fields.find(f=>f.key===key)
+        const live = matches[0].columns.find(f=>f.key===key)
+        return original && live && !changedPaths(original.fieldType,live.fieldType).length
+      })
+      return columns.length ? [{...v,columns,openUi:null}] : []
+    })
+    const views = definitions.map(v=>({
+      key:v.key, counts:{},
+      rows:data.instances.filter(i=>i.version===old.revision && i.record.object===v.object && counts.get(i.id)===1)
+        .map(i=>({id:i.id,state:i.state,values:Object.fromEntries(v.columns.filter(k=>Object.hasOwn(i.record.values,k))
+          .map(k=>[k,i.record.values[k]]))})),
+    }))
+    const version = {...old,definition:{...old.definition,views:definitions}}
+    return studioViews({...data,versions:[version],published:old.revision,views},subject).map(view=>({
+      ...view,object:{...view.object,fields:view.columns},rows:view.rows.filter(r=>counts.get(r.id)===1),
+      // Retain the original handoff constraints for source checks, never enable submission.
+      actions:view.actions.map(a=>({...a,workflow:undefined})),
+    }))
+  })
+  return current.concat(history)
+}
+
 // A request identifies the intended input. Only the approved output identifies
 // which fields the author actually cited. They may be a subset in any order.
 export function citesInput(request: WorkRequest, source: {id:string;version:number;fields:string[]}) {

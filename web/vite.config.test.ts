@@ -4,7 +4,7 @@ import { createServer, get } from 'node:http'
 import test from 'node:test'
 import { apiProxy, deliveryReads, teamDirectory } from './vite.config.ts'
 import { serviceSummary, staffGroups, staffAt, staffIdentity, directoryFor } from './src/team.ts'
-import { approvedWork, citesInput } from './src/blueprint/client.ts'
+import { approvedWork, citesInput, deliveryViews, studioRequest, studioViews } from './src/blueprint/client.ts'
 import { department, departmentRoster, mappedRoster, rosterTarget } from './src/departments.ts'
 
 test('space local delivery reads across tabs without delaying a write or retaining a disconnected reader', t => {
@@ -184,6 +184,35 @@ test('the approved output cites a non-empty subset of this request, independent 
     assert.equal(approvedWork({...run,work:{request,artifact:{...artifact,...patch}}}),undefined)
   for(const patch of [{result:null},{result:false},{version:9}])
     assert.equal(approvedWork({...run,...patch}),undefined)
+})
+
+test('delivery history intersects both publications without adding a writable view or following a migrated row',()=>{
+  const fields=['both','old','new','different'].map(key=>({key,label:key,fieldType:{kind:'text'}}))
+  const definition={
+    objects:[{key:'item',fields}],views:[{key:'list',object:'item',columns:['both','old','different']}],
+    handoffs:[{view:'list',label:'act',fields:['both'],workflow:'work',output:'item',role:'staff'}],roles:['staff'],
+  }
+  const current=structuredClone(definition)
+  current.views[0].columns=['new','different','both']
+  current.objects[0].fields[3].fieldType.kind='dateTime'
+  const request={version:2,workflow:3,source:'origin',fields:['both'],output:'item'}
+  const artifact={id:'delivery',source:{id:'origin',version:2,fields:['both']},fence:1,holder:'a',reviewer:'b',approval:'x',run:'y'}
+  const data={published:4,views:[{key:'list',rows:[]}],
+    versions:[{revision:2,draft:1,definition},{revision:4,draft:3,definition:current}],
+    workflows:{runs:[{author:'author',result:true,version:3,work:{request,artifact}}],versions:[]},
+    instances:[{version:2,id:'origin',record:{object:'item',values:{both:'shown',old:'hidden',new:'hidden',different:'hidden'}}}]}
+  const read=(subject='author')=>deliveryViews(data,subject,studioViews(data,subject)).filter(v=>v.version===2)
+  const [prior]=read()
+  assert.deepEqual(prior.columns.map(f=>f.key),['both'])
+  assert.deepEqual(prior.rows[0].values,{both:'shown'})
+  assert.equal(prior.rows[1].id,'delivery')
+  assert.equal(studioRequest(prior,'origin','act','key'),undefined)
+  assert.equal(studioViews(data,'author').length,1)
+  assert.deepEqual(read('other'),[])
+  data.instances[0].version=4
+  assert.deepEqual(read()[0].rows.map(row=>row.id),['delivery'])
+  current.views[0].columns=['new','different']
+  assert.deepEqual(read(),[])
 })
 
 test('local staff directory requires a live company admin and never passes through raw records',async()=>{

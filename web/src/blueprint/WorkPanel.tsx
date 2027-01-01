@@ -14,7 +14,7 @@ import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal, Undo2, ClipboardCheck, CircleX, Play, Timer, Hourglass,
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
-import { workFlows, workInputs, workRequest, studioViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, approvedWork, citesInput } from './client'
+import { workFlows, workInputs, workRequest, studioViews, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, approvedWork, citesInput } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field } from './client'
 
 type Props = {
@@ -1159,6 +1159,13 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     if (!company || company.subject !== subject || v.rows.filter(r => r.id === id).length !== 1 ||
         (queue && (queue.issuer !== company.issuer || queue.organizationId !== company.organizationId ||
           queue.subject !== subject))) return null
+    if (v.version!==data.published) {
+      const row = v.rows.find(r=>r.id===id)
+      if (row?.origin) return <a className="bp-record-link"
+        href={'?studio=1&organization='+encodeURIComponent(company.organizationId)+'&section=outputs#output-'+id}>
+        {label} · {v.object.label} v{v.version}<ArrowUpRight size={14}/></a>
+      return <span>{label} · {v.object.label} v{v.version} · {id.slice(-6)}</span>
+    }
     const query = new URLSearchParams({studio:'1', organization:company.organizationId, view:v.key})
     const hash = '#' + recordId(v, id)
     return <a className="bp-record-link" href={'?' + query + hash} onClick={e => {
@@ -1176,6 +1183,11 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   const home = page === 'home'
   const team = page === 'team'
   const jobs = page === 'jobs'
+  const historyEnabled = (library || jobs) && !recordsUnavailable && !refreshing &&
+    company?.role==='admin' && company.subject===subject && queue?.subject===subject &&
+    queue.organizationId===company.organizationId && queue.issuer===company.issuer
+  const documents = useMemo(()=>historyEnabled ? deliveryViews(data,subject,views) : views,
+    [historyEnabled,data,subject,views])
   const roles = published?.definition.roles ?? []
   const targets = useMemo(()=>{
     const incoming = new Set(current?.edges.map(e=>e.target))
@@ -1272,21 +1284,21 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   const chosen = destination===undefined ? choices[0] : unique.get(destination)
   const missingJob = destination!==undefined && !chosen
   const path = route ? route.flatMap(s=>s.run ? [s.run] : []) :
-    chosen ? workPath(chosen, views, subject) : []
+    chosen ? workPath(chosen, documents, subject) : []
   const {parents,children} = useMemo(()=>{
     const parents = new Map<FlowRun,FlowRun>(), children = new Map<FlowRun,FlowRun[]>()
     for (const child of mine) {
-      const parent = inputRow(child,views)?.row.origin
+      const parent = inputRow(child,documents)?.row.origin
       if (!parent || parent===child || unique.get(child.id)!==child || unique.get(parent.id)!==parent ||
-          !workPath(child,views,subject).length) continue
+          !workPath(child,documents,subject).length) continue
       parents.set(child,parent)
       const list = children.get(parent) ?? []
       list.push(child)
       children.set(parent,list)
     }
     return {parents,children}
-  },[mine,views,subject,unique])
-  const origin = path.length ? inputRow(path[0], views) : undefined
+  },[mine,documents,subject,unique])
+  const origin = path.length ? inputRow(path[0], documents) : undefined
   // Only preview a field that the current view and the original request both include.
   const firstField = origin?.view.columns.find(f => path[0].work?.request.fields.includes(f.key)
     && typeof origin.row.values?.[f.key] === 'string')
@@ -1350,12 +1362,17 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       const artifact = approvedWork(run)
       const ticket = studioTicket(run,queue,company)
       if (!artifact || !ticket) return []
-      const line = workPath(run,views,subject)
+      const line = workPath(run,documents,subject)
       if (!line.length || line.slice(0,-1).some(r=>unique.get(r.id)!==r || !studioTicket(r,queue,company))) return []
-      const input = inputRow(run,views)
-      const first = inputRow(line[0],views)
+      const input = inputRow(run,documents)
+      const first = inputRow(line[0],documents)
       if (!input || !first?.row.values || first.row.origin) return []
-      const view = views.find(v=>v.rows.some(row=>row.origin===run && row.id===artifact.id) &&
+      if (first.view.version!==data.published) {
+        const root = data.instances.find(i=>i.id===first.row.id && i.version===first.view.version)
+        if (!root || (root.history.at(-1)?.revision ?? 0)!==line[0].work?.sourceRevision ||
+            line.slice(1).some(r=>r.work?.sourceRevision!==0)) return []
+      }
+      const view = documents.find(v=>v.rows.some(row=>row.origin===run && row.id===artifact.id) &&
         v.rows.filter(row=>row.id===artifact.id).length===1)
       if (!view || mine.filter(r=>r.work?.artifact?.id===artifact.id).length!==1) return []
       const field = first.view.columns.find(f=>line[0].work!.request.fields.includes(f.key) &&
@@ -1455,7 +1472,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         {selected ? <OutputDocument key={JSON.stringify([company.issuer,company.organizationId,subject,data.revision,
             selected.id,selected.ticket.ticket,selected.ticket.revision,selected.ticket.resultDigest])}
             company={company} item={selected} t={t} chartCopy={chartCopy} accessFailed={accessFailed}>
-          {recordLink(selected.view,selected.id,t.outputVersions,true)}
+          {selected.view.version===data.published && recordLink(selected.view,selected.id,t.outputVersions,true)}
           <button type="button" onClick={()=>locateJob(selected.run)}>{t.studioTrace}<ArrowUpRight size={14}/></button>
           <div className="desk-references">
             {recordLink(selected.input.view,selected.input.row.id,t.deskProcessInput)}
@@ -1743,7 +1760,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         const source = parents.get(run)
         const title = data.versions.find(v => v.revision === request.version)?.definition.objects.find(o => o.key === request.output)?.label
         const input = inputRow(run,views)?.view
-        const targets = views.filter(v => v.version === request.version && v.rows.some(r => r.origin === run))
+        const targets = documents.filter(v => v.version === request.version && v.rows.some(r => r.origin === run))
         const ticket = studioTicket(run, queue, company)
         const linked = children.get(run) ?? []
         const id = unique.get(run.id)===run ? 'work-'+run.id : undefined
