@@ -1,3 +1,4 @@
+import { getMemory, readMemoryRevision, updateMemory } from './memory.ts'
 import { readSamples, sampleText } from './performance.ts'
 import { handover, inventory } from './duty.ts'
 import { staffing, staffingRoute, parseSamples, parsePairs } from './staffing.ts'
@@ -454,4 +455,53 @@ test('only a scoped and independently approved submission history can be display
     { submissions: [{ ...item, reviewer: 'worker' }, submissions[1]] }]) {
     await assert.rejects(read(changes), /dispatch_unconfirmed/)
   }
+})
+
+test('memory sends no search text in URLs and rejects stale or mismatched employee contexts', async () => {
+  const access = { appointment: requestId, profileVersion: 1, project: null, customer: null }
+  const target = { ...employee, access }
+  const root = '/api/v1/companies/' + a + '/workspaces/' + employee.workspaceId + '/agents/' + employee.agentId + '/memory'
+  const result = { ...target, revision: 3, validUntil: 253402300799, facts: [], excluded: 0, audit: [], privateSession: 'unavailable' }
+  assert.equal(await readMemoryRevision(target, signal, async (url, init) => {
+    assert.equal(url, root)
+    assert.equal(init.method, 'GET')
+    return Response.json(result)
+  }), 3)
+  assert.deepEqual(await getMemory(target, signal, 'receipt', null, async (url, init) => {
+    assert.equal(url, root + '/context')
+    assert.equal(init.method, 'POST')
+    assert.equal(init.cache, 'no-store')
+    assert.deepEqual(JSON.parse(init.body), { subject, issuer, access, term: 'receipt', package: null })
+    return Response.json(result)
+  }), result)
+  for (const mismatch of [{ subject: b }, { workspaceId: b }, { agentId: b }, { issuer: 'other' }, { organizationId: b },
+    { validUntil: 0 }, { privateSession: 'ok' }, { access: { ...access, project: b } }, { access: { ...access, customer: b } },
+    { access: { ...access, appointment: b } }, { access: { ...access, profileVersion: 2 } }, { facts: [{ id: b }] }]) {
+    await assert.rejects(getMemory(target, signal, '', null, async () => Response.json({ ...result, ...mismatch })), /memory_unconfirmed/)
+  }
+  await assert.rejects(getMemory({ ...target, access: { ...access, customer: b } }, signal, '', null), /invalid_memory/)
+  await assert.rejects(getMemory(target, signal, 'text', b), /invalid_memory/)
+  const aborted = new AbortController()
+  await assert.rejects(getMemory(target, aborted.signal, '', null, async () => {
+    aborted.abort()
+    return Response.json(result)
+  }), { name: 'AbortError' })
+})
+
+test('memory export recovers only an exact receipt and surfaces concurrent revisions', async () => {
+  const access = { appointment: b, profileVersion: 1, project: null, customer: null }
+  const target = { ...employee, access }
+  const input = { expectedRevision: 3, requestId, change: { kind: 'export' } }
+  const receipt = { requestId, subject, at: 1800000000, revision: 4, operation: 'export', profileVersion: 1, fact: null }
+  const saved = await updateMemory(target, signal, input, async (_, init) => {
+    assert.equal(init.method, 'PUT')
+    assert.deepEqual(JSON.parse(init.body), { issuer, subject, access, ...input })
+    return Response.json(receipt)
+  })
+  assert.deepEqual(saved, receipt)
+  for (const mismatch of [{ revision: 5 }, { requestId: b }, { subject: b }, { operation: 'grant' }, { profileVersion: 2 }]) {
+    await assert.rejects(updateMemory(target, signal, input, async () => Response.json({ ...receipt, ...mismatch })), /memory_unconfirmed/)
+  }
+  await assert.rejects(updateMemory(target, signal, input, async () =>
+    Response.json({ error: 'memory_conflict' }, { status: 409 })), /memory_conflict/)
 })

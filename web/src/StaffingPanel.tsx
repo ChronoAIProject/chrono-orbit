@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { BriefcaseBusiness, ChevronDown } from 'lucide-react'
+import { MemoryPanel } from './MemoryPanel'
 import { PerformancePanel } from './PerformancePanel'
 import { DutyPanel } from './DutyPanel'
 import { CompanyError } from './companies'
@@ -171,6 +172,8 @@ export function StaffingPanel({ company, t, reload }: Props) {
         <summary>{t.perfTitle}</summary>
         <PerformancePanel key={jobId} view={view} jobId={jobId} t={t} save={save} />
       </details>
+      {!busy && !pending && <MemoryPanel key={[view.workspaceId, view.revision, jobId].join(':')}
+        company={company} t={t} view={view} appointments={appointments} reload={reload} />}
       <details><summary>{t.staffHistory}</summary>{view.history.map(({ input, receipt }) => <p key={receipt.requestId}>
         #{receipt.revision} · {date(receipt.at)} · {input.change.kind === 'duty' || input.change.kind === 'performance' ? input.change.order.kind : input.change.kind} · <code>{input.subject}</code> · <code>{receipt.requestId}</code>
       </p>)}</details>

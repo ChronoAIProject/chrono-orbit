@@ -60,6 +60,23 @@ mise run app-dev guild-offline
 
 模板维护者可以在同一候选版本上复现服务中断，检查请求实际得到了什么响应，以及重启后能否读回原来的写入。这里列的是实验步骤和判据。各次运行的结论见[路线图 #293](https://github.com/ChronoAIProject/chrono-app-template/issues/293) 及下方证据索引。
 
+### 复验租约过期、旧提交拒绝和事件补读
+
+为这次演练另选七个连续空闲端口，使用全新的 `APP_DEV_PORT_BASE` 和上面核验过的 Runner。只用合成身份和空工作区。这里由两个受控客户端身份直接调用 [Guild 工作接口](https://github.com/ChronoAIProject/chrono-guild/blob/e9af3b3cdb0a13f0f712f9ae825063ab39544f9d/spec/workers.md)，不要启动普通 Runner。
+
+```sh
+mise run app-dev identity
+mise run app-dev guild-up
+mise run app-dev guild-connect
+mise run app-dev guild-recovery
+```
+
+1. 首位员工领工后保存游标和停止续租的 UTC 时间。脚本只等一次新的派工事件，最长 100 秒。确认首轮租约已过期，再按工单版本改派。第二位员工持有第 2 代租约时，第 1 代提交必须返回 HTTP 409、`stale_fence` 和 `run_ended=true`。
+2. 第二位员工提交 42，立即用相同的 `orbit-lease-submit-second` 和相同请求体重放。核对两份响应、本人读回、两代持有者、唯一成功提交及历史。两次运行的费用均未知。按保存的游标补读过期、改派、领工和提交，核对事件序号、时间、运行和最终版本。
+3. 记录命令退出码。保留输出目录内的 `heartbeat-cut`、`checkpoint.json`、`refused.json`、`runs.json`、`history.json`、`recovered.json` 和 `reconciliation.json`。目录含身份信息，对外只给脱敏副本。再次运行只检查服务与已存原件。缺件或超时要按原工单和操作键查证，保留未决状态，不删目录、不换键重发。
+
+在专属实验集群上，先按下文执行到 `lab-guild-connect`，在空工作区执行 `mise run app-dev lab-guild-recovery`。它还会逐个从两个 Guild Pod 读回最终工单。这个演练覆盖客户端停止续租和按游标补读。进程崩溃、事件超出保留期后的快照重建、数据库切主、Orbit 跨服务动作和计费仍需分别验证。
+
 ### 在同一隔离项目联调公司
 
 仅改网页且已核对后端兼容时，设置新的完整 `APP_DEV_REVISION` 后执行 `mise run app-dev web-only`。它只复建 Web，保留运行中的 API、身份服务和卷。记录两端实际版本，不能把混合版本计作同版验收。

@@ -2,6 +2,7 @@
 //! grants no credentials. Guild identity and current readiness are checked separately.
 use super::*;
 mod duty;
+mod memory;
 mod performance;
 use crate::{guild::Guild, staffing_policy as policy};
 use axum::extract::{rejection::JsonRejection, Query};
@@ -718,8 +719,26 @@ impl Staff<'_> {
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(read, update, route, duty::audit),
+    paths(
+        read,
+        update,
+        route,
+        duty::audit,
+        memory::head,
+        memory::update,
+        memory::context
+    ),
     components(schemas(
+        memory::MemoryAccess,
+        memory::MemoryScope,
+        memory::MemoryEntry,
+        memory::MemoryChange,
+        memory::MemoryEdit,
+        memory::MemoryQuery,
+        memory::MemoryReceipt,
+        memory::MemoryFact,
+        memory::MemoryHead,
+        memory::MemoryView,
         performance::ReviewOrder,
         performance::Performance,
         performance::Period,
@@ -752,9 +771,17 @@ impl Staff<'_> {
     ))
 )]
 pub(crate) struct StaffingApi;
-// verus-boundary 67ab06e4ebf16e15cea40d69f70db257ca927d5528bdc09ae3c1e7e4158dcbaf Bound each staffing command and mount snapshot and route queries separately.
+// verus-boundary 1a723a23c27fd08052b3bad22f2e1f1ec9ede261568a193c41e1bbc52cecfb03 Bound each staffing command and mount snapshot and route queries separately.
 pub(super) fn routes() -> Router<App> {
     Router::new()
+        .route(
+            "/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/memory",
+            get(memory::head).put(memory::update),
+        )
+        .route(
+            "/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/memory/context",
+            post(memory::context),
+        )
         .route(
             "/api/v1/companies/{organization}/workspaces/{workspace}/staffing/handover",
             get(duty::audit),

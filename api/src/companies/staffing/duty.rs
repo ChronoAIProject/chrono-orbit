@@ -156,6 +156,27 @@ fn inventory(items: &[InventoryRef], handler: &str) -> Result<Vec<HandoverItem>>
     Ok(rows)
 }
 impl DutyBook {
+    // verus-boundary 72a352216ef6efbc9047b49b072164f6d07c66558060a4b2db147e275f8247e0 Verify a knowledge handover from this exact employee, preserving appointment scoping and the signed-in recipient.
+    pub(super) fn accepted_knowledge(
+        &self,
+        agent: &str,
+        appointment: &str,
+        package: &str,
+        subject: &str,
+    ) -> bool {
+        self.cases.iter().any(|c| {
+            c.items.iter().any(|i| {
+                crate::memory_policy::handover(
+                    true,
+                    false,
+                    c.agent_id == agent
+                        && c.appointment.as_deref().is_none_or(|v| v == appointment),
+                    i.category == "knowledge" && i.reference.as_deref() == Some(package),
+                    i.owner.as_deref() == Some(subject) && i.evidence.is_some(),
+                )
+            })
+        })
+    }
     // verus-boundary 6bebec36d9e9164f8ed1656f7314578aabe88519b6e18ef9ab2c1ad4ed829657 Resolve an employee freeze across all current and future positions in this workspace.
     pub(super) fn frozen(&self, agent: &str) -> bool {
         self.suspended.contains(agent) || self.departed.contains(agent)

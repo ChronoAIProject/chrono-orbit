@@ -23,7 +23,7 @@ case ${1:-up} in
         exec lockf -t 0 "$locks/run.lock" "$@" ;;
 esac
 case ${1:-up} in
-    up|check|identity|down|purge|browser|login|guild-up|guild-check|guild-connect|guild-runner|guild-order|guild-result|guild-offline) ;;
+    up|check|identity|down|purge|browser|login|guild-up|guild-check|guild-connect|guild-runner|guild-order|guild-result|guild-offline|guild-recovery) ;;
     web-only)
         : "${APP_DEV_PORT_BASE:?web-only requires isolated ports}" "${APP_DEV_REVISION:?specify a fixed revision}" ;;
     *) echo 'Expected up, check, identity, down or a guild action' >&2; exit 2 ;;

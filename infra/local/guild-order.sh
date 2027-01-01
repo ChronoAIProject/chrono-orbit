@@ -1,14 +1,21 @@
 #!/bin/sh
+guild_exchange() {
+    method=$1
+    key=$2
+    route=$3
+    shift 3
+    guild_http -sS --max-time 20 -b "$guild/cookie" \
+        -H "Origin: $board_url" -H "Idempotency-Key: $key" \
+        -H 'Content-Type: application/json' -X "$method" "$board_url/v1/$route" \
+        -w '%{http_code}' -o "$work/body" "$@"
+}
+
 guild_api() {
     method=$1
     output=$2
     route=$3
     shift 3
-    key="orbit-local-$output"
-    code=$(guild_http -sS --max-time 20 -b "$guild/cookie" \
-        -H "Origin: $board_url" -H "Idempotency-Key: $key" \
-        -H 'Content-Type: application/json' -X "$method" "$board_url/v1/$route" \
-        -w '%{http_code}' -o "$work/body" "$@") || return
+    code=$(guild_exchange "$method" "orbit-local-$output" "$route" "$@") || return
     printf '%s %s HTTP %s\n' "$method" "$output" "$code"
     case $code in
         200|201) mv "$work/body" "$guild/$output.json" ;;

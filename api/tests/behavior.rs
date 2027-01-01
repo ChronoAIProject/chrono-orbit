@@ -301,6 +301,18 @@ async fn nyxid_discovery_describes_proxy_calls() {
             "/api/v1/companies/{organization}/workspaces/{workspace}/staffing/handover",
             "get",
         ),
+        (
+            "/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/memory",
+            "get",
+        ),
+        (
+            "/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/memory",
+            "put",
+        ),
+        (
+            "/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/memory/context",
+            "post",
+        ),
         ("/api/v1/company-openings/{request}", "put"),
         ("/api/v1/company-openings/{request}", "get"),
         ("/api/v1/company-openings/{request}/confirmation", "put"),
