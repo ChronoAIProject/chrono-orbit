@@ -6,6 +6,9 @@ use tokio::sync::Notify;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Cut {
+    BeforeJournal,
+    JournalStaged,
+    JournalContended,
     BeforeSend,
     BeforeCommit,
     BeforeReply,

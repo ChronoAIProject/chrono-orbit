@@ -448,7 +448,7 @@ pub(super) async fn editorial_read(
 #[utoipa::path(post,path="/api/v1/companies/{organization}/blueprint/editorial",operation_id="commitOrbitEditorial",
     security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String,Path),("Idempotency-Key"=String,Header)),
     request_body=EditorialCommand,responses((status=200,body=Receipt),(status=401,description="Sign in"),(status=403,description="No authority"),(status=404,description="Unavailable"),(status=409,description="Stale or conflicting"),(status=422,description="Invalid input"),(status=503,description="Reconcile by original key")))]
-// verus-boundary 2aea1bbdd0e517ad79d2bfbc09b40ef829238af16b1daaa5bfbc40445b2379c9 Authenticate the company manager and use the shared canonical fingerprint, replay and majority CAS path.
+// verus-boundary e3f928571e1705f246a6b96c33d8dbff4ff520828904ff103a261019595f7ea8 Authenticate the company manager and use the shared canonical fingerprint, replay and majority CAS path.
 pub(super) async fn editorial_write(
     State(a): State<App>,
     Path(org): Path<String>,
@@ -462,14 +462,12 @@ pub(super) async fn editorial_write(
     let bytes = serde_json::to_vec(&("editorial", &cmd)).map_err(|_| Failure::Unavailable)?;
     let db = ledger(&a, &m);
     let key = request_key(&h)?;
-    if matches!(cmd.action, EditorialAction::SimulatePost { .. }) {
-        db.admit_command(key, &bytes).await?;
-    }
-    db.transact(key, &bytes, |w| {
+    let new_work = matches!(cmd.action, EditorialAction::SimulatePost { .. });
+    db.transact_fresh(key, &bytes, new_work, |w| {
         w.editorial_change(&m.subject, cmd, crate::identity::now())
     })
     .await
-    .map(Json)
+    .map(|(receipt, _)| Json(receipt))
 }
 
 // SourceEntrys retain missing data. Only a complete original can be checked.

@@ -252,48 +252,65 @@ async fn pages(guild: &Guild<'_>, base: &str) -> Result<Vec<Value>> {
     Err(UNKNOWN)
 }
 
-// verus-boundary 783491429d98c61c62d80293baa39d986f414fa19e5b1aa97b7e38676f0cabdd Selects the latest submitted run and its own answered review. No worker who held this ticket may approve its result.
-fn approved(item: &Value, runs: &[Value], asks: &[Value]) -> Result<(String, String)> {
-    let run = runs
-        .iter()
-        .filter(|r| r["state"] == "submitted")
-        .max_by_key(|r| r["fence"].as_u64().unwrap_or_default())
-        .ok_or(UNKNOWN)?;
-    let id = run["id"].as_str().ok_or(UNKNOWN)?;
-    let review = asks
-        .iter()
-        .find(|a| {
-            a["work_item_id"] == item["id"]
-                && a["state"] == "answered"
-                && a["body"]["kind"] == "review"
-                && a["body"]["run_id"] == id
-                && a["answer"]["kind"] == "review"
-                && a["answer"]["verdict"] == "approve"
-        })
-        .ok_or(UNKNOWN)?;
-    let who = review["answered_by"]["id"].as_str().ok_or(UNKNOWN)?;
+// verus-boundary ec7d688415bec52ab1851ab89307db7be7a97d24a61d8f2df8e4b9d4824c3c5d Maps the paged Guild run list to claimed_run in fence order, including expired and handed-off runs. The work item's fence identifies the latest claim.
+fn order_runs(item: &Value, runs: &mut [Value]) -> Result<()> {
+    let latest = if item["fence"].is_null() {
+        0
+    } else {
+        item["fence"].as_u64().filter(|n| *n > 0).ok_or(UNKNOWN)?
+    };
+    let working = item["status"] == "working";
+    let has_active_id = !item["run_id"].is_null();
+    if runs.len() as u64 != latest || (working && runs.is_empty()) || working != has_active_id {
+        return Err(UNKNOWN);
+    }
+    runs.sort_by_key(|r| r["fence"].as_u64());
+    let mut seen = std::collections::HashSet::new();
+    for (i, run) in runs.iter().enumerate() {
+        let id = run["id"].as_str().ok_or(UNKNOWN)?;
+        if !policy::claimed_run(
+            i as u64 + 1,
+            latest,
+            run["fence"].as_u64().ok_or(UNKNOWN)?,
+            !id.is_empty() && seen.insert(id),
+            run["work_item_id"] == item["id"],
+            run["state"].as_str().ok_or(UNKNOWN)? == "active",
+            working,
+        ) || (working && i + 1 == runs.len() && item["run_id"] != id)
+        {
+            return Err(UNKNOWN);
+        }
+    }
+    Ok(())
+}
+
+// verus-boundary a7624f0933924454f44888efbc5fa4830fd11d2fc6e2b0d8105a532c5cfcfdb6 Apply completed to the latest claim in fence order. The flow and the delivery reader require the same complete independent review chain.
+fn approved(
+    item: &Value,
+    runs: &[Value],
+    asks: &[Value],
+) -> Result<(String, String, Vec<DispatchSubmission>)> {
+    let run = runs.last().ok_or(UNKNOWN)?;
+    let versions = submissions(item, runs, asks)?;
+    let last = versions.last().ok_or(UNKNOWN)?;
     if !policy::completed(
-        run["work_item_id"] == item["id"] && run["fence"].as_u64().is_some_and(|n| n > 0),
+        run["state"] == "submitted" && run["id"] == last.run,
         run["result"] == item["result"],
-        review["answered_at"].is_string() && review["body"]["round"].is_u64(),
-        !who.is_empty()
-            && runs
-                .iter()
-                .all(|r| r["holder"]["id"].as_str().is_some_and(|h| h != who)),
-        item["result"]["summary"]
-            .as_str()
-            .is_some_and(|s| !s.trim().is_empty()),
+        last.verdict == "approve",
+        last.reviewer != last.holder,
+        !last.summary.trim().is_empty(),
         item["status"] == "completed" && item["review"]["type"] == "leader",
     ) {
         return Err(UNKNOWN);
     }
     Ok((
-        review["id"].as_str().ok_or(UNKNOWN)?.to_owned(),
+        last.review.clone(),
         fingerprint(&serde_json::to_vec(&item["result"]).map_err(|_| UNKNOWN)?),
+        versions,
     ))
 }
 
-// verus-boundary 6c2440dad70e3ecbf0ac30d5d11e80c2c469204cc717061fcadda556d42315d2 Verify ordered history, run identifiers and final approval from Guild. The last read fences evidence against concurrent revision changes.
+// verus-boundary 2012b5b4f8abd16e7319deac597392c6345654e85b1aee603aa4eddfe94ce58f Map Guild history_entry parts, claim IDs and review_path transitions to the original ticket. Re-read the terminal revision before recording the outcome.
 async fn observe(
     guild: &Guild<'_>,
     row: &mut Intent,
@@ -306,7 +323,8 @@ async fn observe(
     row.check(&item)?;
     let mut history = pages(guild, &format!("{path}/history")).await?;
     history.sort_by(|a, b| a["sequence"].as_str().cmp(&b["sequence"].as_str()));
-    let runs = pages(guild, &format!("{path}/runs")).await?;
+    let mut runs = pages(guild, &format!("{path}/runs")).await?;
+    order_runs(&item, &mut runs)?;
     let view = &mut row.view;
     view.revision = item["revision"].as_i64().ok_or(UNKNOWN)?;
     view.status = item["status"].as_str().ok_or(UNKNOWN)?.into();
@@ -317,18 +335,28 @@ async fn observe(
     view.observed_at = Some(observed_at);
     // A sequence is shared by the workspace. Gaps between numbers can belong
     // to other tickets, but each move must begin at our last confirmed state.
-    let mut previous = "";
+    let mut previous = 0;
+    let mut fields = std::collections::HashSet::new();
+    let mut claims = runs.iter();
+    let mut latest = None;
     view.movements.clear();
     for (index, event) in history.iter().enumerate() {
         let sequence = event["sequence"].as_str().ok_or(UNKNOWN)?;
-        if sequence.len() != 19
-            || !sequence.bytes().all(|n| n.is_ascii_digit())
-            || sequence <= previous
-        {
+        if sequence.len() != 19 || !sequence.bytes().all(|n| n.is_ascii_digit()) {
+            return Err(UNKNOWN);
+        }
+        let sequence = sequence.parse::<u64>().map_err(|_| UNKNOWN)?;
+        let change = &event["change"];
+        let prior_edit = !fields.is_empty();
+        if sequence != previous {
+            fields.clear();
+        }
+        let fresh_field =
+            change["type"] == "edited" && fields.insert(change["field"].as_str().ok_or(UNKNOWN)?);
+        if !policy::history_entry(previous, sequence, prior_edit, fresh_field) {
             return Err(UNKNOWN);
         }
         previous = sequence;
-        let change = &event["change"];
         match (index, change["type"].as_str()) {
             (0, Some("created")) => view.movements.push("backlog".into()),
             (0, _) => return Err(UNKNOWN),
@@ -336,23 +364,38 @@ async fn observe(
             (_, Some("moved"))
                 if change["from"].as_str() == view.movements.last().map(String::as_str) =>
             {
-                view.movements
-                    .push(change["to"].as_str().ok_or(UNKNOWN)?.to_owned());
+                let to = change["to"].as_str().ok_or(UNKNOWN)?;
+                let cause = change["cause"].as_str().ok_or(UNKNOWN)?;
+                if to == "working" {
+                    let run = claims.next().ok_or(UNKNOWN)?;
+                    if cause != "claim" || event["run_id"] != run["id"] {
+                        return Err(UNKNOWN);
+                    }
+                    latest = Some(run);
+                }
+                if !policy::review_path(
+                    to == "in_review",
+                    cause == "submit_for_review",
+                    latest.is_some_and(|run| {
+                        event["run_id"] == run["id"] && run["state"] == "submitted"
+                    }),
+                    to == "completed",
+                    change["from"] == "in_review",
+                    cause == "approve",
+                ) {
+                    return Err(UNKNOWN);
+                }
+                view.movements.push(to.to_owned());
             }
             _ => return Err(UNKNOWN),
         }
     }
-    if view.movements.last() != Some(&view.status) {
+    if view.movements.last() != Some(&view.status) || claims.next().is_some() {
         return Err(UNKNOWN);
     }
     view.runs = runs
         .iter()
-        .map(|r| {
-            if r["work_item_id"] != ticket {
-                return Err(UNKNOWN);
-            }
-            r["id"].as_str().map(str::to_owned).ok_or(UNKNOWN)
-        })
+        .map(|r| r["id"].as_str().map(str::to_owned).ok_or(UNKNOWN))
         .collect::<Result<_>>()?;
     let state = match view.status.as_str() {
         "rejected" => DispatchState::Rejected,
@@ -364,7 +407,7 @@ async fn observe(
                 &format!("{root}/asks?state=answered&work_item_id={ticket}"),
             )
             .await?;
-            let (approval, hash) = approved(&item, &runs, &asks)?;
+            let (approval, hash, _) = approved(&item, &runs, &asks)?;
             view.approval = Some(approval);
             view.result_digest = Some(hash);
             DispatchState::Completed
@@ -373,12 +416,15 @@ async fn observe(
         _ => return Err(UNKNOWN),
     };
     let final_item: Value = guild.get(&path).await?;
+    row.check(&final_item)?;
     if final_item["revision"] != item["revision"]
         || final_item["status"] != item["status"]
+        || final_item["fence"] != item["fence"]
         || final_item["result"] != item["result"]
     {
         return Err(CHANGED);
     }
+    let view = &row.view;
     Ok(Some(DispatchReport {
         key: view.key.clone(),
         ticket,
@@ -691,30 +737,42 @@ pub(super) struct DispatchDelivery {
     runs_of_unknown_cost: Option<u64>,
 }
 
-// verus-boundary c4d03a5f041c2f2a7a1df617b01f56846c78b9841569e185fa9cadf69a5dfc04 Maps scoped, ordered Guild runs and their unique review answers into reviewed_version. Retains separate metering units and labels unknown charges with reported_micros.
-fn submissions(
-    ticket: &str,
-    runs: &[Value],
-    asks: &[Value],
-    approval: &str,
-) -> Result<Vec<DispatchSubmission>> {
-    let mut submitted: Vec<_> = runs.iter().filter(|v| v["state"] == "submitted").collect();
-    submitted.sort_by_key(|v| v["fence"].as_u64());
-    let mut out = Vec::new();
+// verus-boundary a039b2705d4b0906cd86ef6ad651fb3dc29b2c88886f63b48b83d5cd7df17e78 Match each submitted run to one answered Guild review. Check review_round and reviewed_version and retain separate usage with reported_micros.
+fn submissions(item: &Value, runs: &[Value], asks: &[Value]) -> Result<Vec<DispatchSubmission>> {
+    let ticket = item["id"].as_str().ok_or(UNKNOWN)?;
+    let revisions = item["revisions_requested"].as_u64().ok_or(UNKNOWN)?;
+    let submitted: Vec<_> = runs.iter().filter(|v| v["state"] == "submitted").collect();
+    let mut answers = std::collections::HashMap::new();
+    for a in asks.iter().filter(|a| a["body"]["kind"] == "review") {
+        let id = a["body"]["run_id"].as_str().ok_or(UNKNOWN)?;
+        if a["work_item_id"] != ticket
+            || a["state"] != "answered"
+            || a["answer"]["kind"] != "review"
+            || answers.insert(id, a).is_some()
+        {
+            return Err(UNKNOWN);
+        }
+    }
+    if answers.len() != submitted.len() {
+        return Err(UNKNOWN);
+    }
+    let holders = runs
+        .iter()
+        .map(|r| {
+            r["holder"]["id"]
+                .as_str()
+                .filter(|h| !h.is_empty())
+                .ok_or(UNKNOWN)
+        })
+        .collect::<Result<std::collections::HashSet<_>>>()?;
+    let mut out = Vec::with_capacity(submitted.len());
     let mut previous = 0;
     let mut seen = std::collections::HashSet::new();
     for (i, r) in submitted.iter().enumerate() {
         let id = r["id"].as_str().ok_or(UNKNOWN)?;
         let fence = r["fence"].as_u64().ok_or(UNKNOWN)?;
         let holder = r["holder"]["id"].as_str().ok_or(UNKNOWN)?;
-        let mut answers = asks.iter().filter(|a| {
-            a["work_item_id"] == ticket
-                && a["state"] == "answered"
-                && a["body"]["kind"] == "review"
-                && a["body"]["run_id"] == id
-                && a["answer"]["kind"] == "review"
-        });
-        let a = answers.next().ok_or(UNKNOWN)?;
+        let a = answers.get(id).ok_or(UNKNOWN)?;
         let review = a["id"].as_str().ok_or(UNKNOWN)?;
         let reviewer = a["answered_by"]["id"].as_str().ok_or(UNKNOWN)?;
         let verdict = a["answer"]["verdict"].as_str().ok_or(UNKNOWN)?;
@@ -723,19 +781,18 @@ fn submissions(
         if !policy::reviewed_version(
             previous,
             fence,
-            r["work_item_id"] == ticket
-                && seen.insert(id)
-                && seen.insert(review)
-                && answers.next().is_none()
+            seen.insert(review)
                 && a["answered_at"].is_string()
-                && a["body"]["round"].as_u64().is_some_and(|n| n > 0),
-            !holder.is_empty()
-                && !reviewer.is_empty()
-                && runs
-                    .iter()
-                    .all(|v| v["holder"]["id"].as_str().is_some_and(|h| h != reviewer)),
+                && !review.is_empty()
+                && policy::review_round(
+                    i as u64,
+                    a["body"]["round"].as_u64().ok_or(UNKNOWN)?,
+                    revisions,
+                    last,
+                ),
+            !reviewer.is_empty() && !holders.contains(reviewer),
             last,
-            verdict == "approve" && review == approval,
+            verdict == "approve",
             verdict == "request_changes"
                 && feedback.as_deref().is_some_and(|v| !v.trim().is_empty()),
         ) {
@@ -801,7 +858,7 @@ pub(super) async fn delivery(
     verified_delivery(&guild, &member, &row, key).await
 }
 
-// verus-boundary 85ee08203c4f427b6ff9ada29d3a06caf5f145a65211e63378c9762e82000292 Reconciles the current Guild work item, approvals, personal authorization and all run IDs before exposing a reviewed result to a reader or the simulated channel.
+// verus-boundary 7eae3beef9b4d892c88ad5cbd4ff1225cf0e09b51911b8f922ff7a831e69140d Reconciles the current Guild work item, approvals, personal authorization and all run IDs before exposing a reviewed result to a reader or the simulated channel.
 async fn verified_delivery(
     guild: &Guild<'_>,
     member: &CompanyMember,
@@ -819,13 +876,14 @@ async fn verified_delivery(
     let path = format!("{root}/work-items/{ticket}");
     let item: Value = guild.get(&path).await?;
     row.check(&item)?;
-    let runs = pages(guild, &format!("{path}/runs")).await?;
+    let mut runs = pages(guild, &format!("{path}/runs")).await?;
+    order_runs(&item, &mut runs)?;
     let asks = pages(
         guild,
         &format!("{root}/asks?state=answered&work_item_id={ticket}"),
     )
     .await?;
-    let (approval, hash) = approved(&item, &runs, &asks)?;
+    let (approval, hash, submissions) = approved(&item, &runs, &asks)?;
     let mut ids = runs
         .iter()
         .map(|r| r["id"].as_str().ok_or(UNKNOWN))
@@ -834,6 +892,7 @@ async fn verified_delivery(
     let mut expected = v.runs.iter().map(String::as_str).collect::<Vec<_>>();
     expected.sort_unstable();
     let final_item: Value = guild.get(&path).await?;
+    row.check(&final_item)?;
     if !policy::delivery_match(
         v.receipt.as_ref().and_then(|r| r.instance.as_ref()) == Some(&row.job.run),
         v.result_digest.as_ref() == Some(&hash),
@@ -842,12 +901,12 @@ async fn verified_delivery(
         item["revision"] == v.revision
             && final_item["revision"] == v.revision
             && final_item["id"] == ticket
+            && final_item["fence"] == item["fence"]
             && final_item["result"] == item["result"]
             && final_item["status"] == "completed",
     ) {
         return Err(CHANGED);
     }
-    let submissions = submissions(ticket, &runs, &asks, &approval)?;
     guild.verify_workspace(org, &v.workspace_id).await?;
     Ok(Json(DispatchDelivery {
         issuer: member.issuer.clone(),
@@ -963,14 +1022,162 @@ pub(super) async fn get_trial(
     trial_receipt(&app, &member, &key).await.map(Json)
 }
 
-// verus-boundary f7f9795152bae3e4b358158bbda40feec5f58db13cad466c5cf53792a371949a Checks every submitting employee against the original work and department using that month's authoritative holds. This observes coverage only and does not settle any expense.
+// verus-boundary 9c498f7997d957db0c590b192af2c724dec9bff1b87b53da72f84028ef0c4ac3 Checks every submitting employee against the original work and department using that month's authoritative holds. This observes coverage only and does not settle any expense.
 fn covered(book: &crate::budget::BudgetBook, report: &DispatchDelivery, department: &str) -> bool {
     use crate::budget::BudgetCommand;
-    !report.submissions.is_empty() && report.submissions.iter().all(|s|book.receipts.iter().any(|line|{
-        let BudgetCommand::Reserve{scope,amount}=&line.entry.command else{return false};
-        policy::trial_hold(*amount,scope.root==report.ticket,scope.employee==s.holder,scope.department==department,
-            book.receipts.iter().any(|r|matches!(&r.entry.command,BudgetCommand::Settle{reservation,..} if *reservation==line.entry.key)))
-    }))
+    !report.submissions.is_empty() && report.submissions.iter().all(|s| {
+        book.receipts.iter().any(|line| {
+            let BudgetCommand::Reserve { scope, amount, .. } = &line.entry.command else {
+                return false;
+            };
+            let settled = book.receipts.iter().any(|r| {
+                matches!(&r.entry.command, BudgetCommand::Settle { reservation, .. } if *reservation == line.entry.key)
+            });
+            policy::trial_hold(*amount,scope.root == report.ticket,scope.employee == s.holder,
+                scope.department == department,settled)
+        })
+    })
+}
+
+const NO_HOLD: ApiError = ApiError(StatusCode::CONFLICT, "test_channel_budget");
+
+// verus-boundary f39429d1f2197284109c07e0a356e56c94e75957039218963109c94ce4e29937 Encodes only the final independently approved summary, its run, local time and the financial revision checked for this post.
+fn trial_post(report: &DispatchDelivery, revision: i64) -> Result<Document> {
+    let approved = report.submissions.last().ok_or(UNKNOWN)?;
+    Ok(
+        doc! {"$set":{"trial.post":{"summary":&approved.summary,"run":&approved.run,"at":now() as i64,"budgetRevision":revision}}},
+    )
+}
+
+// None identifies a competing write before commit. Abort and look only for
+// the original receipt. A stale snapshot by itself never permits a post.
+// verus-boundary 1a4b8bf2c087f0f192149d27493db4bc36841c8299c38fc00c6efa72cebd664a Reads the authorized month in the caller's transaction. Bind covered to trial_guard_revision and require revision_guard on both writes so a competing settlement cannot be missed by the snapshot.
+async fn guard_trial_budget(
+    app: &App,
+    member: &CompanyMember,
+    period: u32,
+    department: &str,
+    report: &DispatchDelivery,
+    session: &mut mongodb::ClientSession,
+) -> Result<Option<i64>> {
+    let mut id = tenant(&member.issuer, &member.organization_id);
+    id.insert("period", i64::from(period));
+    let rows = app.store.db.collection::<Document>("companyBudgets");
+    let book = rows
+        .clone_with_type::<crate::budget::BudgetBook>()
+        .find_one(doc! {"_id": &id})
+        .session(&mut *session)
+        .await?
+        .ok_or(NO_HOLD)?;
+    let revision = book.revision;
+    let next = policy::trial_guard_revision(covered(&book, report, department), revision)
+        .ok_or(NO_HOLD)?;
+    #[cfg(test)]
+    if let Ok(gate) = policy::AFTER_TRIAL_BOOK.try_with(Arc::clone) {
+        gate.0.notify_one();
+        gate.1.notified().await;
+    }
+    for (prior, fresh) in [(revision, next), (next, revision)] {
+        let w = match rows
+            .update_one(
+                doc! {"_id":&id,"revision":prior},
+                doc! {"$set":{"revision":fresh}},
+            )
+            .session(&mut *session)
+            .await
+        {
+            Ok(w) => w,
+            Err(e) if e.contains_label("TransientTransactionError") => return Ok(None),
+            Err(_) => return Err(UNKNOWN),
+        };
+        if !blueprint::revision_guard(w.matched_count, w.modified_count) {
+            return Err(CHANGED);
+        }
+    }
+    Ok(Some(revision))
+}
+
+// verus-boundary 18dbf1b4c578055b89475df2c8a6b956121e2f094ba1f8284d75fa68ee1d57dc Uses #45 topology discovery. On a replica set the live month, operating guard and conditional local post share one majority transaction. Only a confirmed standalone uses a single-document write.
+async fn deliver_trial(
+    app: &App,
+    member: &CompanyMember,
+    period: u32,
+    department: &str,
+    report: &DispatchDelivery,
+    filter: Document,
+) -> Result<()> {
+    use mongodb::options::{Acknowledgment, WriteConcern};
+    let db = &app.store.db;
+    if !crate::budget::transactional(db).await? {
+        // Standalone has no cross-document atomicity. Narrow the gap, retaining
+        // its conditional one-slot write. Never fall back here on a failed transaction.
+        let book = crate::budget::read_book(app, member, period).await?;
+        if !covered(&book, report, department) {
+            return Err(NO_HOLD);
+        }
+        blueprint::admit_new(app, &member.issuer, &member.organization_id, None).await?;
+        app.store
+            .dispatches()
+            .await?
+            .update_one(filter, trial_post(report, book.revision)?)
+            .await?;
+        return Ok(());
+    }
+    let mut session = db.client().start_session().await?;
+    let concern = WriteConcern::builder()
+        .w(Acknowledgment::Majority)
+        .journal(true)
+        .build();
+    session.start_transaction().write_concern(concern).await?;
+    let result = async {
+        let Some(revision) =
+            guard_trial_budget(app, member, period, department, report, &mut session).await?
+        else {
+            return Ok(false);
+        };
+        blueprint::guard_operating(app, member, &mut session).await?;
+        let w = db
+            .collection::<Document>("companyDispatches")
+            .update_one(filter, trial_post(report, revision)?)
+            .session(&mut session)
+            .await?;
+        if !blueprint::revision_guard(w.matched_count, w.modified_count) {
+            return Err(CHANGED);
+        }
+        Ok(true)
+    }
+    .await;
+    if matches!(result, Ok(true)) {
+        return session.commit_transaction().await.map_err(|_| UNKNOWN);
+    }
+    let _ = session.abort_transaction().await;
+    result?;
+    // Only concurrent writers reach this point. Unavailable notifications or
+    // timeouts still lead to the caller's majority read, never a second write.
+    let _ =
+        tokio::time::timeout(Duration::from_secs(1), wait_trial(app, member, &report.key)).await;
+    Err(CHANGED)
+}
+
+// A simultaneous deliver can lose the monthly write conflict before the winner
+// commits. Subscribe before reading to avoid missing that commit. The event
+// carries no post or credentials and is never used as proof of delivery.
+// verus-boundary 634dd3f9908afb1fcb84df19cd8f5739b539a625133157b693551401ea34b4f1 Waits once for this dispatch's update if the scoped majority receipt is still empty. The caller bounds the wait and always uses trial_receipt for confirmation.
+async fn wait_trial(app: &App, member: &CompanyMember, key: &str) -> Result<()> {
+    let mut events = app
+        .store
+        .dispatches()
+        .await?
+        .watch()
+        .pipeline(vec![
+            doc! {"$match":{"documentKey._id":pk(member,key),"operationType":"update"}},
+            doc! {"$project":{"_id":1,"operationType":1}},
+        ])
+        .await?;
+    if trial_receipt(app, member, key).await?.count == 0 {
+        events.try_next().await?;
+    }
+    Ok(())
 }
 
 /// Prepare a fixed test target, then deliver the approved summary to an internal simulation only.
@@ -978,7 +1185,7 @@ fn covered(book: &crate::budget::BudgetBook, report: &DispatchDelivery, departme
 #[utoipa::path(put,path="/api/v1/companies/{organization}/dispatches/{key}/test-channel",operation_id="updateCompanyTestChannel",
     security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String, Path),("key"=String, Path)),request_body=TrialInput,
     responses((status=200,body=TrialReceipt),(status=400,description="Invalid operation"),(status=401,description="Sign in"),(status=403,description="Current personal administrator or service required"),(status=404,description="Not available"),(status=409,description="Target, accounting or review changed"),(status=503,description="Unknown. Read the channel before retrying")))]
-// verus-boundary 3e5caf5a51cd0be9763422420b515c1fc7fc74b4b25c82365d42c148cafa1a5d Rechecks Guild, budget evidence and current NyxID authority. A single majority conditional write stores the final reviewed summary and posting time in the bound slot. No external publication or billing call is made.
+// verus-boundary 3b10b4cb3b522ce1e1834d3fafb059f1d62232a49ad28cab5a43d635106fcf90 Recheck Guild, authorization, service and preflight holds. Prepare the bound slot or call deliver_trial. Recover only the original target and its post by majority read, even after an uncertain commit.
 pub(super) async fn put_trial(
     State(app): State<App>,
     headers: HeaderMap,
@@ -1026,7 +1233,7 @@ pub(super) async fn put_trial(
     let book = crate::budget::read_book(&app, &member, target.period).await?;
     let holds = covered(&book, &report, &row.view.department_id);
     if !holds {
-        return Err(ApiError(StatusCode::CONFLICT, "test_channel_budget"));
+        return Err(NO_HOLD);
     }
     if !policy::trial_eligible(
         row.subject == member.subject && row.job.subject == member.subject,
@@ -1038,18 +1245,6 @@ pub(super) async fn put_trial(
     ) {
         return Err(CHANGED);
     }
-    let exact = bson::serialize_to_document(&target).map_err(|_| UNKNOWN)?;
-    let mut filter = doc! {"_id":id,"subject":&member.subject,"view.ticket":&target.ticket,"view.resultDigest":&target.result_digest,"view.approval":&target.approval,"view.revision":row.view.revision};
-    let fields = if deliver {
-        filter.insert("trial.target", exact);
-        filter.insert("trial.subject", &member.subject);
-        filter.insert("trial.post", bson::Bson::Null);
-        let approved = report.submissions.last().ok_or(UNKNOWN)?;
-        doc! {"trial.post":{"summary":&approved.summary,"run":&approved.run,"at":now() as i64,"budgetRevision":book.revision}}
-    } else {
-        filter.insert("trial", bson::Bson::Null);
-        doc! {"trial":{"subject":&member.subject,"target":exact}}
-    };
     account
         .service(&org, &member.role, &target.service_id)
         .await
@@ -1061,10 +1256,40 @@ pub(super) async fn put_trial(
             }
         })?;
     blueprint::admit_new(&app, &member.issuer, &org, None).await?;
-    let write = store.update_one(filter, doc! {"$set":fields}).await;
+    #[cfg(test)]
+    if let Ok(gate) = policy::BEFORE_TRIAL_WRITE.try_with(Arc::clone) {
+        gate.0.notify_one();
+        gate.1.notified().await;
+    }
+    let exact = bson::serialize_to_document(&target).map_err(|_| UNKNOWN)?;
+    let mut filter = doc! {"_id":id,"subject":&member.subject,"view.ticket":&target.ticket,"view.resultDigest":&target.result_digest,"view.approval":&target.approval,"view.revision":row.view.revision};
+    let write = if deliver {
+        filter.insert("trial.target", exact);
+        filter.insert("trial.subject", &member.subject);
+        filter.insert("trial.post", bson::Bson::Null);
+        deliver_trial(
+            &app,
+            &member,
+            target.period,
+            &row.view.department_id,
+            &report,
+            filter,
+        )
+        .await
+    } else {
+        filter.insert("trial", bson::Bson::Null);
+        store
+            .update_one(
+                filter,
+                doc! {"$set":{"trial":{"subject":&member.subject,"target":exact}}},
+            )
+            .await
+            .map(|_| ())
+            .map_err(|_| UNKNOWN)
+    };
     let saved = trial_receipt(&app, &member, &key).await?;
     if saved.target.as_ref() != Some(&target) || (deliver && saved.count != 1) {
-        return Err(if write.is_err() { UNKNOWN } else { CHANGED });
+        return Err(write.err().unwrap_or(CHANGED));
     }
     Ok(Json(saved))
 }

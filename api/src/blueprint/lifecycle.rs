@@ -17,7 +17,6 @@ use crate::identity::now;
 use crate::store::Store;
 use futures_util::TryStreamExt;
 use mongodb::bson::{self, doc};
-use ring::digest::{digest, SHA256};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use DutyRole::{Approve, Handle, Review};
@@ -319,22 +318,6 @@ impl Ledger<'_> {
         allows(self.store, self.issuer, self.organization, at)
             .await
             .map_err(Failure::Auth)
-    }
-    // verus-boundary 5ca07144127e0d95326162849c9c31bb1adfbd6990372dbeeb3394d49e2fb1cc Validates a stopped request against the existing immutable command digest. Never executes a new operation in the stopped case.
-    pub(super) async fn admit_command(&self, key: &str, bytes: &[u8]) -> Outcome<()> {
-        if self.operating(None).await? {
-            return Ok(());
-        }
-        let fingerprint = digest(&SHA256, bytes)
-            .as_ref()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
-        self.load()
-            .await?
-            .replay(self.author, key, &fingerprint)?
-            .ok_or(Failure::Auth(PAUSED))?;
-        Ok(())
     }
 }
 impl LifecycleAction {

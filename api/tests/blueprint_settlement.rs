@@ -226,7 +226,7 @@ async fn blueprint_bank_debit_lost_ack_only_original_probe_then_reconcile_bounce
         .await
         .unwrap();
         let submit = || {
-            l.transact_fresh("original", b"synthetic transfer", |row| {
+            l.transact_fresh("original", b"synthetic transfer", true, |row| {
                 row.settle(OWNER, "member", cmd(12, send()), now(), None)
             })
         };
@@ -345,4 +345,90 @@ fn support_matches_only_the_same_claim_approval_and_outgoing_posting() {
         assert_eq!(status.reversed, route != "syntheticDebit");
         println!("support refund {route} {status:?}")
     }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn blueprint_bank_does_not_insert_after_pause_wins() {
+    use super::effect_tests::{Cut, Interruption, INTERRUPT};
+    use mongodb::bson::doc;
+    use std::sync::Arc;
+    let env = crate::Settings::from([
+        (
+            "MONGODB_URI".into(),
+            std::env::var("TEST_MONGODB_STREAM_URI")
+                .or_else(|_| std::env::var("TEST_MONGODB_URI"))
+                .unwrap(),
+        ),
+        (
+            "MONGODB_DATABASE".into(),
+            format!("bank_pause_{}", instance_id()),
+        ),
+    ]);
+    let store = Store::new(&env).await.unwrap();
+    let l = Ledger {
+        store: &store,
+        issuer: "test",
+        organization: "scope",
+        author: OWNER,
+    };
+    let mut w = init(expense("incentive"));
+    step(&mut w, OWNER, request("syntheticDebit")).unwrap();
+    step(&mut w, R, approve()).unwrap();
+    l.transact("seed", b"local", |row| {
+        *row = w;
+        Ok(Receipt {
+            revision: 12,
+            version: 11,
+            instance: None,
+        })
+    })
+    .await
+    .unwrap();
+    let submit = || {
+        l.transact_fresh("original", b"synthetic transfer", true, |row| {
+            row.settle(OWNER, "member", cmd(12, send()), now(), None)
+        })
+    };
+    let (original, fresh) = submit().await.unwrap();
+    assert!(fresh && l.operating(None).await.unwrap());
+    let gate = Arc::new(Interruption {
+        at: Cut::BeforeSend,
+        reached: Default::default(),
+        resume: Default::default(),
+    });
+    let send = INTERRUPT.scope(gate.clone(), l.simulate_bank(11, original.revision));
+    let pause = async {
+        gate.reached.notified().await;
+        store
+            .durable_collection("orbitLifecycle")
+            .insert_one(doc! {
+              "_id":{"issuer":"test","organization":"scope","year":0_i64},
+              "revision":1_i64,"records":{"mode":"paused","resumed":0_i64}
+            })
+            .await
+            .unwrap();
+        assert!(!l.operating(None).await.unwrap());
+        assert!(l.bank_proof(11).await.unwrap().is_none());
+        gate.resume.notify_one();
+    };
+    let (result, _) = tokio::join!(send, pause);
+    let proof = l.bank_proof(11).await.unwrap();
+    let recovered = submit().await.unwrap();
+    let booked = l.load().await.unwrap();
+    println!(
+        "pause before bank insert: status={result:?}, inserted={}, replay={}, fresh={}, open={}",
+        proof.is_some(),
+        recovered.0.revision,
+        recovered.1,
+        due(&booked).open
+    );
+    store.db.drop().await.unwrap();
+    assert!(proof.is_none());
+    assert!(matches!(
+        result,
+        Err(Failure::Auth(crate::ApiError(_, "company_paused")))
+    ));
+    assert_eq!(recovered, (original, false));
+    assert_eq!(due(&booked).open, 1000);
 }

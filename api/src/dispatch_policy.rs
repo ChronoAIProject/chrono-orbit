@@ -2,6 +2,12 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static BEFORE_TRIAL_WRITE: std::sync::Arc<(tokio::sync::Notify, tokio::sync::Notify)>;
+    pub(crate) static AFTER_TRIAL_BOOK: std::sync::Arc<(tokio::sync::Notify, tokio::sync::Notify)>;
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (same_person && admin && current && at < deadline && chart > 0 && department > 0),
 ))]
@@ -51,6 +57,62 @@ pub fn completed(
     current: bool,
 ) -> bool {
     submitted && matches_result && reviewed && independent && artifact && current
+}
+
+/// A claim starts exactly one generation. It remains active only while that run holds the work.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (0 < position <= latest <= 9007199254740991int && fence == position &&
+        unique && same_ticket && active == (current && position == latest)),
+))]
+pub fn claimed_run(
+    position: u64,
+    latest: u64,
+    fence: u64,
+    unique: bool,
+    same_ticket: bool,
+    active: bool,
+    current: bool,
+) -> bool {
+    position > 0
+        && position <= latest
+        && latest <= 9_007_199_254_740_991
+        && fence == position
+        && unique
+        && same_ticket
+        && active == (current && position == latest)
+}
+
+/// Only different fields in a single edit may share a workspace event sequence.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (previous < sequence || (previous == sequence && prior_edit && fresh_field)),
+))]
+pub fn history_entry(previous: u64, sequence: u64, prior_edit: bool, fresh_field: bool) -> bool {
+    previous < sequence || (previous == sequence && prior_edit && fresh_field)
+}
+
+/// Guild counts requests for changes, not claims, when assigning review rounds.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (prior < round && round - prior == 1 && prior <= revisions && last == (prior == revisions)),
+))]
+pub fn review_round(prior: u64, round: u64, revisions: u64, last: bool) -> bool {
+    prior < round && round - prior == 1 && prior <= revisions && last == (prior == revisions)
+}
+
+/// A leader-reviewed step cannot close through direct submission or a decision with no reviewer.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == ((!entering || (submitted_for_review && same_submission)) &&
+        (!completing || (from_review && approved))),
+))]
+pub fn review_path(
+    entering: bool,
+    submitted_for_review: bool,
+    same_submission: bool,
+    completing: bool,
+    from_review: bool,
+    approved: bool,
+) -> bool {
+    (!entering || (submitted_for_review && same_submission))
+        && (!completing || (from_review && approved))
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
@@ -142,6 +204,20 @@ pub fn trial_hold(
     settled: bool,
 ) -> bool {
     reserved > 0 && same_work && same_holder && same_department && !settled
+}
+
+/// A live hold must belong to a nonempty month. The temporary revision is
+/// restored before commit, leaving no financial entry or version change.
+#[cfg_attr(verus_keep_ghost, verus_spec(next => ensures
+    next.is_some() == (covered && 0 < revision < i64::MAX),
+    next.is_some() ==> next.unwrap() as int == revision as int + 1,
+))]
+pub fn trial_guard_revision(covered: bool, revision: i64) -> Option<i64> {
+    if covered && (1..i64::MAX).contains(&revision) {
+        Some(revision + 1)
+    } else {
+        None
+    }
 }
 
 /// None is a conflict. Some(true) means the bound channel still needs its one post.

@@ -371,7 +371,7 @@ impl Ledger<'_> {
     }
 
     // The provider owns a separate majority record. It cannot mutate the Orbit intent.
-    // verus-boundary 450d7360e935b24fd6eedac531ac9c3474194e5b814a11b965ff45453f5d12ad Routes MongoDB inserts via local_delivery_transaction. A guarded insert shares its journaled majority transaction with both tenant guards. Abort on guard or insert error.
+    // verus-boundary 8fb48f05c72645ef9442600aac0a11e61bdd298b57e913610dd6435de712d2d0 Checks the incident gate and supplies the original effect, lease and current clock to the local receipt writer.
     pub(super) async fn simulate_delivery(
         &self,
         item: &EffectIntent,
@@ -380,11 +380,28 @@ impl Ledger<'_> {
     ) -> Outcome<()> {
         super::incident::admit_effect(self, item, lease.step).await?;
         let w = self.load().await?;
+        self.insert_simulated(
+            "orbitSyntheticDeliveries",
+            lease.step == EffectStep::Original,
+            w.revision,
+            item.provider.queryable(),
+            || self.delivery_document(&w, item, lease, clock()),
+        )
+        .await
+    }
+
+    // verus-boundary 7bf04ebe9edbf4cb674b348db497035cc8f974a38ab992d78d3f5fe30ea1aa71 Routes local bank and effect inserts via local_delivery_transaction. Acquire both version guards before final time checks. Abort on guard or insert error.
+    pub(super) async fn insert_simulated(
+        &self,
+        collection: &str,
+        original: bool,
+        revision: i64,
+        queryable: bool,
+        encode: impl FnOnce() -> Outcome<Document>,
+    ) -> Outcome<()> {
         let db = &self.store.db;
-        let collection = "orbitSyntheticDeliveries";
         // A correction has its own authority and never needs an open company.
         // Failed topology discovery or a transaction failure cannot enable a plain insert.
-        let original = lease.step == EffectStep::Original;
         let topology = if original {
             crate::budget::transactional(db).await.ok()
         } else {
@@ -404,13 +421,13 @@ impl Ledger<'_> {
             session.start_transaction().write_concern(concern).await?;
             let write: Outcome<_> = async {
                 // Same order as a lifecycle decision: charter, then company state.
-                super::storage::guard_ledger_revision(self, &mut session, w.revision)
+                super::storage::guard_ledger_revision(self, &mut session, revision)
                     .await
                     .map_err(Failure::Auth)?;
                 super::lifecycle::guard_ledger_operating(self, &mut session)
                     .await
                     .map_err(Failure::Auth)?;
-                let row = self.delivery_document(&w, item, lease, clock())?;
+                let row = encode()?;
                 Ok(db
                     .collection::<Document>(collection)
                     .insert_one(row)
@@ -431,7 +448,7 @@ impl Ledger<'_> {
                 }
             }
         } else {
-            let row = self.delivery_document(&w, item, lease, clock())?;
+            let row = encode()?;
             self.store
                 .durable_collection(collection)
                 .insert_one(row)
@@ -444,7 +461,7 @@ impl Ledger<'_> {
                 Ok(())
             }
             // The caller still has to fetch and verify the original proof.
-            Err(e) if crate::store::duplicate_key(&e) && item.provider.queryable() => Ok(()),
+            Err(e) if crate::store::duplicate_key(&e) && queryable => Ok(()),
             Err(e) => Err(e.into()),
         }
     }
@@ -540,7 +557,7 @@ impl Ledger<'_> {
             .transpose()
     }
 
-    // verus-boundary 22759d80031e28f2bddf3ae173f5ce57d48011f70c9c1e0057f38a1c49253612 Serializes original step or proof and applies advance_effect through the tenant revision CAS.
+    // verus-boundary c421800107a99c0c9fe41ea29cbfee8266d40ac9027fb5fa8ee9ff1c71141377 Serializes original step or proof and applies advance_effect through the tenant revision CAS.
     pub(super) async fn effect_transition(
         &self,
         item: &EffectIntent,
@@ -579,6 +596,7 @@ impl Ledger<'_> {
                 } else {
                     super::storage::Hold::Protect
                 },
+                |_| false,
                 |w| {
                     let revision =
                         policy::next_revision(w.revision, w.revision).ok_or(Failure::Capacity)?;

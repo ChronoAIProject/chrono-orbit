@@ -429,8 +429,20 @@ async fn blueprint_company_authorization_and_receipts_match_across_both_channels
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn blueprint_replays_recorded_codex_turns_through_browser_and_proxy() {
-    let (app, _provider, _, calls, writes, _) =
-        bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let guild_calls = Arc::new(AtomicUsize::new(0));
+    let observed = guild_calls.clone();
+    let guild = MockServer::start(Router::new().fallback(move || {
+        observed.fetch_add(1, Ordering::SeqCst);
+        async { StatusCode::FORBIDDEN }
+    }))
+    .await;
+    let (app, _provider, _, calls, writes, _) = bound_with(
+        std::env::var("TEST_MONGODB_URI").unwrap(),
+        Default::default(),
+        Some(guild.url.clone()),
+    )
+    .await;
     let admin = browser(&app, ACCOUNT, Some("g".into()));
     let root = format!("/api/v1/companies/{ORG}/blueprint");
     let stored = app.store.durable_collection("orbitBlueprints");
@@ -549,23 +561,28 @@ async fn blueprint_replays_recorded_codex_turns_through_browser_and_proxy() {
             "qualification":goal["qualification"],"allowedPermissions":goal["allowedPermissions"],
             "requestedPermissions":goal["requestedPermissions"],"stepLimit":8});
         let original = stored.find_one(doc! {}).await.unwrap().unwrap();
+        // The verifier retains the original Mongo client from Application::new.
+        // The business command observer cannot count its single-use proxy claims.
+        let claims = app.store.durable_collection("nyxAssertionClaims");
+        let previous_claims = claims.count_documents(doc! {}).await.unwrap();
         calls.lock().unwrap().clear();
         assert!(std::mem::take(&mut *writes.lock().unwrap())
             .iter()
             .any(|name| name == "orbitBlueprints"));
         for (field, value, result) in [
-            ("stepLimit", json!(8), "completed"),
             ("budgetMinor", json!(2999), "over_budget"),
             ("reviewer", Value::Null, "reviewer_missing"),
             ("qualification", json!(false), "qualification_missing"),
             ("requestedPermissions", json!(["write"]), "scope_too_broad"),
             ("estimatedMinor", Value::Null, "cost_unknown"),
             ("stepLimit", json!(1), "timeout"),
+            ("stepLimit", json!(8), "completed"),
         ] {
             let mut scenario = scenario.clone();
             scenario[field] = value;
             let preview = format!("{root}/preview");
             let answer = expect(&app, M::POST, &preview, &admin, scenario.clone(), 200).await;
+            assert_eq!(answer["estimatedMinor"], scenario["estimatedMinor"]);
             assert_eq!(
                 answer,
                 expect(&app, M::POST, &preview, &proxy(), scenario, 200).await
@@ -616,13 +633,88 @@ async fn blueprint_replays_recorded_codex_turns_through_browser_and_proxy() {
             .filter(|name| name.as_str() != "nyxAssertionClaims")
             .count();
         assert_eq!(business_writes, 0, "{writes:?}");
+        let current_claims = claims.count_documents(doc! {}).await.unwrap();
+        assert_eq!(current_claims, previous_claims + 7);
+        let received = guild_calls.load(Ordering::SeqCst);
+        assert_eq!(received, 0);
         println!(
             "blueprint counts {}",
             json!({"version":id+2,"providerCalls":observed.len(),
-            "unexpectedProviderCalls":unexpected,"businessWrites":business_writes,"replayWrites":writes.len(),"documentChanged":original!=after})
+            "unexpectedProviderCalls":unexpected,"businessWrites":business_writes,"guildCalls":received,
+            "replayWrites":current_claims-previous_claims,"documentChanged":original!=after})
         );
     }
     app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI replica set"]
+async fn blueprint_plan_wait_ends_with_browser_session_without_a_draft() {
+    use crate::blueprint::plan_tests::proposal;
+    for expiry in [false, true] {
+        let (app, _provider, _, _, _, subscribed) = bound(funded_uri()).await;
+        let web = browser(&app, ACCOUNT, Some("g".into()));
+        let root = format!("/api/v1/companies/{ORG}/blueprint");
+        let requested = expect(
+            &app,
+            M::POST,
+            &root,
+            &keyed(web.clone(), "pending"),
+            json!({"expectedRevision":0,"change":proposal("blank", None, None)}),
+            200,
+        )
+        .await;
+        assert_eq!(requested["revision"], 1);
+        let path = format!("{root}/plans/1");
+        let watch = format!("{path}?wait=true");
+        let original = expect(&app, M::GET, &path, &proxy(), Value::Null, 200).await;
+        assert!(original["job"]["result"].is_null());
+        if expiry {
+            let deadline = DateTime::from_millis(DateTime::now().timestamp_millis() + 3000);
+            let changed = app
+                .store
+                .grants()
+                .await
+                .unwrap()
+                .update_one(
+                    doc! {"subject":ACCOUNT},
+                    doc! {"$set":{"expiresAt":deadline}},
+                )
+                .await
+                .unwrap();
+            assert_eq!(changed.modified_count, 1);
+        }
+        let end = async {
+            subscribed.notified().await;
+            println!("plan wait active expiry={expiry}");
+            if !expiry {
+                expect(
+                    &app,
+                    M::POST,
+                    "/api/auth/nyxid/logout",
+                    &web,
+                    Value::Null,
+                    200,
+                )
+                .await;
+                println!("plan wait logout committed");
+            }
+        };
+        let result = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            tokio::join!(call(&app, M::GET, &watch, web.clone(), Value::Null), end)
+        })
+        .await;
+        // The executor did not submit anything. A fresh personal assertion can still read the job.
+        let unchanged = expect(&app, M::GET, &path, &proxy(), Value::Null, 200).await;
+        assert_eq!(original, unchanged);
+        expect(&app, M::GET, &path, &web, Value::Null, 401).await;
+        app.store.db.drop().await.unwrap();
+        let ((status, _, error), ()) =
+            result.expect("wait still pending after browser session ended");
+        println!("plan wait expiry={expiry} {status} {error}");
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(error["error"], "organization_sign_in_required");
+    }
 }
 
 #[tokio::test]
@@ -3586,6 +3678,15 @@ async fn blueprint_market_cannot_deliver_after_a_cross_channel_withdrawal() {
     .enumerate()
     {
         let key = format!("market-{i}");
+        if i == 3 {
+            pause_before_journal(
+                &app,
+                &url,
+                "market-send",
+                cmd(6, json!({"kind":"simulate","customer":"sample","queued":6})),
+            )
+            .await;
+        }
         let [first, second] = if i % 2 == 0 {
             [web(), proxy()]
         } else {
@@ -3963,6 +4064,107 @@ async fn blueprint_group_reports_authenticate_once_check_both_and_never_release_
     app.store.db.drop().await.unwrap()
 }
 
+// Follow the object references in both directions after reconnecting. Neither the
+// desk activity order nor the position of a job identifies its trial.
+fn check_improvement_links(view: &Value, desk: &Value, runs: &Value) {
+    let case = &view["cases"][0];
+    let rounds = case["rounds"].as_array().unwrap();
+    assert_eq!(runs.as_array().unwrap().len(), 2);
+    assert_eq!(desk["activities"].as_array().unwrap().len(), 2);
+    for field in ["run", "dispatch"] {
+        assert_ne!(rounds[0][field], rounds[1][field]);
+    }
+    for field in ["strategy", "hypothesis"] {
+        assert_ne!(rounds[0]["order"][field], rounds[1]["order"][field]);
+    }
+    for round in rounds {
+        let order = &round["order"];
+        let key = order["key"].as_str().unwrap();
+        let id = round["run"].as_str().unwrap();
+        let agenda = improvement_row(&desk["admin"]["agenda"], "key", key);
+        let assignment = &agenda["assignment"];
+        let activity = improvement_row(&desk["activities"], "run", id);
+        let job = improvement_row(&view["jobs"], "key", key);
+        let run = improvement_row(runs, "id", id);
+        assert_eq!(assignment["run"], id);
+        assert_eq!(assignment["dispatch"], round["dispatch"]);
+        assert_eq!(assignment["subject"], case["target"]["owner"]);
+        assert_eq!(assignment["decision"], order["strategy"]);
+        assert_eq!(assignment["due"], order["due"]);
+        assert_eq!(assignment["version"], order["version"]);
+        assert_eq!(agenda["meeting"], order["meeting"]);
+        assert_eq!(activity["agendaKey"], key);
+        assert_eq!(activity["object"], format!("meeting-{key}"));
+        assert_eq!(activity["result"], true);
+        assert_eq!(activity["tickets"], json!([round["outcome"]["ticket"]]));
+        assert_eq!(run["key"], activity["object"]);
+        assert_eq!(run["version"], order["version"]);
+        assert_eq!(run["input"]["values"]["brief"], order["strategy"]);
+        let binding = &run["decisions"][0]["binding"];
+        assert_eq!(binding["action"], "correct");
+        assert_eq!(binding["object"], run["key"]);
+        assert_eq!(binding["run"], id);
+        assert_eq!(run["reports"], json!([job["report"]]));
+        let event = improvement_row(&run["trace"], "key", round["dispatch"].as_str().unwrap());
+        assert_eq!(event["outcome"], "guild:Completed");
+        assert_eq!(
+            round["dispatch"],
+            format!("flow-{id}-{}", event["activation"])
+        );
+        assert_eq!(event["at"], round["outcome"]["executedAt"]);
+        assert_eq!(event["at"], job["executedAt"]);
+        println!(
+            "improvement links {key} {}",
+            json!({"agenda":agenda,"activity":activity,"run":run,"job":job})
+        );
+    }
+}
+
+// Verify the three extracts from the submitted events, independently of the API's totals.
+fn check_extract(raw: &Value, measured: &Value, prior: Option<&Value>) {
+    let mut events = raw["events"].as_array().unwrap().clone();
+    events.sort_by_key(|e| e["event"].as_str().unwrap().to_owned());
+    events.dedup();
+    assert_eq!(events.len(), 2);
+    assert_ne!(events[0]["event"], events[1]["event"]);
+    let mut sample = raw.clone();
+    sample["events"] = json!(events);
+    assert_eq!(measured["sample"], sample);
+    assert_eq!(
+        measured["duplicates"],
+        raw["events"].as_array().unwrap().len() - events.len()
+    );
+    let total = |field: &str| {
+        events
+            .iter()
+            .map(|e| e[field].as_u64().unwrap())
+            .sum::<u64>()
+    };
+    let (revenue, refund) = (total("revenue"), total("refund"));
+    assert_eq!(measured["revenue"], revenue);
+    assert_eq!(measured["refund"], refund);
+    assert_eq!(measured["met"], revenue >= 1000);
+    assert_eq!(measured["within"], refund * 10000 <= revenue * 500);
+    if let Some(old) = prior {
+        assert_ne!(raw["evidence"], old["sample"]["evidence"]);
+        assert_eq!(
+            measured["stable"],
+            refund * old["revenue"].as_u64().unwrap() <= revenue * old["refund"].as_u64().unwrap()
+        );
+    }
+}
+
+fn improvement_row<'a>(rows: &'a Value, field: &str, key: &str) -> &'a Value {
+    let mut matching = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row[field] == key);
+    let row = matching.next().expect("missing linked order");
+    assert!(matching.next().is_none(), "duplicate {field}={key}");
+    row
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn blueprint_improvement_two_rounds_across_channels() {
@@ -3973,7 +4175,8 @@ async fn blueprint_improvement_two_rounds_across_channels() {
         pending_dispatches, record_dispatch, DispatchReport, DispatchState,
     };
     use crate::companies::{authorize, CompanyAction};
-    let (app, _provider, role, _, _, _) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let uri = std::env::var("TEST_MONGODB_URI").unwrap();
+    let (app, provider, role, _, _, _) = bound(uri.clone()).await;
     let path = annual_path(
         &app,
         "getOrbitImprovement",
@@ -3984,6 +4187,13 @@ async fn blueprint_improvement_two_rounds_across_channels() {
     let url = format!("{path}?year=2027");
     let preview = format!("{path}/preview");
     let root = path.trim_end_matches("/improvement");
+    let desk_url = format!("{root}/desk");
+    let conflict = async |app: &App, path: &str, h: HeaderMap, cmd: &Value, reason: &str| {
+        let (status, _, error) = call(app, M::POST, path, h, cmd.clone()).await;
+        println!("improvement refusal {path} {status} {error}");
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(error["error"], reason);
+    };
     let web = || browser(&app, ACCOUNT, Some("g".into()));
     let reviewer = || browser(&app, REVIEWER, Some("review".into()));
     let peer = || proxy_as(REVIEWER, now() + 60);
@@ -4045,6 +4255,11 @@ async fn blueprint_improvement_two_rounds_across_channels() {
     );
     assert_eq!(before["within"], false);
     assert_eq!(before["duplicates"], 1);
+    check_extract(&first["action"]["before"], &before, None);
+    println!("improvement launch {first}");
+    let mut prior = before.clone();
+    let mut reviews = vec![];
+    let mut closed = vec![];
     let mut cmd = first.clone();
     let mut revision = 7;
     let mut saved = None;
@@ -4052,6 +4267,13 @@ async fn blueprint_improvement_two_rounds_across_channels() {
         .await
         .unwrap();
     for (key, amount, decision) in [("fix_one", 150, "reopen"), ("fix_two", 30, "adopt")] {
+        if key == "fix_two" {
+            assert_eq!(cmd["action"]["previous"], "fix_one");
+            assert_eq!(
+                expect(&app, M::POST, &preview, &proxy(), cmd.clone(), 200).await,
+                prior
+            );
+        }
         let (maker, other) = if saved.is_none() {
             (web(), proxy())
         } else {
@@ -4074,13 +4296,12 @@ async fn blueprint_improvement_two_rounds_across_channels() {
         assert_eq!(receipt["revision"], revision);
         assert!(pending_dispatches(&app, &m).await.unwrap().is_empty());
         let mut injected = study_cmd(key, revision, now() - 10, 10, "adopt");
-        expect(
+        conflict(
             &app,
-            M::POST,
             &path,
-            &keyed(reviewer(), "early"),
-            injected.clone(),
-            409,
+            keyed(reviewer(), "early"),
+            &injected,
+            "execution_unverified",
         )
         .await;
         injected["action"]["ticket"] = json!("client");
@@ -4110,11 +4331,21 @@ async fn blueprint_improvement_two_rounds_across_channels() {
         revision += 1;
         assert_eq!(ack.revision, revision);
         let unreviewed = expect(&app, M::GET, &url, &reviewer(), Value::Null, 200).await;
-        assert!(unreviewed["jobs"].as_array().unwrap().last().unwrap()["executedAt"].is_number());
+        let job = improvement_row(&unreviewed["jobs"], "key", key);
+        let executed = job["executedAt"].as_u64().unwrap();
+        assert_eq!(job["report"]["key"], jobs[0].key);
+        assert_eq!(
+            unreviewed["cases"][0]["rounds"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()["outcome"],
+            Value::Null
+        );
         println!("improvement pending {key} {unreviewed}");
         // The first admissible one-second cohort starts after the server timestamp.
         // One native deadline per observation. No status query or retry.
-        let start = now() + 1;
+        let start = executed + 1;
         let study = study_cmd(key, revision, start, amount, decision);
         let mature = std::time::UNIX_EPOCH + std::time::Duration::from_secs(start + 2);
         tokio::time::sleep_until(
@@ -4124,6 +4355,40 @@ async fn blueprint_improvement_two_rounds_across_channels() {
                     .unwrap_or_default(),
         )
         .await;
+        // Even a mature, passing cohort is ineligible if it starts at execution.
+        let simultaneous = study_cmd(key, revision, executed, 30, "adopt");
+        let mut missing = study.clone();
+        missing["action"]["after"]["events"] = json!([]);
+        let request = json!({"kind":"close","key":key,"meeting":"standalone review"});
+        let close = flow_change(revision, json!({"kind":"desk","request":request}));
+        for h in [&peer as &dyn Fn() -> HeaderMap, &reviewer] {
+            let (status, _, error) = call(
+                &app,
+                M::POST,
+                root,
+                keyed(h(), "direct-close"),
+                close.clone(),
+            )
+            .await;
+            println!("improvement direct-close {key} {status} {error}");
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            for endpoint in [&preview, &path] {
+                conflict(
+                    &app,
+                    endpoint,
+                    keyed(h(), "same-second"),
+                    &simultaneous,
+                    "review_invalid",
+                )
+                .await;
+            }
+            let pending = expect(&app, M::POST, &preview, &h(), missing.clone(), 200).await;
+            assert_eq!(pending["mature"], true);
+            assert_eq!(pending["known"], false);
+            assert_eq!(pending["verdict"], "pending");
+            conflict(&app, &path, keyed(h(), "empty"), &missing, "study_blocked").await;
+            println!("improvement pending-sample {key} {pending}");
+        }
         expect(
             &app,
             M::POST,
@@ -4138,6 +4403,7 @@ async fn blueprint_improvement_two_rounds_across_channels() {
             result,
             expect(&app, M::POST, &preview, &reviewer(), study.clone(), 200).await
         );
+        check_extract(&study["action"]["after"], &result, Some(&prior));
         assert_eq!(result["stable"], decision == "adopt");
         assert_eq!(
             result["verdict"],
@@ -4147,25 +4413,47 @@ async fn blueprint_improvement_two_rounds_across_channels() {
                 "reopen"
             }
         );
+        // The Web form previews before the reviewer chooses a final decision.
+        let mut draft = study.clone();
+        draft["action"]["decision"] = json!("reopen");
+        if draft != study {
+            assert_eq!(
+                expect(&app, M::POST, &preview, &reviewer(), draft.clone(), 200).await,
+                result
+            );
+        }
         println!(
-            "improvement review {key} {view}",
-            view = json!({"command":study,"measure":result})
+            "improvement review {key} {}",
+            json!({"draft":draft,"command":study,"measure":result})
         );
         if decision == "reopen" {
             let mut promote = study.clone();
             promote["action"]["decision"] = json!("adopt");
             for h in [peer(), reviewer()] {
-                expect(
+                conflict(
                     &app,
-                    M::POST,
                     &path,
-                    &keyed(h, "early-adopt"),
-                    promote.clone(),
-                    409,
+                    keyed(h, "early-adopt"),
+                    &promote,
+                    "study_blocked",
                 )
                 .await;
             }
         }
+        let previewed_at = now();
+        assert_eq!(
+            unreviewed,
+            expect(&app, M::GET, &url, &peer(), Value::Null, 200).await
+        );
+        let open = expect(&app, M::GET, &desk_url, &web(), Value::Null, 200).await;
+        let agenda = improvement_row(&open["admin"]["agenda"], "key", key);
+        assert!(agenda["followUp"].is_null());
+        assert_eq!(open["revision"], revision);
+        // Separate preview and adoption even with second-resolution server stamps.
+        if decision == "adopt" {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        let from = now();
         let token = format!("review-{key}");
         let (a, b) = tokio::join!(
             async {
@@ -4191,8 +4479,11 @@ async fn blueprint_improvement_two_rounds_across_channels() {
                 .await
             }
         );
+        let until = now();
         assert_eq!(a, b);
+        assert_eq!(a["instance"], run);
         revision += 1;
+        assert_eq!(a["revision"], revision);
         let view = expect(&app, M::GET, &url, &reviewer(), Value::Null, 200).await;
         assert_eq!(
             view,
@@ -4201,21 +4492,45 @@ async fn blueprint_improvement_two_rounds_across_channels() {
         assert_eq!(view["targets"], json!([]));
         assert_eq!(view["revision"], revision);
         let rounds = view["cases"][0]["rounds"].as_array().unwrap();
-        let last = &rounds.last().unwrap()["outcome"];
+        let round = rounds.last().unwrap();
+        assert_eq!(round["order"], cmd["action"]["order"]);
+        assert_eq!(round["run"], run);
+        assert_eq!(round["dispatch"], jobs[0].key);
+        let last = &round["outcome"];
+        assert_eq!(last["after"], result);
+        assert_eq!(last["executedAt"], executed);
+        assert_eq!(last["stamp"]["subject"], REVIEWER);
+        assert_eq!(last["stamp"]["revision"], revision);
+        assert_eq!(last["lesson"], study["action"]["lesson"]);
+        assert_eq!(last["meeting"], study["action"]["meeting"]);
+        let at = last["stamp"]["at"].as_u64().unwrap();
+        assert!((from..=until).contains(&at));
+        if decision == "adopt" {
+            assert!(at > previewed_at);
+        }
         assert_eq!(last["decision"], decision);
         assert_eq!(last["ticket"], format!("synthetic-{key}"));
-        let desk = expect(
-            &app,
-            M::GET,
-            &format!("{root}/desk"),
-            &web(),
-            Value::Null,
-            200,
-        )
-        .await;
-        let follow = &desk["admin"]["agenda"].as_array().unwrap().last().unwrap()["followUp"];
+        let desk = expect(&app, M::GET, &desk_url, &web(), Value::Null, 200).await;
+        assert_eq!(
+            desk,
+            expect(&app, M::GET, &desk_url, &proxy(), Value::Null, 200).await
+        );
+        assert_eq!(desk["revision"], revision);
+        let linked = improvement_row(&desk["admin"]["agenda"], "key", key);
+        let follow = &linked["followUp"];
         assert_eq!(follow["ticket"], last["ticket"]);
         assert_eq!(follow["meeting"], last["meeting"]);
+        assert_eq!(follow["author"], REVIEWER);
+        assert_eq!(follow["at"], at);
+        assert_eq!(follow["evidence"], job["report"]["evidence"]);
+        assert_eq!(linked["assignment"], agenda["assignment"]);
+        closed.push(linked.clone());
+        prior = result;
+        println!(
+            "improvement commit {key} {}",
+            json!({"previewedAt":previewed_at,"from":from,"until":until,"receipt":a})
+        );
+        reviews.push((token, study, a));
         println!("improvement followed {key} {follow}");
         println!("improvement reviewed {key} {view}");
         assert!(last["stamp"]["at"].as_u64().unwrap() >= start + 2);
@@ -4234,6 +4549,74 @@ async fn blueprint_improvement_two_rounds_across_channels() {
     assert_eq!(view["cases"][0]["baseline"], before);
     assert_eq!(view["jobs"].as_array().unwrap().len(), 2);
     println!("improvement channels {view}");
+    let (fresh, writes, _) = channel_app(
+        uri,
+        app.store.db.name().to_owned(),
+        Default::default(),
+        None,
+        &provider,
+    )
+    .await;
+    for (token, study, original) in reviews {
+        for h in [reviewer(), peer()] {
+            let restored = expect(
+                &fresh,
+                M::POST,
+                &path,
+                &keyed(h, &token),
+                study.clone(),
+                200,
+            )
+            .await;
+            assert_eq!(restored, original);
+            println!("improvement replay {token} {restored}");
+        }
+    }
+    let stale = study_cmd("fix_one", revision, now() - 5, 30, "adopt");
+    conflict(
+        &fresh,
+        &path,
+        keyed(peer(), "old-round"),
+        &stale,
+        "trial_stale",
+    )
+    .await;
+    let mut extra = order("fix_more", now());
+    extra["hypothesis"] = json!("Packing is unclear");
+    extra["strategy"] = json!("Describe packing");
+    let after_adoption = json!({"year":2027,"edition":4,"expectedRevision":revision,
+        "action":{"kind":"revise","previous":"fix_two","order":extra}});
+    for h in [web(), proxy()] {
+        conflict(
+            &fresh,
+            &path,
+            keyed(h, "revise-again"),
+            &after_adoption,
+            "revision_required",
+        )
+        .await;
+    }
+    assert_eq!(
+        view,
+        expect(&fresh, M::GET, &url, &proxy(), Value::Null, 200).await
+    );
+    let desk = expect(&fresh, M::GET, &desk_url, &web(), Value::Null, 200).await;
+    let agendas = &desk["admin"]["agenda"];
+    assert_eq!(agendas.as_array().unwrap().len(), closed.len());
+    for item in closed {
+        assert_eq!(
+            improvement_row(agendas, "key", item["key"].as_str().unwrap()),
+            &item
+        );
+    }
+    let snapshot = expect(&fresh, M::GET, root, &proxy(), Value::Null, 200).await;
+    assert!(!writes
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|name| name == "orbitBlueprints"));
+    check_improvement_links(&view, &desk, &snapshot["workflows"]["runs"]);
+    assert!(pending_dispatches(&fresh, &m).await.unwrap().is_empty());
     for h in [&web as &dyn Fn() -> HeaderMap, &proxy] {
         expect(
             &app,
@@ -4431,6 +4814,7 @@ async fn blueprint_sales_requires_exact_current_bilateral_evidence() {
         )
         .await;
     }
+    pause_before_journal(&app, &url, "signed", agreed.clone()).await;
     let maker = keyed(web(), "signed");
     let delegated = keyed(proxy(), "signed");
     let (ok, second) = tokio::join!(
@@ -4520,7 +4904,13 @@ async fn blueprint_sales_requires_exact_current_bilateral_evidence() {
     let mut latest_order = 5;
     let mut prior = offer.clone();
     let mut originals = Value::Null;
+    let states = app.store.durable_collection("orbitLifecycle");
+    let company = doc! {"issuer":ISSUER,"organization":ORG,"year":0_i64};
     for kind in ["amend", "pause", "renew", "terminate"] {
+        let closure = matches!(kind, "pause" | "terminate");
+        if closure {
+            states.insert_one(doc! {"_id":&company,"revision":1_i64,"records":{"mode":"paused","resumed":0_i64}}).await.unwrap();
+        }
         let before = expect(&app, M::GET, &root, &web(), Value::Null, 200).await;
         if rev == 9 {
             originals = before["sales"]["orders"][0].clone()
@@ -4601,6 +4991,16 @@ async fn blueprint_sales_requires_exact_current_bilateral_evidence() {
         rev += 1;
         latest_order = rev;
         prior = q.clone();
+        if closure {
+            assert_eq!(
+                states
+                    .delete_one(doc! {"_id":&company})
+                    .await
+                    .unwrap()
+                    .deleted_count,
+                1
+            );
+        }
     }
     terms["replaces"] = prior["revision"].clone();
     expect(
@@ -7082,6 +7482,66 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn editorial_tenant_journal_and_review_are_shared_between_clients() {
+    let uri = std::env::var("TEST_MONGODB_URI").unwrap();
+    editorial_clients(uri.clone(), false).await;
+    let replica = funded_uri();
+    if replica != uri {
+        editorial_clients(replica, true).await;
+    }
+}
+
+// Pause only after the real route has built a valid row and is about to commit it.
+async fn pause_before_journal(app: &App, path: &str, key: &str, request: Value) {
+    if !crate::budget::transactional(&app.store.db).await.unwrap() {
+        return;
+    }
+    let gates = app.store.durable_collection("orbitLifecycle");
+    let rows = app.store.durable_collection("orbitBlueprints");
+    let id = doc! {"issuer":ISSUER,"organization":ORG,"year":0_i64};
+    let filter = doc! {"_id":{"issuer":ISSUER,"organization":ORG}};
+    let cut = Arc::new(Interruption {
+        at: Cut::BeforeJournal,
+        reached: Default::default(),
+        resume: Default::default(),
+    });
+    let post = INTERRUPT.scope(
+        cut.clone(),
+        call(app, M::POST, path, keyed(proxy(), key), request),
+    );
+    tokio::pin!(post);
+    tokio::select! {
+        _ = cut.reached.notified() => {}
+        (code,_,body) = &mut post => panic!("expected journal write, got {code} {body}"),
+    }
+    gates
+        .insert_one(doc! {"_id":&id,"revision":1_i64,"records":{"mode":"paused","resumed":0_i64}})
+        .await
+        .unwrap();
+    let paused = gates.find_one(doc! {"_id":&id}).await.unwrap().unwrap();
+    assert_eq!(
+        paused
+            .get_document("records")
+            .unwrap()
+            .get_str("mode")
+            .unwrap(),
+        "paused"
+    );
+    let before = rows.find_one(filter.clone()).await.unwrap().unwrap();
+    cut.resume.notify_one();
+    let (status, _, body) = post.await;
+    let after = rows.find_one(filter).await.unwrap().unwrap();
+    println!(
+        "paused before {key} CAS: status={status} {body}, revision={:?}->{:?}",
+        before.get("revision"),
+        after.get("revision")
+    );
+    assert_eq!(status, 409);
+    assert_eq!(body["error"], "company_paused");
+    assert_eq!(before, after);
+    gates.delete_one(doc! {"_id":id}).await.unwrap();
+}
+
+async fn editorial_clients(uri: String, require_replica: bool) {
     let catalog = Application::new(defaults(), &Settings::new())
         .await
         .unwrap();
@@ -7098,7 +7558,7 @@ async fn editorial_tenant_journal_and_review_are_shared_between_clients() {
     assert_eq!(operations["get"]["operationId"], "getOrbitEditorial");
     assert_eq!(operations["post"]["operationId"], "commitOrbitEditorial");
     assert!(spec["components"]["schemas"]["EditorialAction"]["oneOf"].is_array());
-    let (app, _provider, role, _, _, _) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let (app, _provider, role, _, _, _) = bound(uri.clone()).await;
     let root = format!("/api/v1/companies/{ORG}/blueprint");
     let path = format!("{root}/editorial");
     let admin = || browser(&app, ACCOUNT, Some("g".into()));
@@ -7296,10 +7756,7 @@ async fn editorial_tenant_journal_and_review_are_shared_between_clients() {
         ("NYXID_JWT_ISSUER".into(), ISSUER.into()),
         ("NYXID_JWT_AUDIENCE".into(), ORIGIN.into()),
         ("NYXID_JWKS_URL".into(), format!("{ISSUER}/keys")),
-        (
-            "MONGODB_URI".into(),
-            std::env::var("TEST_MONGODB_URI").unwrap(),
-        ),
+        ("MONGODB_URI".into(), uri.clone()),
         ("MONGODB_DATABASE".into(), app.store.db.name().into()),
     ]);
     let mut replica = Application::new(defaults(), &replica_env).await.unwrap();
@@ -7312,7 +7769,13 @@ async fn editorial_tenant_journal_and_review_are_shared_between_clients() {
     let send = json!({"expectedRevision":10,"action":{"kind":"simulatePost","permit":10,"response":"loseResponse"}});
     let gates = app.store.durable_collection("orbitLifecycle");
     let id = doc! {"issuer":ISSUER,"organization":ORG,"year":0_i64};
-    let stop = doc! {"_id":id.clone(),"records":{"mode":"paused","resumed":0_i64}};
+    let stop = doc! {"_id":id.clone(),"revision":1_i64,"records":{"mode":"paused","resumed":0_i64}};
+    let transactional = crate::budget::transactional(&app.store.db).await.unwrap();
+    assert!(transactional || !require_replica);
+    pause_before_journal(&replica, &path, "send", send.clone()).await;
+    let unchanged = expect(&app, M::GET, &path, &admin(), Value::Null, 200).await;
+    assert_eq!(unchanged["revision"], 10);
+    assert_eq!(unchanged["book"]["sandbox"], json!([]));
     gates.insert_one(stop.clone()).await.unwrap();
     let blocked = expect(
         &app,
@@ -7325,30 +7788,51 @@ async fn editorial_tenant_journal_and_review_are_shared_between_clients() {
     .await;
     assert_eq!(blocked["error"], "company_paused");
     gates.delete_one(doc! {"_id":id}).await.unwrap();
-    let (first, second) = tokio::join!(
-        async {
-            expect(
-                &replica,
-                M::POST,
-                &path,
-                &keyed(proxy(), "send"),
-                send.clone(),
-                200,
-            )
-            .await
-        },
-        async {
-            expect(
-                &app,
-                M::POST,
-                &path,
-                &keyed(admin(), "send"),
-                send.clone(),
-                200,
-            )
-            .await
-        }
-    );
+    let peer = keyed(proxy(), "send");
+    let local = keyed(admin(), "send");
+    let (first, second) = if transactional {
+        let cut = |at| {
+            Arc::new(Interruption {
+                at,
+                reached: Default::default(),
+                resume: Default::default(),
+            })
+        };
+        let staged = cut(Cut::JournalStaged);
+        let lost = cut(Cut::JournalContended);
+        let winner = INTERRUPT.scope(
+            staged.clone(),
+            expect(&replica, M::POST, &path, &peer, send.clone(), 200),
+        );
+        let same = async {
+            staged.reached.notified().await;
+            let reply = INTERRUPT.scope(
+                lost.clone(),
+                call(&app, M::POST, &path, local, send.clone()),
+            );
+            tokio::pin!(reply);
+            tokio::select! {
+              _=lost.reached.notified()=>{}
+              (code,_,body)=&mut reply=>panic!("expected a transaction collision, got {code} {body}"),
+            }
+            staged.resume.notify_one();
+            lost.resume.notify_one();
+            let (code, _, body) = reply.await;
+            println!("contended editorial request: {code} {body}");
+            assert_eq!(code, 200);
+            body
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(winner, same)
+        })
+        .await
+        .unwrap()
+    } else {
+        tokio::join!(
+            async { expect(&replica, M::POST, &path, &peer, send.clone(), 200,).await },
+            async { expect(&app, M::POST, &path, &local, send.clone(), 200,).await }
+        )
+    };
     assert_eq!(first, second);
     gates.insert_one(stop).await.unwrap();
     assert_eq!(
@@ -7963,6 +8447,13 @@ async fn support_channels_buyers_recurrence_and_verified_dispatches() {
             json!({"kind":"receive","contact":msg("email",&format!("ok{n}"))}),
             200
         );
+        pause_before_journal(
+            &app,
+            &write,
+            "investigate",
+            cmd(rev, json!({"kind":"investigate","workflow":4})),
+        )
+        .await;
         let stops = app.store.durable_collection("orbitLifecycle");
         let state = doc! {"issuer":ISSUER,"organization":ORG,"year":0_i64};
         stops
@@ -8646,6 +9137,7 @@ async fn software_buyer_scope_and_one_experiment_across_clients() {
         )
         .await;
     }
+    pause_before_journal(&app, &write, "experiment", proposal.clone()).await;
     let states = app.store.durable_collection("orbitLifecycle");
     let id = doc! {"issuer":ISSUER,"organization":ORG,"year":0_i64};
     states

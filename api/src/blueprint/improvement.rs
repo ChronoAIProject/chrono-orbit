@@ -803,7 +803,7 @@ pub(super) async fn improvement_preview(
 #[utoipa::path(post,path="/api/v1/companies/{organization}/blueprint/improvement",operation_id="commitOrbitImprovement",
  params(("organization"=String,Path),("Idempotency-Key"=String,Header)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),request_body=ImprovementCommand,
  responses((status=200,body=Receipt),(status=403,description="Missing duty"),(status=409,description="Stale, missing execution or failed guardrail"),(status=422,description="Invalid command"),(status=503,description="Retry original key")))]
-// verus-boundary 31f3a9cf46b27a0271410f3663a4c94d3757bf0432ab63b6bc977a92f2d68c7d Checks the active member and binds the original improvement command to the tenant CAS.
+// verus-boundary 9f2fd0d82fe8190ac238123e096caa3be02d5b0a7d172a7fb54960e70b938b0b Checks the active member and binds the original improvement command to the tenant CAS.
 pub(super) async fn improvement_write(
     State(a): State<App>,
     Path(org): Path<String>,
@@ -818,13 +818,11 @@ pub(super) async fn improvement_write(
     db.load()
         .await?
         .trial_mandate(&m.subject, &m.role, &cmd, now())?;
-    if !matches!(cmd.action, ImprovementAction::Study { .. }) {
-        db.admit_command(request_key(&h)?, &data).await?;
-    }
-    db.transact(request_key(&h)?, &data, |w| {
+    let new_work = !matches!(cmd.action, ImprovementAction::Study { .. });
+    db.transact_fresh(request_key(&h)?, &data, new_work, |w| {
         w.improve(&m.subject, &m.role, cmd, now(), false)
             .map(|x| x.0)
     })
     .await
-    .map(Json)
+    .map(|(receipt, _)| Json(receipt))
 }
