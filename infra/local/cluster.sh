@@ -2,6 +2,7 @@
 set -eu
 umask 077
 case ${1:-up} in
+    capacity-sample) exec sh infra/local/capacity.sh ;;
     restore-drill) exec sh infra/local/restore.sh ;;
     lab-selftest)
         sh infra/local/lab/test.sh

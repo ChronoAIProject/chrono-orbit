@@ -99,6 +99,44 @@ Use `revision`, `inputs`, `versions`, `tools` and `dumps` in the printed directo
 3. The JSON modification counts for `partial`, `resume`, `again` and `rollback` must be 1, 1, 0 and 2. The first migrator deliberately exits 75 after one committed batch. Compare both readers at the same business revisions. `irreversible.json` and `fixed.json` preserve revision 9 and its correction at 10. This exercises storage formats. Mixed releases need both application images. Under [NyxID's encryption contract](https://github.com/ChronoAIProject/NyxID/blob/e8d1253c3f46266a55b720b2ca1ba1793a129096/docs/site/shared/concepts/encryption.md), verify key compatibility on all readers before new writes. Check current revocations independently. Keep traffic off when authority, keys or differences remain unknown.
 4. Require `exit` equal to 0 and an empty `remaining`. The tool removes temporary archives and anonymous volumes and keeps private diagnostics. After an interruption, verify `owner`, container IDs, network, volumes and active users before retiring only this run's resources. Remove private reports after acceptance and investigation. Share redacted summaries only.
 
+## Calibrate timing and reconciliation across two companies
+
+For [#79](https://github.com/ChronoAIProject/chrono-orbit/issues/79), first check that timing and reconciliation catch missing writes. The Kubernetes discussion client writes once at the start of each stage. To check the same keys repeatedly in separate company ledgers, this sample uses the Orbit budget API in a fresh Compose project. It takes no external URL, real data or existing sessions. Guild, workers and models stay off.
+
+1. Verify ownership of the local engine and check CPU, RAM, disk, host swap and existing services. Reserve seven unused ports and a fresh project. Schedule separately from builds, deployments and fault drills. Obtain authorization to create synthetic users, organizations and OAuth clients in this disposable NyxID. An existing project, mismatched engine or revision without budget code is rejected.
+2. Pin an application commit with company bindings and budgets. Run one profile per project. Save the printed report path and check `revision` (tool), `application` (app), `plan`, `inputs` and the container identities in `before`.
+
+```sh
+unset DOCKER_HOST APP_DEV_STATE
+export DOCKER_CONTEXT='dedicated-local-context'
+export CAPACITY_ENGINE='verified-engine-id'
+export APP_DEV_PORT_BASE='first-of-seven-free-ports-in-decimal'
+export APP_DEV_REVISION='full-application-commit'
+export CAPACITY_PROFILE=unpaced
+mise run app-dev capacity-sample
+```
+
+The default `unpaced` profile starts the next round immediately. NyxID 0.81.0 defaults to [10 global requests per second](https://github.com/ChronoAIProject/NyxID/blob/e8d1253c3f46266a55b720b2ca1ba1793a129096/backend/src/config.rs#L1519-L1523) with a [burst of 30](https://github.com/ChronoAIProject/NyxID/blob/e8d1253c3f46266a55b720b2ca1ba1793a129096/backend/src/config.rs#L1189-L1196). A business request can trigger multiple identity checks. If membership returns 429, keep the corresponding Orbit 503 and ledger. To check the full sequence at low volume, purge the first project and use `CAPACITY_PROFILE=paced` with fresh volumes. Each client waits two seconds between rounds. Report profiles separately. Never retry a failure or change the limits.
+
+```text
+Two synthetic admins -> separate orgs and same-name companies -> open ledgers -> cross-company GET 404
+    | 50 closed-loop rounds each, same keys, amounts 1 and 2 in minor units
+    v
+Reserve via Web -> read the full ledger -> check company details
+    | stop a failed client at the first error, without resending
+    v
+After 50 rounds replay the final write at API A and expect 409 for a changed amount at B
+    | even if the replay or conflict check fails
+    v
+Reconcile each ledger against the planned sequence at API C
+```
+
+Each `*.samples` row holds client, round, operation, curl exit, HTTP status and seconds from a new connection through the last response byte, including forwarding and server-side authorization. Setup, local preparation, comparisons, pacing, replay and reconciliation are outside the request clock. No model or customer system is involved. Recompute `summary` using the nearest rank from `lab/load/src/report.rs`. Sort integer microseconds, select one-based rank ⌈n × p / 100⌉ and round up to milliseconds. Reads include ledger and company detail. Writes count original reservations. Keep failure timings and separate HTTP and transport counts. Check `clients.exit` and `audits.exit` for content errors and incomplete plans.
+
+Check `*.replay` for true, `*.conflict` for 409 and `*.entries` for exact versions, keys, amounts and cumulative reservations. Each `*.audit` should show 51 unique entries including opening, with 50 and 100 held respectively. Compare `begin` and `end` (including pacing) with the three timestamped Docker resource snapshots `start`, `during` and `finish`. These cannot establish peaks, cost or sustained capacity. Exit 0 establishes completeness and reconciliation only. Investigate nonzero results using the original keys and private diagnostics. In the same context and port range, confirm exclusive ownership, project name, container IDs and volumes before running `mise run app-dev purge`. Verify removal. Share only sanitized evidence and retire it after review.
+
+**Before scaling up**, complete #77 for cluster, quotas, network and dependencies. Pin the release and workload. Prepare at least 10 companies, 100 employees and 10,000 durable records. Run 50 concurrent clients at two reads per write for 30 minutes. Keep planned counts, arrival and completion times, backlog and failures by company and route, and per-container resource curves. Check reads and writes separately against p95 ≤ 500 ms, p99 ≤ 1,500 ms and unexpected errors < 0.1%. Separate model and external waits from full business elapsed times. Triple one tenant’s baseline, record the HPA timeline, verify continued completions for the others and drain backlog within 10 minutes of returning to baseline. Run a separate 24-hour shift-spanning soak. Reconcile every effect, record peaks and unit cost, and identify unknowns. Leave missing evidence open.
+
 ## First run
 
 For everyday development, keep using `mise run app-dev`, `mise run app-dev check` and `mise run app-dev down`. The lab requires an explicit `lab-` action. Updating the template or starting the API does not create a lab cluster, provision test accounts or start traffic.
