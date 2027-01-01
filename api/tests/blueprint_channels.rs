@@ -3883,7 +3883,12 @@ async fn blueprint_sales_requires_exact_current_bilateral_evidence() {
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn blueprint_integrity_confidential_scopes_and_independent_retest() {
     use crate::blueprint::integrity_tests::{mandates, obligation};
-    let (app, _provider, role, _, _, _) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let (app, _provider, role, _, _, _) = bound(
+        std::env::var("TEST_MONGODB_STREAM_URI")
+            .or_else(|_| std::env::var("TEST_MONGODB_URI"))
+            .unwrap(),
+    )
+    .await;
     let path = annual_path(&app, "getOrbitIntegrity", "commitOrbitIntegrity", None).await;
     let root = path.trim_end_matches("/integrity");
     let url = format!("{path}?year=2027");
@@ -4129,7 +4134,12 @@ async fn blueprint_integrity_revision_fence_rolls_back_and_serializes_publicatio
         integrity_tests::{mandates, obligation},
     };
     use crate::companies::{authorize, CompanyAction};
-    let (app, _p, ..) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let (app, _p, ..) = bound(
+        std::env::var("TEST_MONGODB_STREAM_URI")
+            .or_else(|_| std::env::var("TEST_MONGODB_URI"))
+            .unwrap(),
+    )
+    .await;
     let web = || browser(&app, ACCOUNT, Some("g".into()));
     annual_foundation(&app, mandates()).await;
     let member = authorize(&app, &web(), &M::GET, ORG, CompanyAction::Read)

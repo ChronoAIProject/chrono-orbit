@@ -82,6 +82,49 @@ use upgrade::*;
 #[path = "../../tests/blueprint_upgrades.rs"]
 mod upgrade_tests;
 
+/// Inputs fixed by a company operation before its independent reviewer answers.
+pub(crate) struct ApprovalCheck<'a> {
+    pub run: &'a str,
+    pub subject: &'a str,
+    pub key: &'a str,
+    pub brief: &'a str,
+    pub action: &'a str,
+    pub amount: i64,
+}
+// verus-boundary 8017795b397d684d2cb49452d4b56c3ad28febe8b2097e1683dd8c3d67f64100 Read the tenant's decision journal and require the approving actor to be a current signer on this exact request, including the amount, purpose and immutable evidence digest.
+pub(crate) async fn procurement_approval(
+    app: &App,
+    m: &CompanyMember,
+    q: ApprovalCheck<'_>,
+) -> crate::Result<i64> {
+    let w = ledger(app, m)
+        .load()
+        .await
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "decision_unconfirmed"))?;
+    let f = &w.workflows;
+    let r = f.runs.iter().find(|r| r.id == q.run).ok_or(crate::DENIED)?;
+    let at = crate::identity::now();
+    if !crate::procurement_policy::approved(
+        q.subject != m.subject,
+        r.result == Some(true) && r.permitted(&f.versions, at) && w.send_allowed(r, at),
+        r.author == q.subject && r.key == q.key,
+        r.input.amount_minor == q.amount as u64
+            && r.input.values.len() == 1
+            && r.input.values.get("brief").is_some_and(|s| s == q.brief)
+            && r.input.facts.is_empty(),
+        r.decisions.iter().any(|d| {
+            d.binding.action == q.action
+                && d.answers
+                    .iter()
+                    .any(|a| a.subject == m.subject && a.approved)
+        }),
+        !f.effects.iter().any(|e| e.binding.run == r.id),
+    ) {
+        return Err(crate::DENIED);
+    }
+    Ok(w.revision)
+}
+
 use crate::{
     companies::{self, CompanyAction, CompanyMember},
     ApiError, App,

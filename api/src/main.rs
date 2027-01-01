@@ -24,6 +24,7 @@ mod pagination;
 mod performance_policy;
 mod permissions;
 mod presence;
+mod procurement_policy;
 mod profile_policy;
 mod replay;
 mod replay_bridge;

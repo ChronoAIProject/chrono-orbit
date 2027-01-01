@@ -173,6 +173,15 @@
       ]
     },
     {
+      "id": "orbit/company-procurement",
+      "title": "Buy against signed decisions and match received goods",
+      "behavior": "Company administrators compare current qualifications and landed unit prices at equal quantities. Supplier versions retain references only. No payment is sent.",
+      "acceptance": [
+        "getCompanyProcurement and updateCompanyProcurement use the same company journal. Require evidence and dedicated actions for sole-source and related-party awards. The independent signer must present the completed workflow for the exact request, amount and brief. Check live mandates, stops and revocation before committing.",
+        "Lock the blueprint revision and reserve in the same transaction as the order. Protect the reservation through returns and cancellation. Only a different person may register a receipt. Match at the agreed price up to the net accepted and ordered quantities. Reject duplicate invoices and invalidate payment approval after a payee or quantity change."
+      ]
+    },
+    {
       "id": "orbit/employee-skill-check",
       "title": "Check a pinned Ornn package for one employee",
       "behavior": "checkEmployeeSkill compares a supplied offline manifest and package bytes for the current published profile. Company administrators see the same comparison through either identity path.",

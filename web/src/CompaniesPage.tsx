@@ -9,6 +9,7 @@ import { pageHref } from './locale'
 import { messages } from './messages'
 import { validClaimValue } from './permissions'
 import { LaunchPanel } from './LaunchPanel'
+import { ProcurementPanel } from './ProcurementPanel'
 import { CapacityPanel } from './CapacityPanel'
 import { StaffingPanel } from './StaffingPanel'
 import { DepartmentsPanel } from './DepartmentsPanel'
@@ -365,6 +366,8 @@ function CompanyView({ locale, subject, t, id, bind, refresh }: Context & { id: 
         {company.role === 'admin' && <DispatchPanel company={company} t={t} reload={reload} />}
         {company.role === 'admin' && <StaffingPanel company={company} t={t} reload={reload} />}
         {company.role === 'admin' && <CapacityPanel key={JSON.stringify([company.issuer, company.organizationId, company.subject])} company={company} t={t} reload={reload} />}
+        {company.role === 'admin' && <ProcurementPanel company={company} t={t} reload={reload}
+          blueprint={pageHref(locale, 'blueprint') + '?organization=' + company.organizationId} />}
         <ServiceCheck company={company} t={t} reload={reload} /></>
       : !directory ? <p role="status">{t.loading}</p>
       : !id ? <Directory directory={directory} locale={locale} t={t} reload={reload} />
