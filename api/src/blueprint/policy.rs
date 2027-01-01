@@ -515,3 +515,235 @@ pub fn during_upgrade(
 pub fn role_preserved(removed: bool, pending: bool, referenced: bool) -> bool {
     !removed || (!pending && !referenced)
 }
+
+#[cfg_attr(verus_keep_ghost,verus_spec(hit=>ensures hit == (amount >= minimum && (!bounded || amount < ceiling) && facts)))]
+pub fn decision_hit(amount: u64, minimum: u64, bounded: bool, ceiling: u64, facts: bool) -> bool {
+    minimum <= amount && (!bounded || amount < ceiling) && facts
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(code=>ensures
+(code==0)==(hits==0),(code==1)==(hits>0&&leaders==1),(code==2)==(hits>0&&leaders!=1)))]
+pub fn decision_leader(hits: usize, leaders: usize) -> u8 {
+    if hits == 0 {
+        0
+    } else if leaders == 1 {
+        1
+    } else {
+        2
+    }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (n>0 && n<=16 && quorum>0 && quorum<=n && (!(serial||veto)||quorum==n) && unique)))]
+pub fn approval_chain(n: usize, quorum: usize, serial: bool, veto: bool, unique: bool) -> bool {
+    n > 0 && n <= 16 && quorum > 0 && quorum <= n && (!(serial || veto) || quorum == n) && unique
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (eligible && !conflicted && (!delegated || (now >= start && now < until)))))]
+pub fn approval_actor(
+    eligible: bool,
+    conflicted: bool,
+    delegated: bool,
+    now: u64,
+    start: u64,
+    until: u64,
+) -> bool {
+    eligible && !conflicted && (!delegated || now >= start && now < until)
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (!answered && fresh_actor && (!serial || next==slot) && permitted && current)))]
+pub fn answer_once(
+    answered: bool,
+    fresh_actor: bool,
+    serial: bool,
+    next: usize,
+    slot: usize,
+    permitted: bool,
+    current: bool,
+) -> bool {
+    !answered && fresh_actor && (!serial || next == slot) && permitted && current
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (principal && object && action && digest && amount && deadline && version)))]
+pub fn approval_binding(
+    principal: bool,
+    object: bool,
+    action: bool,
+    digest: bool,
+    amount: bool,
+    deadline: bool,
+    version: bool,
+) -> bool {
+    principal && object && action && digest && amount && deadline && version
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (bound && current && !revoked && entitled && now < deadline)))]
+pub fn approval_live(
+    bound: bool,
+    current: bool,
+    revoked: bool,
+    entitled: bool,
+    now: u64,
+    deadline: u64,
+) -> bool {
+    bound && current && !revoked && entitled && now < deadline
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(result=>ensures
+ (result==1)==(yes>=required && !(veto&&rejected)),
+ (result==2)==((veto&&rejected) || (yes as int+left as int)<required),
+ (result==0)==(!(veto&&rejected)&&yes<required&&(yes as int+left as int)>=required)))]
+pub fn decision_tally(yes: usize, left: usize, required: usize, veto: bool, rejected: bool) -> u8 {
+    if veto && rejected {
+        2
+    } else {
+        resolve_join(yes, left, required)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (eligible && !already && (!waiting || activation==current))))]
+pub fn may_revoke(
+    eligible: bool,
+    already: bool,
+    waiting: bool,
+    activation: u32,
+    current: u32,
+) -> bool {
+    eligible && !already && (!waiting || activation == current)
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (authority<=deadline)))]
+pub fn authority_first(deadline: u64, authority: u64) -> bool {
+    deadline >= authority
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (allowed && live && subject && object && digest && amount)))]
+pub fn executable_decision(
+    allowed: bool,
+    live: bool,
+    subject: bool,
+    object: bool,
+    digest: bool,
+    amount: bool,
+) -> bool {
+    allowed && live && subject && object && digest && amount
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (valid && (!bounded || minimum < ceiling) && start<until)))]
+pub fn decision_range(
+    valid: bool,
+    bounded: bool,
+    minimum: u64,
+    ceiling: u64,
+    start: u64,
+    until: u64,
+) -> bool {
+    valid && (!bounded || minimum < ceiling) && start < until
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(code=>ensures
+ (code==1)==(now>=end),
+ (code==2)==(now<end && kind==1),
+ (code==3)==(now<end && kind==2),
+ (code==4)==(now<end && (kind==3||kind==4)&&!current),
+ (code==5)==(now<end && kind==3&&current),
+ (code==6)==(now<end && kind==4&&current&&available<quorum),
+ (code==7)==(now<end && kind==4&&current&&available>=quorum),
+ (code==0)==(now<end && (kind==0 || kind>4)) ))]
+pub fn decision_path(
+    now: u64,
+    end: u64,
+    kind: u8,
+    current: bool,
+    available: usize,
+    quorum: usize,
+) -> u8 {
+    if now >= end {
+        return 1;
+    }
+    match kind {
+        1 => 2,
+        2 => 3,
+        3 if !current => 4,
+        4 if !current => 4,
+        3 => 5,
+        4 if available < quorum => 6,
+        4 => 7,
+        _ => 0,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (complete && subject && live && unused && valid)))]
+pub fn effect_intent(complete: bool, subject: bool, live: bool, unused: bool, valid: bool) -> bool {
+    complete && subject && live && unused && valid
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (actor && recoverable && (!held || now>=until))))]
+pub fn effect_claim(actor: bool, recoverable: bool, held: bool, now: u64, until: u64) -> bool {
+    actor && recoverable && (!held || now >= until)
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (actor && token && current==generation && now<until && open)))]
+pub fn effect_fence(
+    actor: bool,
+    token: bool,
+    current: i64,
+    generation: i64,
+    now: u64,
+    until: u64,
+    open: bool,
+) -> bool {
+    actor && token && current == generation && now < until && open
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (held && current && !armed && (first || (dedup && checked_absent)))))]
+pub fn effect_send(
+    held: bool,
+    current: bool,
+    armed: bool,
+    first: bool,
+    dedup: bool,
+    checked_absent: bool,
+) -> bool {
+    held && current && !armed && (first || (dedup && checked_absent))
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (actor && confirmed && fresh && reason)))]
+pub fn effect_compensate(actor: bool, confirmed: bool, fresh: bool, reason: bool) -> bool {
+    actor && confirmed && fresh && reason
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (authority && key && bound && step && reference)))]
+pub fn effect_proof(authority: bool, key: bool, bound: bool, step: bool, reference: bool) -> bool {
+    authority && key && bound && step && reference
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(code=>ensures
+ (code==0)==(!compensating), (code==1)==(compensating && !irreversible), (code==2)==(compensating && irreversible)))]
+pub fn effect_step(compensating: bool, irreversible: bool) -> u8 {
+    if !compensating {
+        0
+    } else if irreversible {
+        2
+    } else {
+        1
+    }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (run && owner && subject)))]
+pub fn effect_replay(run: bool, owner: bool, subject: bool) -> bool {
+    run && owner && subject
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (if original {live} else {reason && proofs==1})))]
+pub fn effect_authority(original: bool, live: bool, reason: bool, proofs: usize) -> bool {
+    if original {
+        live
+    } else {
+        reason && proofs == 1
+    }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (same && armed && within && (blind || current))))]
+pub fn delivery_ready(same: bool, armed: bool, within: bool, blind: bool, current: bool) -> bool {
+    same && armed && within && (blind || current)
+}

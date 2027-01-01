@@ -281,6 +281,22 @@ async fn nyxid_discovery_describes_proxy_calls() {
             "/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/key/check",
             "post",
         ),
+        (
+            "/api/v1/companies/{organization}/workspaces/{workspace}/staffing",
+            "get",
+        ),
+        (
+            "/api/v1/companies/{organization}/workspaces/{workspace}/staffing",
+            "put",
+        ),
+        (
+            "/api/v1/companies/{organization}/workspaces/{workspace}/staffing/route",
+            "get",
+        ),
+        (
+            "/api/v1/companies/{organization}/workspaces/{workspace}/staffing/handover",
+            "get",
+        ),
         ("/api/v1/company-openings/{request}", "put"),
         ("/api/v1/company-openings/{request}", "get"),
         ("/api/v1/company-openings/{request}/confirmation", "put"),
@@ -306,6 +322,42 @@ async fn nyxid_discovery_describes_proxy_calls() {
         200,
     )
     .await;
+    for api in [&doc, &full] {
+        let schemas = &api["components"]["schemas"];
+        for (action, field, count) in [
+            ("StaffingAction", "agentId", 1),
+            ("StaffingAction", "validUntil", 1),
+            ("StaffingAction", "costMinor", 1),
+            ("DutyOrder", "agentId", 3),
+        ] {
+            let variants = &schemas[action]["oneOf"];
+            assert_eq!(
+                variants
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|v| v["properties"][field].is_object()
+                        && v["required"].as_array().unwrap().contains(&json!(field)))
+                    .count(),
+                count,
+                "{action}.{field} {variants}"
+            );
+        }
+        let view = &schemas["StaffingView"];
+        assert!(
+            view["allOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["$ref"] == "#/components/schemas/StaffBook"),
+            "{view}"
+        );
+        assert_eq!(
+            schemas["StaffBook"]["properties"]["duty"]["$ref"],
+            "#/components/schemas/DutyBook"
+        );
+        assert!(schemas["StaffRoute"]["properties"]["handler"].is_object());
+    }
     let conditions = full["components"]["schemas"]["ProxyCondition"]["oneOf"]
         .as_array()
         .unwrap();

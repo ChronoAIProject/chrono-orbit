@@ -60,6 +60,7 @@ pub struct Store {
     pub redis: Option<ConnectionManager>,
     threads: OnceCell<Collection<Document>>,
     employee_keys: OnceCell<Collection<Document>>,
+    dispatches: OnceCell<Collection<Document>>,
     openings: OnceCell<Collection<Document>>,
     grants: OnceCell<Collection<Document>>,
 }
@@ -78,7 +79,7 @@ impl Store {
                 .build(),
         )
     }
-    // verus-boundary bd6e82f90b12c594aae535967ec3e95c39e1e9322d99f4ddcdd148981e16ebb1 Parses MongoDB options, configures the driver and uses configured_database to select the explicit or URI database before applying the app default. Builds the lazy Redis manager selected by redis_endpoint.
+    // verus-boundary e189aa9f6dcd643470e44010a0a1ae83c224684f364919b386866c0b8083a01e Parses MongoDB options, configures the driver and uses configured_database to select the explicit or URI database before applying the app default. Builds the lazy Redis manager selected by redis_endpoint.
     pub async fn new(env: &Settings) -> std::result::Result<Self, Box<dyn Error>> {
         let mut opts = ClientOptions::parse(
             env.get("MONGODB_URI")
@@ -115,8 +116,24 @@ impl Store {
             threads: OnceCell::new(),
             grants: OnceCell::new(),
             employee_keys: OnceCell::new(),
+            dispatches: OnceCell::new(),
             openings: OnceCell::new(),
         })
+    }
+    // verus-boundary b120cd68397c73046f22edb7d41090104e945ead5809c66653429aca85e0bbf6 Indexes tenant and sorted dispatch key for the company queue and desk. The compound _id alone only indexes exact document comparisons.
+    pub async fn dispatches(&self) -> Result<&Collection<Document>> {
+        self.dispatches
+            .get_or_try_init(|| async {
+                let coll = self.durable_collection("companyDispatches");
+                coll.create_index(
+                    IndexModel::builder()
+                        .keys(doc! {"_id.issuer":1, "_id.organizationId":1, "_id.key":1})
+                        .build(),
+                )
+                .await?;
+                Ok(coll)
+            })
+            .await
     }
     // verus-boundary 4e8b42582334d68c5aec07fe745ca49bd2e030d3454d52212abaa32e68778aae Initializes a journaled employee key ledger. Its multikey index prevents the same NyxID key from ever belonging to two employees at one issuer.
     pub async fn employee_keys(&self) -> Result<&Collection<Document>> {

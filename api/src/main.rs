@@ -12,6 +12,7 @@ mod config_policy;
 mod departments_policy;
 mod discussions;
 mod dispatch_policy;
+mod duty_policy;
 mod guild;
 mod identity;
 mod key_policy;
@@ -23,6 +24,7 @@ mod profile_policy;
 mod replay;
 mod replay_bridge;
 mod runtime_policy;
+mod staffing_policy;
 mod store;
 
 use axum::{

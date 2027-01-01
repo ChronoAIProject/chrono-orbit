@@ -267,8 +267,8 @@ impl Design {
     }
 }
 
-// verus-boundary 753a189fc78e4e7a40539090eca972ada59004f254a6afaca568b9f771a8945f Follow the official next_cursor on distinct pages only. A repeated cursor or a truncated scan cannot establish absence.
-async fn pages<T: DeserializeOwned>(guild: &Guild<'_>, url: &str) -> Result<Vec<T>> {
+// verus-boundary 8653502939ac5aea347d1d3878fbd987a09217f119b94f500f8ef2aa79270a18 Follow the official next_cursor on distinct pages only. A repeated cursor or a truncated scan cannot establish absence.
+pub(super) async fn pages<T: DeserializeOwned>(guild: &Guild<'_>, url: &str) -> Result<Vec<T>> {
     let mut path = url.to_owned();
     let mut cursors = BTreeSet::new();
     let mut all = Vec::new();
@@ -749,7 +749,7 @@ impl<'a> Department<'a> {
     }
 }
 
-// verus-boundary 57c55763e0364a6c2f992d91376f15e13e4c27229464b62303008bac904f3275 Called by both the HTTP preview and dispatch after one company authorization. No assertion is consumed twice.
+// verus-boundary b15927b594ba19ab64fdf636c5bbdf0dcd64e7dd43bf586f28ce1e065f2e2819 Called by both the HTTP preview and dispatch after one company authorization. No assertion is consumed twice.
 pub(crate) async fn dispatch_target(
     app: &App,
     account: &auth::CompanyAccount,
@@ -758,6 +758,23 @@ pub(crate) async fn dispatch_target(
     node: &str,
     version: i64,
 ) -> Result<DispatchTarget> {
+    let (target, mut workers) =
+        staffing_roster(app, account, org, workspace, node, version).await?;
+    // A department-wide open claim cannot enforce a position's narrower scope.
+    workers.insert(target.leader_id.clone());
+    staffing::unrestricted_department(app, &account.issuer, org, workspace, node, &workers).await?;
+    Ok(target)
+}
+
+// verus-boundary b75f319d8fe3d81f7f5c58caa7f8fe072c367e70b13c379d82c7e6f42efb5e3a Reuse the same live target proof for staffing, with the actual eligible worker IDs distinct from the leader.
+pub(super) async fn staffing_roster(
+    app: &App,
+    account: &CompanyAccount,
+    org: &str,
+    workspace: &str,
+    node: &str,
+    version: i64,
+) -> Result<(DispatchTarget, BTreeSet<String>)> {
     let v = Department::open(app, account, org, workspace, node)
         .await?
         .view()
@@ -773,12 +790,22 @@ pub(crate) async fn dispatch_target(
     ) {
         return Err(CHANGED);
     }
-    Ok(DispatchTarget {
-        department_id: v.department_id.ok_or(CHANGED)?,
-        revision: v.revision,
-        leader_id: v.leader.ok_or(CHANGED)?.id,
-        routing: v.routing.ok_or(CHANGED)?,
-    })
+    let leader_id = v.leader.ok_or(CHANGED)?.id;
+    let workers = v
+        .members
+        .into_iter()
+        .filter(|p| p.kind == "agent" && p.id != leader_id)
+        .map(|p| p.id)
+        .collect();
+    Ok((
+        DispatchTarget {
+            department_id: v.department_id.ok_or(CHANGED)?,
+            revision: v.revision,
+            leader_id,
+            routing: v.routing.ok_or(CHANGED)?,
+        },
+        workers,
+    ))
 }
 
 #[derive(OpenApi)]

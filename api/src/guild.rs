@@ -83,7 +83,15 @@ struct KeyStatus {
     reason: Option<String>,
 }
 #[derive(Deserialize)]
+struct Skill {
+    name: String,
+    version: Option<String>,
+}
+#[derive(Deserialize)]
 struct Agent {
+    #[serde(default)]
+    skills: Vec<Skill>,
+    revision: Option<i64>,
     id: String,
     owner: Owner,
     state: String,
@@ -385,6 +393,28 @@ pub(crate) fn employee_ids(workspace: &str, agent: &str) -> bool {
 }
 
 impl VerifiedAgent<'_> {
+    // verus-boundary 6c215147368dee8df4f41b1edd3807f6e551fddf7f32f351945800f7fd7209e8 Observe the worker's own disablement independently of workspace availability.
+    pub(crate) fn disabled(&self) -> bool {
+        !self.agent.enabled || self.agent.removed.is_some() || self.agent.state == "archived"
+    }
+    // verus-boundary fa492216f944e2c2cc926bf0afe9a64022db67d2b1bea2e79f96a3e2d872f80d Only report the count of residual Guild key references to the workspace administrator.
+    pub(crate) fn key_count(&self) -> usize {
+        self.agent.key_ids.len()
+    }
+
+    // verus-boundary 2619ddb710011bf56052820d35130b0a3ce295e51f5644f8b43f572a412c139f Return only a live Guild revision for the observed worker.
+    pub(crate) fn revision(&self) -> Result<i64> {
+        self.agent.revision.filter(|v| *v > 0).ok_or(UNAVAILABLE)
+    }
+
+    // verus-boundary 0011ee32b6adf06d1c5c0cff078e060e411accf7191b1cef8345cd31d980c46d Require an exact package name and pinned version in the current Guild skill references.
+    pub(crate) fn has_skill(&self, name: &str, version: &str) -> bool {
+        self.agent
+            .skills
+            .iter()
+            .any(|s| s.name == name && s.version.as_deref() == Some(version))
+    }
+
     // verus-boundary 2ddbe8173b16daf674294a3b84cfa170c6b47a424d3f8759997660829a4ba993 Reads whether Guild has already accepted a reference, independently of any successful sign-in.
     pub(crate) fn includes(&self, id: &str) -> bool {
         self.agent.key_ids.iter().any(|key| key == id)

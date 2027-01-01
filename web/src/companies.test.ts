@@ -1,3 +1,5 @@
+import { handover, inventory } from './duty.ts'
+import { staffing, staffingRoute, parseSamples, parsePairs } from './staffing.ts'
 import { department, assignments } from './departments.ts'
 import { dispatches } from './dispatch.ts'
 import { changeKey, employeeKey, keyRequest, parseAccess, pendingEmployeeKey } from './employeeKeys.ts'
@@ -362,4 +364,61 @@ test('a department update fixes the publication, roster, actor and Guild revisio
   const pair = { source: 'lead-role', target: result.node, kind: 'lead' }
   const edges = [pair, { ...pair, source: 'unrelated', kind: 'help' }, { ...pair, target: 'other' }]
   assert.deepEqual(assignments(edges, result.node, 'lead', 'staff'), ['lead-role'])
+})
+
+test('staff decisions use a fixed workspace, request, revision and exact scope', async () => {
+  const ws = employee.workspaceId
+  const snapshot = { issuer, subject, organizationId: a, workspaceId: ws, revision: 1, appointments: [],
+    positions: [], trials: [], duty: { zone: null, cases: [], slots: [], suspended: [], departed: [] }, history: [{ receipt: { requestId, revision: 1 } }] }
+  const cmd = { requestId, expectedRevision: 0, change: { kind: 'resize', position: 'review', seats: 2 } }
+  const root = '/api/v1/companies/' + a + '/workspaces/' + ws + '/staffing'
+  let writes = 0
+  const result = await staffing(data, ws, signal, cmd, async (url, init) => {
+    assert.equal(url, root)
+    if (init.method === 'PUT') {
+      assert.deepEqual(JSON.parse(init.body), { ...cmd, issuer, subject })
+      writes++
+      return Response.json(snapshot.history[0].receipt)
+    }
+    return Response.json(snapshot)
+  })
+  assert.equal(writes, 1)
+  assert.deepEqual(result, snapshot)
+  for (const bad of [{ workspaceId: b }, { organizationId: b }, { subject: b }, { duty: null }, { history: [] }]) {
+    await assert.rejects(staffing(data, ws, signal, cmd, async (_, init) =>
+      Response.json(init.method === 'PUT' ? snapshot.history[0].receipt : { ...snapshot, ...bad })), /staffing_unconfirmed/)
+  }
+  const select = { position: 'role+one', scope: 'edit&read' }
+  const route = { ...snapshot, ...select, handler: null, agents: [employee.agentId], state: 'ready' }
+  await staffingRoute(data, ws, signal, select, async url => {
+    assert.equal(url, root + '/route?position=role%2Bone&scope=edit%26read')
+    return Response.json(route)
+  })
+  await assert.rejects(staffingRoute(data, ws, signal, select, async () => Response.json({ ...route, scope: 'other' })), /staffing_unconfirmed/)
+  const waiting = { ...route, agents: [], state: 'waiting' }
+  await assert.rejects(staffingRoute(data, ws, signal, select, async () => Response.json(waiting)), /staffing_unconfirmed/)
+  await staffingRoute(data, ws, signal, select, async () => Response.json({ ...waiting, handler: 'organizationAdmin' }))
+  assert.deepEqual(parseSamples('19 + 23, 10 + 3'), [{ left: 19, right: 23 }, { left: 10, right: 3 }])
+  assert.throws(() => parseSamples('2 + 3, fetch()'))
+  assert.deepEqual(parsePairs('review@1'), [['review', '1']])
+  assert.throws(() => parsePairs('review@'))
+})
+
+test('handover checks never accept a different case, stale roster or missing external results', async () => {
+  const v = { issuer, subject, organizationId: a, workspaceId: employee.workspaceId, revision: 6,
+    case: requestId, agentId: employee.agentId, state: 'pending', unresolved: ['externalVerification'],
+    guildDisabled: false, guildKeys: 1, localKeyClosed: false, openWork: [], runs: [], waiting: 8 }
+  const view = await handover(data, employee.workspaceId, requestId, 6, signal, async (url, init) => {
+    assert.equal(init.method, 'GET')
+    assert.equal(url, '/api/v1/companies/' + a + '/workspaces/' + employee.workspaceId + '/staffing/handover?case=' + requestId)
+    return Response.json(v)
+  })
+  assert.deepEqual(view, v)
+  for (const mismatch of [{ case: b }, { revision: 7 }, { workspaceId: b }, { organizationId: b },
+    { subject: b }, { state: 'cleared' }, { unresolved: null }]) {
+    await assert.rejects(handover(data, employee.workspaceId, requestId, 6, signal, async () => Response.json({ ...v, ...mismatch })), /staffing_unconfirmed/)
+  }
+  assert.deepEqual(inventory('asset one\nwork ID 2'), [{ category: 'asset', reference: 'one' }, { category: 'work', reference: 'ID 2' }])
+  assert.throws(() => inventory('asset'))
+  assert.throws(() => inventory('unknown name'))
 })

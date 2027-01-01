@@ -255,9 +255,10 @@ fn problem(path: &str, code: &str, instances: Vec<String>, runs: Vec<String>) ->
     }
 }
 
-// verus-boundary 2b21d71160cbf397f96bb6ec7a36b85f697f0104dd0924057fa63b807c69cbb5 mechanical: projects role references from a typed branch or Guild node.
+// verus-boundary 69c31aa7c303384b3ced1098d9e2107630e27b45dc0ceb8911c4b519061c3d36 mechanical: projects role references from a typed branch or Guild node.
 fn referenced(action: &Action, role: &str) -> bool {
     match action {
+        Action::Decision { table, .. } => table.requires_role(role),
         Action::Guild { role: r, .. } => r == role,
         Action::Join { branches, .. } => branches.iter().any(|b| b.role == role),
         _ => false,

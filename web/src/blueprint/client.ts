@@ -226,19 +226,26 @@ export function formatField(value: unknown): string {
 
 export type FlowTrigger = 'manual' | 'event' | 'callback' | 'daily'
 export type FlowBranch = { key: string; role: string; subject?: string | null }
-export type StepKind = 'step' | 'condition' | 'join' | 'wait' | 'call' | 'guild' | 'exit'
-export type StepRule = { kind: StepKind; branches?: FlowBranch[]; [key: string]: string | string[] | number | boolean | FlowBranch[] | null | undefined }
+export type Seat = { role: string; principal: string; delegate?: {subject: string; start: number; until: number} | null }
+export type Verdict = {kind: 'permit'|'deny'|'evidence'|'escalate'} | {kind:'review'; serial:boolean; veto:boolean; quorum:number; seats:Seat[]}
+export type DecisionRow = {key:string; priority:number; minimum:number; ceiling?:number|null; conditions:{field:string; test:{kind:'equal'|'missing'|'null'; value?:string}}[]; verdict:Verdict}
+export type DecisionTable = {action:string; seconds:number; validUntil:number; rows:DecisionRow[]}
+export type DecisionBinding = {run:string; subject:string; object:string; action:string; amountMinor:number; digest:string; deadline:number; version:number; step:string; activation:number}
+export type DecisionRecord = {binding:DecisionBinding; hits:string[]; selected:string|null; reason:string; status:string; revokedBy:string|null; answers:{subject:string;seat:number;approved:boolean;at:number}[]}
+export type StepKind = 'decision' | 'step' | 'condition' | 'join' | 'wait' | 'call' | 'guild' | 'exit'
+export type StepRule = { kind: StepKind; branches?: FlowBranch[]; table?:DecisionTable; [key: string]: DecisionTable | string | string[] | number | boolean | FlowBranch[] | null | undefined }
 export type FlowNode = { key: string; costMinor: number; action: StepRule }
 export type FlowGraph = {
   key: string; entry: string; fields: string[]; triggers: FlowTrigger[]
   limits: { starts: number; depth: number; budgetMinor: number }; nodes: FlowNode[]
 }
-export type FlowInput = { amountMinor: number; values: Record<string, string> }
+export type FlowInput = { facts?: Record<string,string|null>; amountMinor: number; values: Record<string, string> }
 export type FlowVersion = { revision: number; published: boolean; base: number | null; author: string; graph: FlowGraph }
-export type FlowSignal = { kind: 'event'; name: string } | { kind: 'vote'; branch: string; approved: boolean }
+export type FlowSignal = {kind:'decide';reply:{binding:DecisionBinding;seat:number;approved:boolean}} | { kind: 'event'; name: string } | { kind: 'vote'; branch: string; approved: boolean }
 export type SampleEvent = { kind: 'timeout' } | { kind: 'signal'; subject: string; signal: FlowSignal }
-export type FlowSample = { graph: FlowGraph; input: FlowInput; events: SampleEvent[] }
+export type FlowSample = { at?: number; graph: FlowGraph; input: FlowInput; events: SampleEvent[] }
 export type FlowRun = {
+  decisions: DecisionRecord[]
   id: string; flow: string; version: number; activation: number; starts: number; spentMinor: number
   key: string; input: FlowInput; trigger: FlowTrigger; sequence: number | null; result: boolean | null
   deadline: number | null; reason: string | null; paused: string[]; stack: { version: number; step: string }[]
@@ -247,11 +254,25 @@ export type FlowRun = {
   reports: { ticket: string; state: string; evidence: string }[]
 }
 type Calendar = { zone: string; first: string; days: number; hour: number; minute: number }
+export type EffectRequest =
+  | {kind:'prepare'; run:string; key:string; owner:string}
+  | {kind:'recover'; key:string}
+  | {kind:'compensate'; key:string; reason:string}
+export type EffectIntent = {
+  key:string; owner:string; binding:DecisionBinding; provider:'syntheticOrder'|'syntheticPublication'|'syntheticBlind'|'unavailable'
+  phase:'prepared'|'checking'|'confirmed'|'compensating'|'reversed'|'corrected'|'frozen'
+  attempts:{generation:number;holder:string;step:string;started:number;until:number;armed:boolean}[]
+  proofs:{reference:string;step:string;previous:string|null;observedAt:number}[]
+  compensation:string|null
+}
 export type FlowBook = {
+  effects:EffectIntent[]
   versions: FlowVersion[]; runs: FlowRun[]
   schedules: { version: number; flow: string; consumed: number; slots: number[]; calendar: Calendar; paused: boolean }[]
 }
 export type FlowAction =
+  | { kind:'effect'; request:EffectRequest }
+  | { kind:'revoke'; run:string; activation:number }
   | { kind: 'save'; graph: FlowGraph; base: number | null }
   | { kind: 'publish'; draft: number }
   | { kind: 'start'; version: number; input: FlowInput; trigger: FlowTrigger; key: string; sequence: number | null }
@@ -264,6 +285,11 @@ export function stepRule(kind: StepKind): StepRule {
   const exits = { success: 'done', failure: 'refused' }
   const wait = { seconds: 3600, timeout: 'late' }
   switch (kind) {
+    case 'decision': return {kind, allow:'done', deny:'refused', evidence:'refused', escalate:'refused', expired:'late', timeout:'late',
+      table:{action:'order', seconds:3600, validUntil:Math.floor(Date.now()/1000)+86400, rows:[
+        {key:'small',priority:10,minimum:0,ceiling:1000,conditions:[],verdict:{kind:'permit'}},
+        {key:'large',priority:10,minimum:1000,conditions:[],verdict:{kind:'review',serial:false,veto:false,quorum:1,seats:[{role:'finance',principal:'reviewer'}]}},
+      ]}}
     case 'condition': return { kind, thresholdMinor: 1000, below: 'done', otherwise: 'review' }
     case 'join': return { kind, branches: [{ key: 'check', role: 'reviewer' }], mode: 'all', required: 1, distinct: true, ...wait, ...exits }
     case 'call': return { kind, version: 0, times: 1, ...exits }
@@ -275,12 +301,13 @@ export function stepRule(kind: StepKind): StepRule {
   }
 }
 
-export function workflowExample(kind: 'purchase' | 'brief' | 'blank', zh: boolean): FlowGraph {
+export function workflowExample(kind: 'decision' | 'purchase' | 'brief' | 'blank', zh: boolean): FlowGraph {
   const node = (key: string, action: StepRule): FlowNode => ({ key, costMinor: 0, action })
   const done = node('done', stepRule('exit'))
   const ends = [done, node('refused', { kind: 'exit', ok: false }), node('late', { kind: 'exit', ok: false })]
   const base: FlowGraph = { key: kind, entry: 'begin', fields: ['brief'], triggers: ['manual', 'event', 'callback', 'daily'],
     limits: { depth: 4, starts: 16, budgetMinor: 5000 }, nodes: [] }
+  if (kind === 'decision') return { ...base, nodes: [node('begin', stepRule('decision')), ...ends] }
   if (kind === 'blank') return { ...base, nodes: [node('begin', stepRule('step')), done] }
   if (kind === 'purchase') return { ...base, nodes: [node('begin', stepRule('condition')), node('review', stepRule('join')), ...ends] }
   const assignment = (key: string, role: string, goal: string, acceptance: string, completed: string, rejected = 'refused') =>

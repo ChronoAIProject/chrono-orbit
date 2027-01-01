@@ -1,4 +1,6 @@
 use super::{
+    decision::DecisionTable,
+    effect::{EffectIntent, EffectRequest},
     execution::*,
     model::{identifier, instance_id, issue, keys, label},
     policy,
@@ -13,6 +15,8 @@ use utoipa::ToSchema;
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FlowBook {
+    #[serde(default)]
+    pub effects: Vec<EffectIntent>,
     pub versions: Vec<FlowVersion>,
     pub runs: Vec<FlowRun>,
     pub schedules: Vec<Schedule>,
@@ -62,6 +66,8 @@ pub struct Branch {
 pub struct FlowInput {
     pub amount_minor: u64,
     pub values: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub facts: BTreeMap<String, Option<String>>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Ord, PartialOrd, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -93,6 +99,15 @@ pub enum Action {
         threshold_minor: u64,
         below: String,
         otherwise: String,
+    },
+    Decision {
+        table: DecisionTable,
+        allow: String,
+        deny: String,
+        evidence: String,
+        escalate: String,
+        expired: String,
+        timeout: String,
     },
     Join {
         branches: Vec<Branch>,
@@ -142,6 +157,9 @@ pub enum Action {
     rename_all_fields = "camelCase"
 )]
 pub enum FlowAction {
+    Effect {
+        request: EffectRequest,
+    },
     Save {
         base: Option<i64>,
         graph: FlowGraph,
@@ -161,6 +179,10 @@ pub enum FlowAction {
         activation: u32,
         key: String,
         signal: Signal,
+    },
+    Revoke {
+        run: String,
+        activation: u32,
     },
     Migrate {
         run: String,
@@ -184,9 +206,15 @@ impl FlowGraph {
             .find(|n| n.key == key)
             .ok_or(Failure::Missing)
     }
-    // verus-boundary fda55b19854c76281672d1472366f431de55086d6d6106960f93c560238f5c26 Extracts required wire fields and sizes for policy::flow_form.
+    // verus-boundary a84e9f9ce2f56736c0105609aa87eab29df748f5ab3866c55cb24d9978a49e0d Extracts required wire fields and sizes for policy::flow_form.
     pub(super) fn accepts(&self, input: &FlowInput) -> bool {
-        policy::flow_form(
+        policy::plan_items(
+            input.facts.len(),
+            true,
+            input.facts.iter().all(|(k, v)| {
+                identifier(k) && !input.values.contains_key(k) && v.as_deref().is_none_or(label)
+            }),
+        ) && policy::flow_form(
             input.amount_minor,
             self.fields.len(),
             input.values.len(),
@@ -195,7 +223,7 @@ impl FlowGraph {
                 .all(|key| input.values.get(key).is_some_and(|s| label(s))),
         )
     }
-    // verus-boundary 0835415a4f7ed7a59c0bd31f154fde074f33603066e66563fa8138cf5a908791 Indexes node references and computes graph reachability and termination for policy::path_problem, policy::flow_limits, policy::join_possible and policy::deadline_valid.
+    // verus-boundary 9f925d2223e6a7fe11428c33916430cd100b37e750186653079adfbb422046f6 Indexes node references and computes graph reachability and termination for policy::path_problem, policy::flow_limits, policy::join_possible and policy::deadline_valid.
     pub(super) fn validate_flow(&self, versions: &[FlowVersion]) -> Outcome<()> {
         let mut errors = vec![];
         let mut error = |path: &str, code| errors.push(issue(format!("/graph/{path}"), code));
@@ -254,6 +282,27 @@ impl FlowGraph {
                         invalid("thresholdMinor", "invalid_threshold")
                     }
                     vec![("below", below), ("otherwise", otherwise)]
+                }
+                Action::Decision {
+                    table,
+                    allow,
+                    deny,
+                    evidence,
+                    escalate,
+                    expired,
+                    timeout,
+                } => {
+                    if !table.valid_table() {
+                        invalid("table", "invalid_decision_table")
+                    }
+                    vec![
+                        ("allow", allow),
+                        ("deny", deny),
+                        ("evidence", evidence),
+                        ("escalate", escalate),
+                        ("expired", expired),
+                        ("timeout", timeout),
+                    ]
                 }
                 Action::Join {
                     branches,
@@ -437,7 +486,7 @@ impl FlowBook {
         }
         Ok(g)
     }
-    // verus-boundary e60e9718f4c3ee79b179d3384692b65c75da059d68ea1a1607ad5415b900f887 Decodes the action and extracts revision, input and sequence facts for policy::can_publish, policy::daily_allowed, policy::accept_trigger and the pinned interpreter.
+    // verus-boundary 666c21cce56f24027f08d0893cbfd9f2a7c0cb6cd7b0b0eddefcba1bc1d84001 Decodes the action and extracts revision, input and sequence facts for policy::can_publish, policy::daily_allowed, policy::accept_trigger and the pinned interpreter.
     pub(super) fn change(
         &mut self,
         author: &str,
@@ -447,6 +496,7 @@ impl FlowBook {
     ) -> Outcome<()> {
         let revision = receipt.revision;
         match action {
+            FlowAction::Effect { request } => self.effect_request(author, request, receipt, now)?,
             FlowAction::Save { base, graph } => {
                 graph.validate_flow(&self.versions)?;
                 if self
@@ -590,6 +640,7 @@ impl FlowBook {
             action => {
                 let id = match &action {
                     FlowAction::Signal { run, .. }
+                    | FlowAction::Revoke { run, .. }
                     | FlowAction::Migrate { run, .. }
                     | FlowAction::Resume { run } => run,
                     _ => unreachable!(),
@@ -607,6 +658,9 @@ impl FlowBook {
                         signal,
                         ..
                     } => item.wake(&self.versions, now, author, activation, key, signal)?,
+                    FlowAction::Revoke { activation, .. } => {
+                        item.revoke_decision(&self.versions, activation, author, now)?
+                    }
                     FlowAction::Migrate { version, .. } => {
                         let target = self.latest(version)?;
                         item.migrate(&self.versions, target, version, now, author)?

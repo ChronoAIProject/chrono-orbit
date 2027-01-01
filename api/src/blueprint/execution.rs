@@ -1,4 +1,5 @@
 use super::{
+    decision::{DecisionRecord, DecisionReply, DecisionStatus},
     dispatch::DispatchReport,
     flow::*,
     model::{issue, label},
@@ -23,6 +24,8 @@ pub struct FlowRun {
     pub starts: u32,
     pub spent_minor: u64,
     pub deadline: Option<u64>,
+    #[serde(default)]
+    pub decisions: Vec<DecisionRecord>,
     pub votes: Vec<Vote>,
     pub trace: Vec<Trace>,
     pub reports: Vec<DispatchReport>,
@@ -65,6 +68,7 @@ pub struct Trace {
     rename_all_fields = "camelCase"
 )]
 pub enum Signal {
+    Decide { reply: DecisionReply },
     Event { name: String },
     Vote { branch: String, approved: bool },
 }
@@ -74,6 +78,8 @@ pub struct FlowSample {
     pub graph: FlowGraph,
     pub input: FlowInput,
     pub events: Vec<SampleEvent>,
+    #[serde(default)]
+    pub at: u64,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 #[serde(
@@ -83,12 +89,15 @@ pub struct FlowSample {
     rename_all_fields = "camelCase"
 )]
 pub enum SampleEvent {
-    Signal { subject: String, signal: Signal },
+    Signal {
+        subject: String,
+        signal: Box<Signal>,
+    },
     Timeout {},
 }
 
 impl FlowRun {
-    // verus-boundary 109ab2d563abf5de9f7e875b6949448647d307c7ac3d8704e8d6d76693544bf5 Encodes a root frame and initial counters after policy::flow_form validates the wire input.
+    // verus-boundary d13c95d91a5868806a3688368b4e2fdfc621cf14a263a6ed56a3790f180f92c4 Encodes a root frame and initial counters after policy::flow_form validates the wire input.
     pub(super) fn begin(
         g: &FlowGraph,
         version: i64,
@@ -122,6 +131,7 @@ impl FlowRun {
             spent_minor: 0,
             deadline: None,
             votes: vec![],
+            decisions: vec![],
             trace: vec![],
             reports: vec![],
             paused: vec![],
@@ -169,7 +179,7 @@ impl FlowRun {
         self.reason = Some(code.into())
     }
     // Acyclic local edges, previously published dependencies and the per-root launch ceiling bound this loop.
-    // verus-boundary 2b8e0a7605faf49f71a4367cc8bd6f7491ff96c1eda6ad49fc0d017e22ca973d Maps the pinned stack to policy::affordable, policy::lower_path, policy::can_call and policy::return_from_call and records their selected edges.
+    // verus-boundary 3b962488da56c02df8a8d9ab62597c8bc0e0c0a19a35472d720bbe0f46233592 Maps the pinned stack to policy::affordable, policy::lower_path, policy::can_call and policy::return_from_call and records their selected edges.
     pub(super) fn advance(&mut self, versions: &[FlowVersion], now: u64) -> Outcome<()> {
         loop {
             let current = self.current();
@@ -199,6 +209,25 @@ impl FlowRun {
                     let low = policy::lower_path(self.input.amount_minor, *threshold_minor);
                     self.log_step(now, "system", if low { "below" } else { "otherwise" }, None);
                     self.route(if low { below } else { otherwise })
+                }
+                Action::Decision {
+                    table,
+                    allow,
+                    deny,
+                    evidence,
+                    escalate,
+                    expired,
+                    ..
+                } => {
+                    let target = match self.new_decision(table, now, versions) {
+                        DecisionStatus::Waiting => return Ok(()),
+                        DecisionStatus::Allowed => allow,
+                        DecisionStatus::Evidence => evidence,
+                        DecisionStatus::Escalated => escalate,
+                        DecisionStatus::Expired => expired,
+                        _ => deny,
+                    };
+                    self.route(target)
                 }
                 Action::Join { seconds, .. }
                 | Action::Wait { seconds, .. }
@@ -256,7 +285,7 @@ impl FlowRun {
         }
     }
 
-    // verus-boundary 6bf1de5473d421e5fde215641e9fc03c4dc0558a164be4f5be253529261d592b Projects persisted vote and event facts into policy::can_wake, policy::branch_allowed, policy::remaining_branch and policy::resolve_join and records the selected edge.
+    // verus-boundary 87eaa2d7892540b4bd49ad46a9b28b8799a830b1dfc06915a76236341ad28208 Projects persisted vote and event facts into policy::can_wake, policy::branch_allowed, policy::remaining_branch and policy::resolve_join and records the selected edge.
     pub(super) fn wake(
         &mut self,
         versions: &[FlowVersion],
@@ -279,6 +308,13 @@ impl FlowRun {
             return Err(Failure::Conflict("stale_signal"));
         }
         let next = match (self.action(versions)?, signal) {
+            (Action::Decision { allow, deny, .. }, Signal::Decide { reply }) => {
+                match self.answer(versions, now, author, key, reply)? {
+                    DecisionStatus::Waiting => return Ok(()),
+                    DecisionStatus::Allowed => allow,
+                    _ => deny,
+                }
+            }
             (Action::Wait { event, next, .. }, Signal::Event { name }) if name == *event => {
                 self.log_step(now, author, &name, Some(key));
                 next
@@ -344,9 +380,21 @@ impl FlowRun {
         self.route(next);
         self.advance(versions, now)
     }
-    // verus-boundary fd18356ab89209fd6c082d061dea9dfd60e74218d4c90e13475bcf746470a0c7 mechanical: extracts the typed timeout target after policy::time_due or a simulated deadline.
+    // verus-boundary c8954e603c55d99128b375878d1184b7b75eb7278acd318e605201a1792208d6 mechanical: extracts the typed timeout target after policy::time_due or a simulated deadline.
     pub(super) fn expire(&mut self, versions: &[FlowVersion], now: u64) -> Outcome<()> {
         let target = match self.action(versions)? {
+            Action::Decision {
+                table,
+                expired,
+                timeout,
+                ..
+            } => {
+                if self.expired_decision(table, now)? == DecisionStatus::Expired {
+                    expired
+                } else {
+                    timeout
+                }
+            }
             Action::Wait { timeout, .. }
             | Action::Join { timeout, .. }
             | Action::Guild { timeout, .. } => timeout,
@@ -356,7 +404,7 @@ impl FlowRun {
         self.route(target);
         self.advance(versions, now)
     }
-    // verus-boundary 59928811acba99dde88f45ecbf15f64215064935fbf790e85adf806af95233f9 Projects the pinned and proposed step into policy::migration_requested and policy::can_migrate and records affected frames.
+    // verus-boundary efc0fdfd25cf79418694073424abc550e358e7460829aa2827b477a693f8d95d Projects the pinned and proposed step into policy::migration_requested and policy::can_migrate and records affected frames.
     pub(super) fn migrate(
         &mut self,
         versions: &[FlowVersion],
@@ -369,7 +417,10 @@ impl FlowRun {
         let same = target
             .node(&self.current().step)
             .is_ok_and(|n| Some(&n.action) == self.action(versions).ok());
-        let dispatched = matches!(self.action(versions)?, Action::Guild { .. });
+        let dispatched = matches!(
+            self.action(versions)?,
+            Action::Guild { .. } | Action::Decision { .. }
+        );
         let expired = now >= self.deadline.unwrap_or_default();
         if !policy::migration_requested(
             self.flow == target.key,
@@ -415,15 +466,16 @@ impl FlowRun {
 }
 
 impl FlowBook {
-    // verus-boundary d0bb928aa727eb3f9c384f5f56a80b1c65055e00d712cfe5b2e5d1107ff3fd8f Decodes bounded synthetic events and runs the same interpreter with policy::can_wake on an isolated in-memory version.
+    // verus-boundary 2aea2dfb851498275a1379b9c1c6f6cdc89eeeb13e2149feab2a9522237aad42 Decodes bounded synthetic events and runs the same interpreter with policy::can_wake on an isolated in-memory version.
     pub(super) fn simulate_flow(mut self, sample: FlowSample) -> Outcome<FlowRun> {
         let FlowSample {
             graph,
             input,
             events,
+            at,
         } = sample;
         graph.validate_flow(&self.versions)?;
-        if events.len() > 64 {
+        if !policy::safe_minor(at) || events.len() > 64 {
             return Err(Failure::Invalid(vec![issue("/events", "too_many_events")]));
         }
         let mut run = FlowRun::begin(
@@ -442,7 +494,7 @@ impl FlowBook {
             published: true,
             graph,
         });
-        let mut now = 0;
+        let mut now = at;
         run.advance(&self.versions, now)?;
         for (i, event) in events.into_iter().enumerate() {
             match event {
@@ -456,7 +508,7 @@ impl FlowBook {
                         &subject,
                         run.activation,
                         format!("sample{i}"),
-                        signal,
+                        *signal,
                     )?
                 }
                 SampleEvent::Timeout {} => {

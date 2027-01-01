@@ -165,3 +165,68 @@ GET 根路径的 templates 含来源、弃用、升级批次及暂停清单。PO
 | #19.5 | openchrono:verify、openchrono:ship-change | blueprint_channels.rs 的 template_preview 走真实路由与数据库、模拟身份。Web 测试验证预演输入与来源。真实代理、浏览器、集成部署与生产仍需单独验收 |
 
 `verify.blueprint` 对 merge_side、upgrade_source、map_instance、fill_batch、reconcile_upgrade、may_revert、during_upgrade、role_preserved 检查后置条件。JSON 键索引、实例投影、历史追溯、BSON 及网络边界用行为测试核对。
+
+## 决策表与审批（#37）
+
+管理员在流程设计器选择决策表，保存草稿、发布，再从运行单回答或撤权。两端走已登记的 getOrbitBlueprint、commitOrbitBlueprint 和 previewOrbitFlow，复用公司的实时 Manage 验权。角色是此版本中席位的职责标签，主体是明确指定的管理员。未接组织图自动选人。预演可用合成身份和时点，正式操作只采信服务端身份与时钟。
+
+```text
+版本化节点 + 整数金额 + 必填 values + 可选 facts
+    -> 记录全部命中行，按最高优先级选择唯一行
+       + 无匹配、最高并列、拒绝 -> deny
+       + 缺证、升级、人数不足 -> evidence / escalate
+       + 预授权 -> allow
+       + 审批 -> 记录原绑定，按席位计票
+          + 到期 -> expired / timeout，按最早截止时间
+          + 撤销、否决、票数不足 -> deny
+          + 法定票数 -> allow
+    -> 待派时按原图、后续发布、授权有效期、撤销和输入重新判定
+```
+
+金额为左闭右开区间，条件取交集。可选值区分明确 null 和省略。决定绑定租户工作区中的申请人、业务键、动作、金额、输入摘要、期限、运行号、版本、节点和激活序号。委托也是左闭右开。申请人及其代理席位回避，串签和否决模式要求全员通过。同一人在同一决定只可投一次。时钟及撤权与回答共享单文档期望版本写入。撤权不改历史执行结果。后续发布修改过该节点时，改回原值也不会恢复旧权限。调用方仍须在实际送达前核权，远端已经完成的动作只能通过真实回执处理，不能用撤权模拟撤回。决策必须附在需要控制的流程上，未经决策的旧流程保留原有行为。
+
+| 验收 | 技能和方法 | 证据与边界 |
+| --- | --- | --- |
+| #37.1 | prd-development、openchrono:interrogate | blueprint_decisions.rs 的 conflict_gaps_and_boundaries 先拒绝无命中和冲突，再核对 99、100、101、空值和省略，输出快照和命中轨迹 |
+| #37.2 | app-frameworks、openchrono:architect、openchrono:implement | serial_parallel_veto_recusal_and_delegation、timeouts_remain_distinct 使用同一申请，含迟到恢复、回避、委托首尾和替代回答 |
+| #37.3 | openchrono:verify | every_restricted_change 逐个修改十项绑定，检查批准无效、无新增票和规则不可复活 |
+| #37.4 | openchrono:implement、openchrono:verify | blueprint_decisions_cross_channel 用 MongoDB 副本集和两端并发原键，核对单次生效、失权、撤权。#38 负责执行前竞争。当前管理员实时查权不证明其他已投票者此刻仍在任 |
+| #37.5 | openchrono:verify、openchrono:ship-change | OpenAPI 发现、会话和签名代理经路由核对读写、拒绝与隔离。浏览器客户端测试原绑定回传。身份服务为模拟，实际多主体、跨服务派发与生产仍缺原件 |
+
+verify.blueprint 覆盖 decision_range、decision_hit、decision_leader、decision_path、approval_chain、approval_actor、answer_once、approval_binding、approval_live、decision_tally、authority_first、may_revoke 和 executable_decision。集合遍历、字段映射、摘要、BSON、路由和时钟由行为测试核对。新字段对旧数据有默认值，启用前须升级所有写者。
+
+## 跨服务动作与补偿（#38）
+
+最小反例是订单已写入，调用者没收到响应。换键重发可能生成第二单。这里用有独立写入和查询结果的合成服务演练。用户在决策表填写动作名。审批通过的运行单由原申请人登记意图，再按原键查证。公司管理员可以查看进度，只有原申请人经实时 Manage 验权才可发起。owner 是待查责任人，不能用来授予执行权限。
+
+```text
+浏览器会话或个人代理
+  -> commitOrbitBlueprint，外层 Idempotency-Key 固定本次命令
+     -> change.kind=flow，action.kind=effect，request.kind 决定操作
+        prepare(run, key, owner) -> 批准的主体、对象、动作、摘要、金额和截止
+          + 未接合同 -> frozen，发送次数为零
+          + 合成演练 -> prepared
+        recover(key) -> 先写 30 秒租约，代次等于本次受理版本
+          + 原键已有效果 -> 核对来源、输入、步骤与上笔引用后登记
+          + 尚无记录 -> 授权与持有代次复核 -> 持久发送标记 -> 合成服务
+              + 有查询和原键去重 -> 独立回读服务记录再确认
+              + 无合同的盲发演练 -> 发送前即冻结，不自动补发
+        compensate(key, reason) -> 保留原结果，另一次 recover 处理
+          + 订单 -> 追加冲销；发布 -> 追加更正
+          + 失败或未知 -> 保留补偿未决
+  -> getOrbitBlueprint 的 workflows.effects 回读实际进度
+```
+
+外层受理回执只确认命令入账。传输失败先用原 HTTP 键取回执，原键同参重放返回同一回执。重领已过期租约是新命令，仍使用原业务 key。相同业务 key 不得换运行号、申请人或责任人，也不得换 key 再消费原批准。服务回执只能来自服务端查询，客户端不能传目标 URL、金额、成功状态或凭据。模拟订单 simulate_order 与模拟发布 simulate_publish 在 orbitSyntheticDeliveries 按签发方、组织、业务 key 和步骤唯一写入。simulate_blind 刻意无去重和可用查证，丢响应后展示待查责任、业务对象、原金额和原键。三个名称是明示的演练范围。其他动作没有发送实现。
+
+对照锁定的 chrono-app-runtime 52d9478 的 RecoverableWorkflow::drive 和 chrono-kameo-es 9102cd1 订单 DEMO，采用先保留发送资格、原键查询、只在去重保证下再次发送的顺序。通用工作流的独立进度文档不能和本租户审批撤权在同一写入上竞争。沿用蓝图现有 MongoDB 版本条件写入，意图、持有代次、审批及命令回执共用工作区。合成服务单独保存效果，用服务记录逐项核对，不把工作区写成功当成送达。只有执行前重读的状态有效，跨越最终查权和外部落库的竞态仍需正式服务配合。所有判断用服务时钟，补偿只针对已核原结果，保留原因和两份记录。
+
+| 验收 | 技能和方法 | 证据与边界 |
+| --- | --- | --- |
+| #38.1 | prd-development、app-frameworks、openchrono:architect、openchrono:verify | blueprint_effects.rs 的 four_interruptions 在发送标记后、送达丢包、服务已确认未入账、入账未回包各中断一次，再各恢复两次。逐次比较两处回执和服务端记录数 |
+| #38.2 | openchrono:interrogate、openchrono:implement | no_contract_expired_lease 核对换键、异参、过期和旧持有者。revocation_racing_send 竞争相同版本，检查撤权后零送达和金额不符拒绝，对应 #37.4 |
+| #38.3 | app-frameworks、openchrono:verify | blind_loss 检查两次原键重放和新请求均无第二次送达。未知真实合同保持冻结，不能通过 API 自报完成 |
+| #38.4 | openchrono:implement、openchrono:verify | MongoDB 拒绝补偿写入后检查原单、金额与待查状态。append_reversal 检查原记录仍在及更正或冲销的引用。只记录涉及金额，未接预算预占、结算、退款，无法证明资金占用变化 |
+| #38.5 | openchrono:verify、openchrono:ship-change | blueprint_effects_discovered 经 NyxID OpenAPI 发现，在两个入口交换写入、重放、读回，验证越权、跨租户、过期和伪造回执拒绝。真实 NyxID、实际服务回执、生产与落地仍缺 |
+
+verify.blueprint 覆盖 effect_intent、effect_claim、effect_fence、effect_send、effect_compensate、effect_proof、effect_step、effect_replay、effect_authority、delivery_ready。BSON、公司身份、时钟、服务查询和消息映射是行为测试边界。两端通过同一命令和读模型访问，无额外守护进程。
