@@ -8,7 +8,7 @@ import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useRef, useState } from 'react'
 import { History as HistoryIcon, GitCompareArrows, ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal, Undo2, ClipboardCheck, CircleX, Play, Timer, Hourglass,
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
-import { workFlows, workInputs, workRequest, studioViews, studioRequest, formatField } from './client'
+import { workFlows, workInputs, workRequest, studioViews, studioRequest, changedPaths, formatField } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field } from './client'
 
 type Props = {
@@ -229,6 +229,83 @@ export function projectDelivery(run: FlowRun, view: StudioView, delivery: Delive
 
 type HistoryProps = {
   rows: ReturnType<typeof projectDelivery>; view: StudioView; t: Labels; chartCopy: Labels
+}
+
+// Only compare the publication's projected record values. Delivery bodies
+// have their own access checks and never enter a record selector.
+export function compareRecords(view: StudioView, left: string, right: string) {
+  const projected = (id: string) => {
+    const matches = view.rows.filter(row => row.id === id)
+    return matches.length === 1 && !matches[0].origin ? matches[0].values : undefined
+  }
+  const a = projected(left), b = projected(right)
+  if (!a || !b || left === right) return null
+  return view.columns.map(field => {
+    const first = Object.hasOwn(a, field.key) ? a[field.key] : undefined
+    const second = Object.hasOwn(b, field.key) ? b[field.key] : undefined
+    return {field, first, second, changed: changedPaths(first, second).length > 0}
+  })
+}
+
+function RecordComparison({view, t, initial, locate}: {
+  view: StudioView; t: Labels; initial: string; locate: (id: string) => void
+}) {
+  const [pair, setPair] = useState<string[]>([])
+  const [onlyChanges, setOnlyChanges] = useState(false)
+  const rows = view.rows.filter(row => row.values && !row.origin).reverse()
+  if (!rows.length || !view.columns.length) return null
+  const differences = pair.length ? compareRecords(view, pair[0], pair[1]) : null
+  const count = differences?.filter(d => d.changed).length ?? 0
+  const label = (row: typeof rows[number]) => {
+    const lead = view.columns.find(f => row.values && Object.hasOwn(row.values, f.key))
+    const summary = lead ? formatField(row.values?.[lead.key]) : ''
+    return row.id.slice(-6) + ' · ' + Array.from(summary).slice(0,42).join('')
+  }
+  return <div className="desk-records">
+    <button type="button" aria-expanded={!!pair.length} disabled={rows.length<2 && !pair.length}
+      onClick={() => {
+        if (pair.length) setPair([])
+        else {
+          const focus = rows.find(r=>r.id===initial) ?? rows[0]
+          setPair([rows.find(r=>r.id!==focus.id)?.id ?? '', focus.id])
+          setOnlyChanges(false)
+        }
+      }}>
+      <GitCompareArrows size={16}/>{t.deskCompareRows}
+      {pair.length ? <X size={15}/> : <ChevronDown size={15}/>}
+    </button>
+    {pair.length > 0 && <section className="desk-compare-rows">
+      <div className="desk-row-picks">
+        {pair.map((id,i)=><div key={i}>
+          <span>{i ? t.deskSecondRow : t.deskFirstRow}
+            {differences && <button type="button" onClick={()=>locate(id)}>{t.deskSource}<ArrowUpRight size={14}/></button>}
+          </span>
+          <select aria-label={i ? t.deskSecondRow : t.deskFirstRow} value={id}
+            onChange={e=>setPair(pair.map((s,j)=>i===j?e.target.value:s))}>
+            {!rows.some(r=>r.id===id) && <option value={id}>—</option>}
+            {rows.map(r=><option key={r.id} value={r.id} disabled={r.id===pair[1-i]}>{label(r)}</option>)}
+          </select>
+        </div>)}
+      </div>
+      {!differences ? <p role="status">{t.studioMissingRecord}</p> : <>
+        <div className="desk-row-count">
+          <b role="status">{t.deskDifferences} · {count} / {differences.length}</b>
+          <button type="button" aria-pressed={onlyChanges} onClick={()=>setOnlyChanges(!onlyChanges)}>
+            <SlidersHorizontal size={14}/>{t.deskOnlyChanges}
+          </button>
+        </div>
+        {differences.map(({field, first, second, changed}) => (changed || !onlyChanges) &&
+          <div key={field.key} className={'desk-field-pair'+(changed ? ' is-different' : '')}>
+            <h3>{changed ? <GitCompareArrows size={14}/> : <CircleCheck size={14}/>}
+              {field.label}<small>{changed ? t.deskDifferent : t.deskEqual}</small></h3>
+            <div>{[first,second].map((value,i)=><div key={i}>
+              <small>{i ? t.deskSecondRow : t.deskFirstRow}</small>
+              {value == null ? <em>{t.deskMissingValue}</em> : formatField(value)}
+            </div>)}</div>
+          </div>)}
+      </>}
+    </section>}
+  </div>
 }
 
 function Values({view, values, layout = studioLayout(view)}: {
@@ -702,6 +779,9 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         <button className="primary-button" disabled={locked} onClick={() => navigate('model')}>{t.model} <ArrowRight size={16}/></button></section>
       : <section key={view.key}>
         <header className="desk-caption">{home && <h2>{view.object.label}</h2>}<small title={view.key}>{layout && 'OpenUI · '}{t.workRecord} · {view.rows.length}</small></header>
+        {!home && <RecordComparison key={JSON.stringify([view.version,subject,company?.organizationId])}
+          view={view} t={t} initial={view.rows.find(r=>'#'+recordId(view,r.id)===selection.hash)?.id ?? ''}
+          locate={id=>select(view.key,'#'+recordId(view,id))}/>}
         {layout === null && <p role="status" className="bp-problems">{t.studioFallback}</p>}
         {(!view.actions.length || view.actions.some(a => !a.spec.fromWorkflow)) &&
           <details className="bp-grid bp-entry" open={!view.rows.length}>

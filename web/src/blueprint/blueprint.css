@@ -263,6 +263,30 @@
 .desk-directory strong { overflow-wrap:anywhere; }
 .desk-directory svg { color:var(--accent); flex:none; }
 .desk-directory small { color:var(--muted); margin-left:auto; }
+.desk-records { container-type:inline-size; }
+.desk-compare-rows { margin-top:12px; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+.desk-row-picks,.desk-field-pair > div { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.desk-row-picks { padding:12px 14px; background:var(--wash); }
+.desk-row-picks span,.desk-row-count,.desk-field-pair h3 { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.desk-row-picks span,.desk-row-count { font-size:13px; justify-content:space-between; }
+.desk-row-picks select { width:100%; min-width:0; text-overflow:ellipsis; margin-top:5px; }
+.bp-studio .desk-row-picks button:not(.primary-button) { padding:3px; background:none; border:0; color:var(--text-accent); font-size:12px; }
+.desk-row-count { padding:10px 14px; }
+.bp-studio .desk-row-count button:not(.primary-button) { font-size:12px; padding:6px 10px; }
+.bp-studio .desk-row-count [aria-pressed=true]:not(.primary-button) { background:#eee9ff; color:var(--text-accent); border-color:#b1a4ee; }
+.desk-field-pair { border-top:1px solid var(--line); padding:14px; }
+.bp-studio .desk-field-pair h3 { font-size:14px; margin:0 0 9px; }
+.desk-field-pair h3 svg,.desk-field-pair h3 small { color:var(--muted); }
+.desk-field-pair.is-different h3 :is(svg,small) { color:var(--text-accent); }
+.desk-field-pair > div > div { white-space:pre-wrap; padding:10px; font-size:13px; line-height:1.6; border-radius:7px; background:var(--wash); }
+.desk-field-pair.is-different > div > div { background:#f3f1fe; }
+.desk-field-pair.is-different > div > div + div { background:#e6f6f1; }
+.desk-field-pair em { color:var(--muted); }
+.desk-field-pair > div small { display:none; }
+@container (max-width:460px) {
+  .desk-row-picks,.desk-field-pair > div { grid-template-columns:minmax(0,1fr); gap:7px; }
+  .desk-field-pair > div small { display:block; font-size:11px; margin-bottom:3px; }
+}
 .desk-caption { margin:14px 0; }
 .bp-studio-content :is(article, .bp-entry, .bp-studio-route) { margin:14px 0; padding:16px; border:1px solid var(--line); border-radius:10px; }
 .bp-studio-content details.bp-entry { display:block; }

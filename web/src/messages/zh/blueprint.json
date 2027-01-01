@@ -1,4 +1,12 @@
 {
+  "deskCompareRows": "对照记录",
+  "deskFirstRow": "记录 A",
+  "deskSecondRow": "记录 B",
+  "deskDifferences": "不同字段",
+  "deskOnlyChanges": "只看差异",
+  "deskDifferent": "不同",
+  "deskEqual": "相同",
+  "deskMissingValue": "未填写",
   "deskPath": "交接路径",
   "deskTraceJob": "选择要追溯的任务",
   "deskChoose": "选择公司，查看团队与工作进度。",

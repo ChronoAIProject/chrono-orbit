@@ -1,4 +1,12 @@
 {
+  "deskCompareRows": "Compare records",
+  "deskFirstRow": "Record A",
+  "deskSecondRow": "Record B",
+  "deskDifferences": "Different fields",
+  "deskOnlyChanges": "Differences only",
+  "deskDifferent": "Different",
+  "deskEqual": "Same",
+  "deskMissingValue": "Not set",
   "deskPath": "Handoff path",
   "deskTraceJob": "Select a task to trace",
   "deskChoose": "Choose a company to view its team and work.",
