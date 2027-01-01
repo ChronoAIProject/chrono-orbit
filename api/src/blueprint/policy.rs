@@ -2414,6 +2414,23 @@ pub fn compare_receipts(
     baseline && observed && under && fast && clean
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (issuer && subject && (admin || member))))]
+pub fn incident_actor(issuer: bool, subject: bool, admin: bool, member: bool) -> bool {
+    issuer && subject && (admin || member)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(result=>ensures
+    result.0 == closed,
+    result.1 == (if closed || next < due { next } else { due })
+))]
+pub fn incident_restart(closed: bool, due: u64, next: u64) -> (bool, u64) {
+    if closed {
+        (true, next)
+    } else {
+        (false, due.min(next))
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (started<=at && at<=due)))]
 pub fn incident_window(started: u64, at: u64, due: u64) -> bool {
     started <= at && at <= due

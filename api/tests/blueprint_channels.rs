@@ -127,6 +127,9 @@ async fn bound_with(
                         ("last-admin-request",ORG) => { *current="member"; "admin" }
                         ("last-before-removal",ORG) => { *current="removed"; "admin" }
                         ("last-before-outage",ORG) => { *current="outage"; "admin" }
+                        ("lead-revoked",ORG) if subject==ACCOUNT => "removed",
+                        ("deputy-revoked",ORG) if subject==CHECK => "removed",
+                        ("lead-revoked"|"deputy-revoked",ORG) => "admin",
                         ("removed"|"outage",TWO) => "admin",
                         _ => *current,
                     }
@@ -136,7 +139,9 @@ async fn bound_with(
                     if role=="removed" || (org != ORG && org!=TWO) || (org==TWO && role=="peer-revoked") || !matches!(subject.as_str(), ACCOUNT|REVIEWER|CHECK|DESK_VISITOR|THIRD_HOLDER) {
                         return StatusCode::NOT_FOUND.into_response();
                     }
-                    Json(json!({"membership_id":"m","user_id":subject,"role":if subject==DESK_VISITOR {"viewer"}else if role=="editorial-team" || role=="sales-team" && (subject==ACCOUNT || subject==REVIEWER) {"admin"}else if subject!=ACCOUNT || role=="peer-revoked" {"member"}else{role},"revoked_at":null,
+                    let revoked = role == "revoked" && subject == ACCOUNT;
+                    let role = if revoked { "admin" } else { role };
+                    Json(json!({"membership_id":"m","user_id":subject,"role":if subject==DESK_VISITOR {"viewer"}else if role=="editorial-team" || role=="sales-team" && (subject==ACCOUNT || subject==REVIEWER) {"admin"}else if subject!=ACCOUNT || role=="peer-revoked" {"member"}else{role},"revoked_at":revoked.then_some("2026-01-01T00:00:00Z"),
                         "scope_source":"role","allowed_service_ids":null,"effective_allowed_service_ids":[],
                         "created_at":"then"})).into_response()
                 }
@@ -6739,6 +6744,56 @@ async fn blueprint_quality_stops_bad_release_and_checks_actual_restore() {
     }
 }
 
+async fn incident_flow(app: &App, key: &str, action: Value) -> Value {
+    let root = format!("/api/v1/companies/{ORG}/blueprint");
+    let web = browser(app, ACCOUNT, Some("g".into()));
+    let w = expect(app, M::GET, &root, &web, Value::Null, 200).await;
+    expect(
+        app,
+        M::POST,
+        &root,
+        &keyed(proxy(), key),
+        flow_change(w["revision"].as_i64().unwrap(), action),
+        200,
+    )
+    .await
+}
+
+async fn prepare_incident(app: &App, k: &str, scope: &str) {
+    use crate::blueprint::decision_tests::{row, table_graph};
+    let web = || browser(app, ACCOUNT, Some("g".into()));
+    let root = format!("/api/v1/companies/{ORG}/blueprint");
+    let effect = |request: Value| json!({"kind":"effect","request":request});
+    let mut g = table_graph(json!([row("auto", "permit")]));
+    g["nodes"][0]["action"]["table"]["action"] = json!(scope);
+    g["key"] = json!(k);
+    let saved = incident_flow(app, &format!("save-{k}"), json!({"kind":"save","graph":g})).await;
+    let published = incident_flow(
+        app,
+        &format!("publish-{k}"),
+        json!({"kind":"publish","draft":saved["revision"]}),
+    )
+    .await;
+    let run=incident_flow(app, &format!("start-{k}"),json!({"kind":"start","version":published["revision"],"key":k,"trigger":"manual","input":{"amountMinor":120,"values":{"brief":"synthetic"}}})).await;
+    let state = expect(app, M::GET, &root, &web(), Value::Null, 200).await;
+    let permit = json!({"expectedRevision":state["revision"],"edition":4,"need":{"scope":scope},"action":{"kind":"process","action":scope,"grant":"operator","entries":[{"object":k,"amountMinor":120,"run":run["instance"]}]}});
+    expect(
+        app,
+        M::POST,
+        &format!("{root}/controls"),
+        &keyed(web(), &format!("control-{k}")),
+        permit,
+        200,
+    )
+    .await;
+    incident_flow(
+        app,
+        &format!("prepare-{k}"),
+        effect(json!({"kind":"prepare","key":k,"owner":"duty","run":run["instance"]})),
+    )
+    .await;
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
 async fn blueprint_incident_three_impacts_verify_independent_correction() {
@@ -6776,24 +6831,11 @@ async fn blueprint_incident_three_impacts_verify_independent_correction() {
             .await
         }
     };
-    use crate::blueprint::decision_tests::{row, table_graph};
     let root = format!("/api/v1/companies/{ORG}/blueprint");
     let act = |key: &str, action: Value| {
-        let app = &app;
-        let root = &root;
         let key = key.to_owned();
-        async move {
-            let w = expect(app, M::GET, root, &web(), Value::Null, 200).await;
-            expect(
-                app,
-                M::POST,
-                root,
-                &keyed(proxy(), &key),
-                flow_change(w["revision"].as_i64().unwrap(), action),
-                200,
-            )
-            .await
-        }
+        let app = &app;
+        async move { incident_flow(app, &key, action).await }
     };
     let effect = |request: Value| json!({"kind":"effect","request":request});
     for (k, scope) in [
@@ -6802,32 +6844,7 @@ async fn blueprint_incident_three_impacts_verify_independent_correction() {
         ("down", "simulate_order"),
         ("blocked", "simulate_blind"),
     ] {
-        let mut g = table_graph(json!([row("auto", "permit")]));
-        g["nodes"][0]["action"]["table"]["action"] = json!(scope);
-        g["key"] = json!(k);
-        let saved = act(&format!("save-{k}"), json!({"kind":"save","graph":g})).await;
-        let published = act(
-            &format!("publish-{k}"),
-            json!({"kind":"publish","draft":saved["revision"]}),
-        )
-        .await;
-        let run=act(&format!("start-{k}"),json!({"kind":"start","version":published["revision"],"key":k,"trigger":"manual","input":{"amountMinor":120,"values":{"brief":"synthetic"}}})).await;
-        let state = expect(&app, M::GET, &root, &web(), Value::Null, 200).await;
-        let permit = json!({"expectedRevision":state["revision"],"edition":4,"need":{"scope":scope},"action":{"kind":"process","action":scope,"grant":"operator","entries":[{"object":k,"amountMinor":120,"run":run["instance"]}]}});
-        expect(
-            &app,
-            M::POST,
-            &format!("{root}/controls"),
-            &keyed(web(), &format!("control-{k}")),
-            permit,
-            200,
-        )
-        .await;
-        act(
-            &format!("prepare-{k}"),
-            effect(json!({"kind":"prepare","key":k,"owner":"duty","run":run["instance"]})),
-        )
-        .await;
+        prepare_incident(&app, k, scope).await;
         if k != "blocked" {
             act(
                 &format!("send-{k}"),
@@ -6922,6 +6939,452 @@ async fn blueprint_incident_three_impacts_verify_independent_correction() {
     *role.lock().unwrap() = "viewer";
     for h in [web(), proxy()] {
         expect(&app, M::GET, &url, &h, Value::Null, 403).await;
+    }
+}
+
+fn shift(revision: i64, action: Value) -> Value {
+    json!({"year":2027,"edition":4,"expectedRevision":revision,"action":action})
+}
+
+async fn shift_post(
+    app: &App,
+    path: &str,
+    h: HeaderMap,
+    key: &str,
+    command: Value,
+    status: u16,
+) -> Value {
+    let channel = if h.contains_key("cookie") {
+        "browser"
+    } else {
+        "proxy"
+    };
+    let (code, _, body) = call(app, M::POST, path, keyed(h, key), command.clone()).await;
+    println!("incident {channel} key={key} input={command} HTTP {code} {body}");
+    assert_eq!(code, status);
+    body
+}
+
+async fn incident_alarm(app: &App, until: Option<u64>) -> String {
+    let path = annual_path(app, "getOrbitIncident", "commitOrbitIncident", None).await;
+    let mut draft = crate::blueprint::incident_tests::mandates();
+    draft["controls"]["officers"] = json!([REVIEWER]);
+    if let Some(end) = until {
+        let rules = draft["controls"]["rules"].as_array_mut().unwrap();
+        let incident = rules
+            .iter_mut()
+            .find(|r| r["action"] == "incident")
+            .unwrap();
+        assert_eq!(incident["grants"][0]["subject"], ACCOUNT);
+        incident["grants"][0]["until"] = json!(end);
+    }
+    annual_foundation(app, draft).await;
+    prepare_incident(app, "down", "simulate_order").await;
+    let web = browser(app, ACCOUNT, Some("g".into()));
+    let signal = json!({"kind":"signal","key":"down","impact":"outage","level":2,"customers":["cust_a"],"effects":["down"],"evidence":"alarm_a"});
+    shift_post(app, &path, web, "alarm", shift(0, signal), 200).await;
+    path
+}
+
+async fn open_shift(app: &App, until: Option<u64>) -> String {
+    let path = incident_alarm(app, until).await;
+    let take = shift(1, json!({"kind":"take","key":"down"}));
+    shift_post(app, &path, proxy_as(CHECK, now() + 60), "take", take, 409).await;
+    let offer = shift(1, json!({"kind":"offer","key":"down","successor":CHECK}));
+    shift_post(app, &path, proxy(), "offer", offer, 200).await;
+    path
+}
+
+async fn staged_shift(
+    app: &App,
+    path: &str,
+    h: HeaderMap,
+    request: Value,
+    during: impl std::future::Future<Output = ()>,
+) -> (StatusCode, Value) {
+    let mark = Arc::new(Interruption {
+        at: Cut::BeforeJournal,
+        reached: Default::default(),
+        resume: Default::default(),
+    });
+    let post = INTERRUPT.scope(mark.clone(), call(app, M::POST, path, h, request));
+    tokio::pin!(post);
+    tokio::select! {
+        _=mark.reached.notified()=>{}
+        (code,_,body)=&mut post=>panic!("before journal not reached {code} {body}"),
+    }
+    during.await;
+    mark.resume.notify_one();
+    let (status, _, result) = post.await;
+    (status, result)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn blueprint_incident_revoked_while_staged() {
+    let (app, _p, role, calls, _, _) = bound(funded_uri()).await;
+    let path = open_shift(&app, None).await;
+    let rows = app.store.durable_collection("orbitIncident");
+    let before = rows.find_one(doc! {}).await.unwrap().unwrap();
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let order = shift(
+        2,
+        json!({"kind":"escalate","key":"down","evidence":"ticket_74"}),
+    );
+    let endpoint = format!("/api/v1/orgs/{ORG}/members/{ACCOUNT}/authorization");
+    let count = || {
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, s)| s == &endpoint)
+            .count()
+    };
+    for (h, change, expected) in [
+        (proxy(), "removed", 404),
+        (web(), "removed", 404),
+        (proxy(), "revoked", 404),
+        (web(), "revoked", 404),
+        (web(), "viewer", 403),
+        (proxy(), "viewer", 403),
+        (proxy(), "outage", 503),
+        (web(), "outage", 503),
+    ] {
+        let channel = if h.contains_key("cookie") {
+            "browser"
+        } else {
+            "proxy"
+        };
+        let headers = keyed(h, "dispatch");
+        let start = count();
+        let (status, result) = staged_shift(&app, &path, headers.clone(), order.clone(), async {
+            assert_eq!(count() - start, 1);
+            *role.lock().unwrap() = change;
+        })
+        .await;
+        let after = rows.find_one(doc! {}).await.unwrap().unwrap();
+        println!(
+            "incident {channel} actor={ACCOUNT} input={order} cut=BeforeJournal transition={change} checks={} HTTP {status} {result} DB {}->{} unchanged={}",
+            count()-start,before.get_i64("revision").unwrap(),after.get_i64("revision").unwrap(),before==after
+        );
+        assert_eq!(status, expected);
+        assert_eq!(before, after);
+        assert_eq!(count() - start, 2);
+        if channel == "proxy" {
+            expect(&app, M::POST, &path, &headers, order.clone(), 401).await;
+        }
+        for h in [web(), proxy()] {
+            shift_post(&app, &path, h, "dispatch", order.clone(), expected).await;
+        }
+        *role.lock().unwrap() = "admin";
+    }
+    // A role change within the eligible set does not cancel the personal duty.
+    let (status, receipt) = staged_shift(
+        &app,
+        &path,
+        keyed(proxy(), "dispatch"),
+        order.clone(),
+        async {
+            *role.lock().unwrap() = "member";
+        },
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(receipt["revision"], 3);
+    assert_eq!(
+        receipt,
+        shift_post(&app, &path, web(), "dispatch", order, 200).await
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn blueprint_incident_relief_after_revocation_and_worsening() {
+    let (app, provider, role, _, writes, _) = bound(funded_uri()).await;
+    let path = open_shift(&app, None).await;
+    let url = format!("{path}?year=2027");
+    let deputy = || proxy_as(CHECK, now() + 60);
+    *role.lock().unwrap() = "lead-revoked";
+    let old = shift(2, json!({"kind":"reconcile","key":"down"}));
+    for h in [proxy(), browser(&app, ACCOUNT, Some("g".into()))] {
+        shift_post(&app, &path, h, "reconcile", old.clone(), 404).await;
+    }
+    let signal = |level| json!({"kind":"signal","key":"down","impact":"outage","level":level,"customers":["cust_a","cust_b"],"effects":["down"],"evidence":"alarm_b"});
+    let web = browser(&app, CHECK, Some("check".into()));
+    let first = shift_post(&app, &path, web.clone(), "second", shift(2, signal(2)), 200).await;
+    assert_eq!(
+        first,
+        shift_post(&app, &path, deputy(), "second", shift(2, signal(2)), 200).await
+    );
+    let before = expect(&app, M::GET, &url, &web, Value::Null, 200).await;
+    shift_post(&app, &path, deputy(), "worse", shift(3, signal(1)), 200).await;
+    let db = app.store.db.name().to_owned();
+    drop(app);
+    let (app, rebuilt_writes, _) =
+        channel_app(funded_uri(), db, Default::default(), None, &provider).await;
+    let view = expect(&app, M::GET, &url, &deputy(), Value::Null, 200).await;
+    assert_eq!(
+        view,
+        expect(&app, M::GET, &url, &web, Value::Null, 200).await
+    );
+    let take = shift(4, json!({"kind":"take","key":"down"}));
+    let (status, _, result) = call(
+        &app,
+        M::POST,
+        &path,
+        keyed(web.clone(), "take"),
+        take.clone(),
+    )
+    .await;
+    println!("incident lead removed before={before} after P1 and rebuild={view} named take={status} {result}");
+    assert_eq!(status, 200);
+    assert_eq!(view["cases"].as_array().unwrap().len(), 1);
+    let row = &view["cases"][0];
+    assert_eq!(row["offer"], CHECK);
+    assert_eq!(row["commander"], ACCOUNT);
+    assert_eq!(row["customers"], json!(["cust_a", "cust_b"]));
+    assert_eq!(row["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(row["started"], before["cases"][0]["started"]);
+    assert_eq!(
+        row["due"].as_u64().unwrap(),
+        row["timeline"][3]["at"].as_u64().unwrap() + 900
+    );
+    assert_eq!(
+        before["cases"][0]["due"].as_u64().unwrap(),
+        row["started"].as_u64().unwrap() + 1800
+    );
+    assert_eq!(
+        result,
+        shift_post(&app, &path, deputy(), "take", take, 200).await
+    );
+    let escalate = shift(
+        5,
+        json!({"kind":"escalate","key":"down","evidence":"shift_log"}),
+    );
+    let notice = shift(
+        6,
+        json!({"kind":"authorize","key":"down","notice":"on_call_only"}),
+    );
+    shift_post(&app, &path, deputy(), "urgent", escalate, 200).await;
+    shift_post(&app, &path, web.clone(), "notice", notice.clone(), 403).await;
+    shift_post(
+        &app,
+        &path,
+        proxy_as(REVIEWER, now() + 60),
+        "notice",
+        notice,
+        200,
+    )
+    .await;
+    let saved = expect(&app, M::GET, &url, &web, Value::Null, 200).await;
+    assert_eq!(
+        saved,
+        expect(&app, M::GET, &url, &deputy(), Value::Null, 200).await
+    );
+    println!("incident relief view {saved}");
+    let record = &saved["cases"][0];
+    assert_eq!(record["commander"], CHECK);
+    assert!(record["offer"].is_null());
+    assert_eq!(record["due"], row["due"]);
+    assert_eq!(record["timeline"].as_array().unwrap().len(), 7);
+    for (i, action, who) in [(5, "escalate", CHECK), (6, "authorize", REVIEWER)] {
+        let event = &record["timeline"][i];
+        assert_eq!(event["who"], who);
+        assert_eq!(event["action"], action);
+        assert_eq!(event["onTime"], true);
+        assert!(event["at"].as_u64().unwrap() <= record["due"].as_u64().unwrap());
+    }
+    assert_eq!(sent_commands(&writes), 0);
+    assert_eq!(sent_commands(&rebuilt_writes), 0);
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn blueprint_incident_no_offer_is_not_an_implicit_takeover() {
+    let (app, _provider, role, _, _, _) = bound(funded_uri()).await;
+    let path = incident_alarm(&app, None).await;
+    let rows = app.store.durable_collection("orbitIncident");
+    let before = rows.find_one(doc! {}).await.unwrap().unwrap();
+    *role.lock().unwrap() = "lead-revoked";
+    let offer = shift(1, json!({"kind":"offer","key":"down","successor":CHECK}));
+    let take = shift(1, json!({"kind":"take","key":"down"}));
+    let command = shift(1, json!({"kind":"reconcile","key":"down"}));
+    for (subject, grant_name, action, expected) in [
+        (ACCOUNT, "g", offer, 404),
+        (CHECK, "check", take.clone(), 409),
+        (CHECK, "check", command, 409),
+        (REVIEWER, "review", take, 403),
+    ] {
+        for h in [
+            browser(&app, subject, Some(grant_name.into())),
+            proxy_as(subject, now() + 60),
+        ] {
+            shift_post(&app, &path, h, "vacant", action.clone(), expected).await;
+        }
+    }
+    let view = expect(
+        &app,
+        M::GET,
+        &format!("{path}?year=2027"),
+        &proxy_as(CHECK, now() + 60),
+        Value::Null,
+        200,
+    )
+    .await;
+    println!("incident vacant view {view}");
+    assert_eq!(view["cases"][0]["commander"], ACCOUNT);
+    assert!(view["cases"][0]["offer"].is_null());
+    assert_eq!(before, rows.find_one(doc! {}).await.unwrap().unwrap());
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn blueprint_incident_end_of_mandate_during_decision() {
+    for expiry in [false, true] {
+        let (app, _provider, _, _, _, _) = bound(funded_uri()).await;
+        let until = expiry.then(|| now() + 10);
+        let path = open_shift(&app, until).await;
+        let rows = app.store.durable_collection("orbitIncident");
+        let before = rows.find_one(doc! {}).await.unwrap().unwrap();
+        let web = || browser(&app, ACCOUNT, Some("g".into()));
+        let order = shift(
+            2,
+            json!({"kind":"health","key":"down","healthy":true,"evidence":"probe"}),
+        );
+        let withdraw = async {
+            if let Some(end) = until {
+                let started = now();
+                assert!(started < end);
+                tokio::time::sleep(std::time::Duration::from_secs(end - started + 1)).await;
+                assert!(now() >= end);
+            } else {
+                let root = format!("/api/v1/companies/{ORG}/blueprint");
+                let w = expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await;
+                let stop = json!({
+                    "expectedRevision": w["revision"], "edition":4, "need":{"scope":"incident"},
+                    "action":{"kind":"stop","target":{"kind":"employee","agent":ACCOUNT},"reason":"shift ended"}
+                });
+                let reviewer = keyed(proxy_as(REVIEWER, now() + 60), "stop");
+                let receipt = expect(
+                    &app,
+                    M::POST,
+                    &format!("{root}/controls"),
+                    &reviewer,
+                    stop,
+                    200,
+                )
+                .await;
+                println!("incident independent personal stop {receipt}");
+            }
+        };
+        let (status, result) =
+            staged_shift(&app, &path, keyed(web(), "probe"), order.clone(), withdraw).await;
+        let after = rows.find_one(doc! {}).await.unwrap().unwrap();
+        println!(
+            "incident until={until:?} at={} suspended decision HTTP {status} {result} unchanged={}",
+            now(),
+            before == after
+        );
+        assert_eq!(status, 403);
+        assert_eq!(before, after);
+        let offer = shift(1, json!({"kind":"offer","key":"down","successor":CHECK}));
+        for (h, replay) in [(web(), web()), (proxy(), proxy())] {
+            shift_post(&app, &path, h, "probe", order.clone(), 403).await;
+            shift_post(&app, &path, replay, "offer", offer.clone(), 403).await;
+        }
+        let take = shift(2, json!({"kind":"take","key":"down"}));
+        let deputy = browser(&app, CHECK, Some("check".into()));
+        let accepted = shift_post(&app, &path, deputy, "take", take, 200).await;
+        assert_eq!(accepted["revision"], 3);
+        let view = expect(
+            &app,
+            M::GET,
+            &format!("{path}?year=2027"),
+            &proxy_as(CHECK, now() + 60),
+            Value::Null,
+            200,
+        )
+        .await;
+        println!("incident mandate relief {view}");
+        assert_eq!(view["cases"][0]["commander"], CHECK);
+        assert_eq!(view["cases"][0]["healthy"], false);
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn blueprint_incident_interrupted_handoff_has_one_winner() {
+    let (app, provider, role, _, _, _) = bound(funded_uri()).await;
+    let path = open_shift(&app, None).await;
+    let rows = app.store.durable_collection("orbitIncident");
+    let before = rows.find_one(doc! {}).await.unwrap().unwrap();
+    let deputy = || proxy_as(CHECK, now() + 60);
+    let take = |r| shift(r, json!({"kind":"take","key":"down"}));
+    let reconcile = |r| shift(r, json!({"kind":"reconcile","key":"down"}));
+    let (status, result) = staged_shift(&app, &path, keyed(deputy(), "take"), take(2), async {
+        *role.lock().unwrap() = "deputy-revoked";
+    })
+    .await;
+    println!("incident deputy removed mid-take HTTP {status} {result}");
+    assert_eq!(status, 404);
+    *role.lock().unwrap() = "admin";
+    // Cancel the future before the write, then reconnect using a separate Mongo client.
+    let mark = Arc::new(Interruption {
+        at: Cut::BeforeJournal,
+        reached: Default::default(),
+        resume: Default::default(),
+    });
+    tokio::select! {
+        _=mark.reached.notified()=>{},
+        r=INTERRUPT.scope(mark.clone(),call(&app,M::POST,&path,keyed(deputy(),"take"),take(2)))=>panic!("early reply {}",r.0)
+    }
+    assert_eq!(before, rows.find_one(doc! {}).await.unwrap().unwrap());
+    let (other, _, _) = channel_app(
+        funded_uri(),
+        app.store.db.name().into(),
+        Default::default(),
+        None,
+        &provider,
+    )
+    .await;
+    let web = || browser(&other, CHECK, Some("check".into()));
+    shift_post(&other, &path, web(), "reconcile", reconcile(2), 409).await;
+    shift_post(&app, &path, proxy(), "old", reconcile(2), 200).await;
+    shift_post(&other, &path, web(), "take", take(2), 409).await;
+    let (lost, error) = staged_shift(&app, &path, keyed(proxy(), "stale"), reconcile(3), async {
+        let win = shift_post(&other, &path, web(), "take", take(3), 200).await;
+        assert_eq!(win["revision"], 4);
+        assert_eq!(
+            win,
+            shift_post(&app, &path, deputy(), "take", take(3), 200).await
+        );
+    })
+    .await;
+    println!("incident take wins r4 competing old HTTP {lost} {error}");
+    assert_eq!(lost, 409);
+    assert_eq!(error["error"], "revision_conflict");
+    for h in [browser(&app, ACCOUNT, Some("g".into())), proxy()] {
+        shift_post(&app, &path, h, "late", reconcile(4), 409).await;
+    }
+    shift_post(&other, &path, web(), "reconcile", reconcile(4), 200).await;
+    let url = format!("{path}?year=2027");
+    let view = expect(&other, M::GET, &url, &web(), Value::Null, 200).await;
+    assert_eq!(
+        view,
+        expect(&app, M::GET, &url, &deputy(), Value::Null, 200).await
+    );
+    println!("incident serialized view {view}");
+    let row = &view["cases"][0];
+    assert_eq!(row["commander"], CHECK);
+    assert!(row["offer"].is_null());
+    assert_eq!(row["timeline"].as_array().unwrap().len(), 5);
+    for (i, who, action) in [
+        (2, ACCOUNT, "pending"),
+        (3, CHECK, "take"),
+        (4, CHECK, "pending"),
+    ] {
+        assert_eq!(row["timeline"][i]["action"], action);
+        assert_eq!(row["timeline"][i]["who"], who);
     }
 }
 

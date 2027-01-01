@@ -777,13 +777,17 @@ Handle 报告信号 --> 去重并按动作停发 --> 提议交班 --> 已授权�
 
 | 原项 | 技能、严格 verify.blueprint 与实测依据 |
 | --- | --- |
-| 1 | prd-development、architect 以年度及事故键合并，response_take、incident_window 保持接受前原指挥与接受后唯一接班人。P1 至 P3 分别预设 15、30、45 分钟，迟报仍留痕 |
+| 1 | prd-development、architect、implement、verify 以年度及事故键合并，response_take 限具名本人接班。incident_restart 在同案恶化时保留交班并只缩短时窗。incident_actor 核同一签发方与本人，仍须年度个人授权。incident_window 对 P1 至 P3 分别按 15、30、45 分钟记升级和通知核准，截止秒算按时，迟报仍留痕 |
 | 2 | app-frameworks、implement 以 response_stop 在 #38 发送前拦截订单、发布或数据交付，保留查证和纠正。合成演练分别记录两位客户代号及独立核准，授权不执行对外通知 |
 | 3 | interrogate、verify 用 recovered_effect、incident_review 匹配原键和期间同类尝试。控制规则未授权曾报 control_stopped，补全 #42 的 process 实际经办。误发仅有原回执不能恢复，补偿后取更正回执。无查询合同仍有未决责任人 |
 | 4 | implement、verify 用 rehearsal_clear 检查事实、期限、共同因素、改进工单及独立复演。失败后须重新恢复，关闭后新信号重开 |
 | 5 | deploy-local、ship-change 对照 blueprint_incident_three_impacts_verify_independent_correction、双端拒绝与重放、真实 MongoDB 及 Chrome 合成回放 |
 
-仅覆盖既有三种合成动作。服务健康、复演与通知范围由有权人提供，未发送消息、未验证外部送达。跨系统和最后一次核验后并发外发仍需逐项清点。交接接受时实时核权，不保证会后岗位仍有效。真实身份、切主及生产未验。
+**交班和撤权。** 指挥记录只说明最近一次指派。现任本人提名后仍须有权才能决策。被提名人持有本期 Handle 才能本人接受。报告重复信号不会接班。交班与旧指挥的在途决定争用同一事故账本修订。接受成功后旧指挥不能再指挥。结案后再发按新一轮处理，清除原提名。
+
+interrogate、implement、verify 见 blueprint_incident_revoked_while_staged、end_of_mandate_during_decision、interrupted_handoff_has_one_winner、relief_after_revocation_and_worsening、no_offer_is_not_an_implicit_takeover（同一 blueprint_incident_ 前缀）。预检后移除成员曾仍能登记升级。同案从 P2 升为 P1 也曾清空交班，使原指挥失权后具名接班返回 409。现用 authorize_retained 经 bound 一次消费本人断言，新增决定在开事务前再读本人组织资格。移除或已撤销返回 404，访客 403，身份服务未知 503。事务中仍锁定原章程修订并按当时的时间复核授权链、到期及停权。原键回读须重新通过本人身份和相应年度权限。
+
+仅覆盖既有三种合成动作。服务健康、复演与通知范围由有权人提供，未发送消息、未验证外部送达。远端仅可核当前请求人，最后一次资格响应与本地事务之间没有跨系统原子保证。原指挥失权至授权接班人接受之间可能空缺，若无有效提名则保持未决，其他 Handle、管理员或审批人都不能据此强接。名单不证明他人此刻仍有权。真实身份、切主及生产未验。
 
 ## #75 集团关系、暂停与退出
 

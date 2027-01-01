@@ -34,6 +34,18 @@ pub(crate) fn mandates() -> Value {
 }
 
 #[test]
+fn incident_shift_restarts_only_after_closure() {
+    assert_eq!(policy::incident_restart(false, 1200, 1500), (false, 1200));
+    assert_eq!(policy::incident_restart(false, 1200, 950), (false, 950));
+    assert_eq!(policy::incident_restart(true, 1200, 1500), (true, 1500));
+    assert!(policy::incident_actor(true, true, true, false));
+    assert!(policy::incident_actor(true, true, false, true));
+    assert!(!policy::incident_actor(false, true, true, false));
+    assert!(!policy::incident_actor(true, false, false, true));
+    assert!(!policy::incident_actor(true, true, false, false));
+}
+
+#[test]
 fn incident_early_health_or_original_publication_cannot_close() {
     assert!(policy::incident_window(100, 110, 110));
     assert!(!policy::incident_window(100, 111, 110));

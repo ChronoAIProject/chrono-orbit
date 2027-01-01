@@ -5,7 +5,7 @@ use super::{
     annual_member, ledger,
     model::identifier,
     parse, policy,
-    private::{Cabinet, Officer},
+    private::{Cabinet, Officer, Precommit},
     request_key, App, Bytes, DutyRole, Failure, FiscalYear, HeaderMap, Json, Method, Outcome, Path,
     Receipt, State,
 };
@@ -231,19 +231,19 @@ impl IncidentRow {
             }
         }
     }
-    // verus-boundary ad2a36cf7ae430cd0df3d4447005f4c449ff527422e44b180a515874f10014c6 Starts a new response window without removing earlier facts or previous rehearsal evidence.
+    // verus-boundary 854f49760c6be22dac3540b6a462165356e6bcb4c1ed3b380d0a5a7a9f0df6bd Applies incident_restart to the stored lead, pending offer and deadline before clearing recovery state.
     fn reopen(&mut self, at: u64, who: &str) {
-        if self.closed {
+        let (reset_command, due) =
+            policy::incident_restart(self.closed, self.due, at + u64::from(self.level) * 900);
+        if reset_command {
             self.commander = who.into();
-            self.due = at + u64::from(self.level) * 900;
-        } else {
-            self.due = self.due.min(at + u64::from(self.level) * 900);
+            self.offer = None;
         }
+        self.due = due;
         self.closed = false;
         self.healthy = false;
         self.notice = None;
         self.escalated = false;
-        self.offer = None;
         self.follow_up = None;
     }
     // verus-boundary 80e55aea5b286dedf96833e384a79d55b6221f30167622a9c39b871168658019 Applies handoff, notification and recovery policy to a single incident and records the server clock and responsible subject.
@@ -521,14 +521,25 @@ pub(super) async fn incident_read(
 #[utoipa::path(post,path="/api/v1/companies/{organization}/blueprint/incident",operation_id="commitOrbitIncident",
  params(("organization"=String,Path),("Idempotency-Key"=String,Header)),request_body=IncidentCommand,security(("NyxIDProxy"=[]),("BrowserSession"=[])),
  responses((status=200,body=Receipt),(status=401,description="Sign in"),(status=403,description="Missing personal mandate"),(status=404,description="Not a member"),(status=409,description="Unresolved dependency or stale command"),(status=422,description="Invalid input"),(status=503,description="Unconfirmed")))]
-// verus-boundary 7bd9deb315d57e5f8ae17bf6d0478cc17015dd855cb51c728069524b8fe4231e Authenticates the original request once and submits a private CAS with fresh typed authorization on replay.
+// verus-boundary cdae6f501c67d3d3f11dafd09465fa8b9a9c7b47edc8ad78e61014441f2ee93e Retains one authenticated principal for incident_actor and submits the annual duty check and incident mutation together.
 pub(super) async fn incident_write(
     State(a): State<App>,
     Path(org): Path<String>,
     h: HeaderMap,
     bytes: Bytes,
 ) -> Outcome<Json<Receipt>> {
-    let member = annual_member(&a, &h, &Method::POST, &org).await?;
+    let (member, account) = super::companies::authorize_retained(
+        &a,
+        &h,
+        &Method::POST,
+        &org,
+        super::CompanyAction::Read,
+    )
+    .await
+    .map_err(Failure::Auth)?;
+    if !matches!(member.role.as_str(), "admin" | "member") {
+        return Err(Failure::Auth(crate::DENIED));
+    }
     let cmd: IncidentCommand = parse(&h, &bytes)?;
     let year = cmd.year;
     let cabinet = Cabinet {
@@ -538,10 +549,11 @@ pub(super) async fn incident_write(
         collection: "orbitIncident",
     };
     cabinet
-        .commit(
+        .commit_checked(
             request_key(&h)?,
             cmd.expected_revision,
             &cmd,
+            Precommit::Incident(&account),
             |workspace, at| {
                 Officer {
                     action: "incident",
