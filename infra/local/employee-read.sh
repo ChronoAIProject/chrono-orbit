@@ -29,6 +29,10 @@ jq -ne --stream --rawfile raw "$stage/request" --slurpfile plans "$plan" --arg i
     def uuid: type=="string" and test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\z");
     def guild($kind): type=="string" and test("^"+$kind+"_[0-7][0-9a-hjkmnp-tv-z]{25}\\z");
     def segment: type=="string" and test("^[A-Za-z0-9_-]{1,128}\\z");
+    def selection:
+        type=="object" and length>0 and all(to_entries[];
+            (.key|test("^[A-Za-z][A-Za-z0-9_.-]*\\z")) and
+            (.value|type=="string" and length>0 and (test("[\\x00-\\x1f\\x7f]")|not)));
     def matches($template):
         (split("/")|.[1:]) as $parts | ($template|split("/")|.[1:]) as $spec
         | startswith("/") and ($template|startswith("/")) and ($parts|length)>0
@@ -37,7 +41,11 @@ jq -ne --stream --rawfile raw "$stage/request" --slurpfile plans "$plan" --arg i
             $parts[$i]==$spec[$i] or ($spec[$i]|test("^\\{[a-zA-Z0-9_]+\\}\\z")));
     $plans[0] as $p | ($raw|fromjson) as $r
     | select([inputs]==[$r|tostream] and $r==$p.request
-        and ($r|keys)==["agent","connection","endpoint","method","organization","path","workspace"]
+        and ($r|del(.query)|keys)==["agent","connection","endpoint","method","organization","path","workspace"]
+        and (($r|has("query")|not) or ($r.query|selection))
+        and (if $p|has("maxBytes") then
+             ($p.maxBytes|type=="number" and .>=1 and .<=9007199254740991 and .==floor)
+             else ($r|has("query")|not) end)
         and $r.method=="GET" and ($r.path|matches($p.template))
         and $p.issuer==$issuer and ($p.baseUrl|test("^http://(localhost|127\\.0\\.0\\.1):[1-9][0-9]{0,4}\\z"))
         and ([$p.subject,$p.catalog,$p.executionKey,$p.businessKey,$r.organization,$r.connection,$r.endpoint]|all(uuid))
@@ -65,7 +73,11 @@ catalog=$(field catalog)
 company=$site/api/v1/companies/$org
 space=$hub/v1/workspaces/$ws
 department=$company/workspaces/$ws/departments/$(field node)
-proxy="$nyx/proxy/s/$(field slug)$(field request.path)?_nyxid_via=$service"
+# Reconstruct the query only from the private binding. Each parameter is
+# encoded independently, so a value cannot supply another routing option.
+query=$(jq -er '.request.query // {} | to_entries | sort_by(.key)
+    | map("&"+.key+"="+(.value|@uri)) | join("")' "$plan") || deny selector
+proxy="$nyx/proxy/s/$(field slug)$(field request.path)?_nyxid_via=$service$query"
 
 # Data credentials are never used to inspect permissions, or vice versa.
 for name in execution business; do
@@ -86,13 +98,20 @@ jq -er --arg subject "$(field subject)" '
 ' "$stage/browser" >"$stage/browser.header" || deny browser
 
 get() {
-    code=$(curl -q --globoff --noproxy '*' --max-time 12 -sS -H "@$stage/$1.header" \
-        -H 'Accept: application/json' -o "$stage/response" -w '%{http_code}' "$3") || deny "$2"
-    [ "$code" = 200 ] || deny "$2/$code"
+    # The size budget belongs to the trusted caller, never to the selector.
+    read_source=$1 check=$2 url=$3 predicate=$4
+    set --
+    if [ "$check" = proxy ]; then
+        bytes=$(jq -r '.maxBytes // empty' "$plan") || deny selector
+        [ -z "$bytes" ] || set -- --max-filesize "$bytes"
+    fi
+    code=$(curl -q --globoff --noproxy '*' --max-time 12 -sS "$@" -H "@$stage/$read_source.header" \
+        -H 'Accept: application/json' -o "$stage/response" -w '%{http_code}' "$url") || deny "$check"
+    [ "$code" = 200 ] || deny "$check/$code"
     jq -ne --stream --rawfile raw "$stage/response" --slurpfile binding "$plan" '
         ($raw|fromjson) as $v | select([inputs]==[$v|tostream]) | $binding[0] as $p
-        | $p.request as $r | select($p.until>now) | $v | select('"$4"') | true' \
-        "$stage/response" >/dev/null 2>/dev/null || deny "$2"
+        | $p.request as $r | select($p.until>now) | $v | select('"$predicate"') | true' \
+        "$stage/response" >/dev/null 2>/dev/null || deny "$check"
 }
 # The single-quoted filters use jq variables, never shell interpolation.
 # shellcheck disable=SC2016
@@ -116,11 +135,12 @@ authorize() {
     get browser connection "$company/services/$service" '
         .issuer==$p.issuer and .subject==$p.subject and .organizationId==$r.organization
         and .serviceId==$r.connection and .slug==$p.slug'
-    get operator organization "$nyx/keys" '
-        [.keys[]|select(.id==$r.connection)]|length==1 and
-        (.[0]|.connected==true and .is_active==true and .status=="active" and .source=="catalog"
+    # Listing /keys may provision unrelated services. Orbit has already
+    # checked uniqueness in the read-only user-services inventory.
+    get operator organization "$nyx/keys/$service" '
+        .id==$r.connection and .connected==true and .is_active==true and .status=="active" and .source=="catalog"
             and .catalog_service_id==$p.catalog and .slug==$p.slug and .credential_source.type=="org"
-            and .credential_source.org_id==$r.organization and .credential_source.allowed==true)'
+            and .credential_source.org_id==$r.organization and .credential_source.allowed==true'
     get operator service "$nyx/services/$catalog" '
         .id==$p.catalog and .slug==$p.slug and .is_active==true and .base_url==$p.baseUrl'
     get operator key "$nyx/api-keys/$key" '

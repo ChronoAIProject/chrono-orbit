@@ -378,10 +378,11 @@ Guild 领工 -> 当前工单和运行代次 -> brief.sh 核对 -> 本机 Codex �
 本机授权人须同时有组织管理权限并持有对应 Guild 成员员工。由授权人在仅控制器可读写的目录预先固定以下文件，禁止把密钥、Cookie、私有目录或它们的摘要放进蓝图、模型输入、网页和公开回执。
 
 * `binding.json` 是本机授权原件。issuer、subject、member、runtime、executionKey、businessKey 固定签发者、所有人、成员、运行端及两把独立密钥的编号。executionStatus 取所有人在授权前查到的唯一 Guild Key 状态原件，要求本把已 works 且无拒绝原因。approvedAt 与 until 使用 Unix 秒。chart、node、department、mapping 固定图版、节点、部门和映射修订。catalog、slug、baseUrl、template、grant 固定本机目录服务、路由、回环地址、路径模板和操作授权修订。
-* binding 内的 request 只含 organization、workspace、agent、connection、endpoint、method、path。connection 是组织 UserService 的编号，endpoint 是操作编号。只允许指定 GET 和已展开的路径。收到的选择必须与整份 request 相等。组织图、显示名、密钥名、工作描述和技能均不授予操作。
+* binding 内的 request 包含 organization、workspace、agent、connection、endpoint、method、path，可另有 query。connection 是组织 UserService 的编号，endpoint 是操作编号。只允许指定 GET 和已展开的路径。收到的选择必须与整份 request 相等。组织图、显示名、密钥名、工作描述和技能均不授予操作。
+* 如需限定条数、字段、时段或分页，授权人把具体参数固定在 query 非空对象中，同时在 binding 顶层指定 maxBytes 为正的安全整数。控制器用 curl 的 --max-filesize 限制业务响应字节数，超限不返回部分内容。无查询的授权也可指定上限。参数名以 ASCII 字母开头，余下可用字母、数字、点、下划线和连字符。值为不含 ASCII 控制字符的非空字符串。每个值单独编码，代理选路仅来自 connection。缺参、加参、重名、换页或换范围均拒绝。每个获准页面独立核权，收到下一页标识不会自动访问。服务可返回协议默认字段，交给模型前仍需按当前定义选择允许列。
 * `execution.json` 和 `business.json` 各保存一份签发记录，包含 id 与 full_key。分别对 `jq -c .` 输出（含行尾换行）取 SHA-256，固定为 binding 的 executionDigest 与 businessDigest。`operator.json` 保存同一授权人的 NyxID user_id 与 access_token，`browser.json` 保存本地 Orbit 登录 cookies。两份会话只供查权，失效即停。
 
-每次先核前次认证，再凭员工自己的执行身份核本人、工作区与成员。只接受单页可完整核对的成员名单。核对组织连接、独立的单服务单端点只读权限、有效期、部门和当前可派资格后，再查员工开关与原认证时间。仅用该员工的业务密钥经 NyxID 取数。回查与代理收件之间仍有时间窗口。停用员工不会自动撤销已发的 NyxID 密钥，另须在签发方撤销。该入口仅供本地成员所有、自行接单的员工使用，不能证明工作区所有员工的 Key 通过 #28，也没有授予写入、付费或外部网络操作。
+每次先核前次认证，再凭员工自己的执行身份核本人、工作区与成员。只接受单页可完整核对的成员名单。Orbit 从只读清单核对组织连接唯一有效，再按同一连接编号查 NyxID 详情，避免列举密钥时触发开通。核对独立的单服务单端点只读权限、有效期、部门和当前可派资格后，再查员工开关与原认证时间。仅用该员工的业务密钥经 NyxID 取数。回查与代理收件之间仍有时间窗口。停用员工不会自动撤销已发的 NyxID 密钥，另须在签发方撤销。该入口仅供本地成员所有、自行接单的员工使用，不能证明工作区所有员工的 Key 通过 #28，也没有授予写入、付费或外部网络操作。
 
 ## 创办协议、改章与表决（#40、#41）
 

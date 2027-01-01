@@ -23,6 +23,8 @@ cat >"$d/bin/curl" <<'MOCK'
 set -eu
 [ "$1 $2 $3 $4 $5 $6 $7" = "-q --globoff --noproxy * --max-time 12 -sS" ]
 shift 7
+budget=
+if [ "$1" = --max-filesize ]; then budget=$2; shift 2; fi
 test "$1" = -H && test "$3 $4 $5 $7 $8" = '-H Accept: application/json -o -w %{http_code}' && test "$#" = 9
 header=$(cat "${2#@}")
 out=$6
@@ -34,8 +36,16 @@ case "$url" in
 Cookie: chrono-session=SESSION";;
     http://localhost:22405/api/v1/proxy/s/sample/resources/selected\?_nyxid_via=*)
         test "$header" = 'Authorization: Bearer READ-SYNTHETIC-KEY'
-        test "${url##*=}" = "$(jq -r .request.connection "$dir/binding.json")"
-        echo sent >>"$dir/sent"; echo '{"data":"delivered"}' >"$out";printf 200;exit;;
+        connection=$(jq -r .request.connection "$dir/binding.json")
+        expected="http://localhost:22405/api/v1/proxy/s/sample/resources/selected?_nyxid_via=$connection"
+        if [ "$FAULT" = bounded ] || [ "$FAULT" = oversized ]; then
+          test "$budget" = 128 || exit 1
+          expected="$expected&fields.title=id%2Cname&limit=5&term=%E5%91%A8%20%26%20%3F%23%2B%25"
+        fi
+        test "$url" = "$expected" || exit 1
+        echo sent >>"$dir/sent"
+        if [ "$FAULT" = oversized ]; then printf '{"partial":' >"$out"; exit 63; fi
+        echo '{"data":"delivered"}' >"$out";printf 200;exit;;
     http://localhost:22405/api/v1/*) test "$header" = 'Authorization: Bearer OPERATOR';;
     *) exit 1;;
 esac
@@ -49,7 +59,8 @@ case "$url" in
     */workspaces/*) step=workspace;;
     */users/me) step=principal;;
     */companies/*/services/*) step=connection;;
-    */keys) step=links;;
+    */keys) echo provision >>"$dir/sent"; exit 1;;
+    */keys/*) test "${url##*/}" = "$(jq -r .request.connection "$dir/binding.json")" || exit 1; step=links;;
     */services/*) step=service;;
     */operations) step=operation;;
     */api-keys/*) step=key;;
@@ -73,8 +84,8 @@ jq -e --arg step "$step" --arg fault "$FAULT" '
   elif $step=="member" then {next_cursor:(if $fault=="partial" then "more" else null end),items:[{effective_role:(if $fault=="unknown" then null else "owner" end),active:($fault!="left"),id:$p.member,subject:$p.subject}]}
   elif $step=="principal" then {id:$p.subject,is_active:true}
   elif $step=="connection" then {issuer:$p.issuer,subject:$p.subject,organizationId:$r.organization,serviceId:$r.connection,slug:$p.slug}
-  elif $step=="links" then {keys:[{id:$r.connection,connected:true,is_active:true,status:"active",source:"catalog",catalog_service_id:$p.catalog,
-    slug:$p.slug,credential_source:{type:"org",org_id:$r.organization,allowed:($fault!="withdrawn")}}]}
+  elif $step=="links" then {id:(if $fault=="wronglink" then $r.endpoint else $r.connection end),connected:($fault!="unlinked"),is_active:true,status:"active",source:"catalog",catalog_service_id:$p.catalog,
+    slug:$p.slug,credential_source:{type:"org",org_id:$r.organization,allowed:($fault!="withdrawn")}}
   elif $step=="service" then {id:$p.catalog,slug:$p.slug,is_active:true,base_url:(if $fault=="moved" then "http://localhost:1" else $p.baseUrl end)}
   elif $step=="key" then {id:$p.businessKey,purpose:"general",scheduled_write_enabled:($fault=="scheduled"),credential_source:{type:"org",role:"admin",org_id:$r.organization,allowed:true},scopes:"proxy",
     is_active:true,allowed_service_ids:[$r.connection],allow_all_nodes:false,allowed_node_ids:[],allow_all_services:false,allow_auto_connected_services:false,
@@ -117,7 +128,7 @@ reject_read() {
 }
 for pair in unused:employee relinked:employee other:employee disabled:employee unavailable:employee tenant:workspace left:member \
         duplicate:principal conflict:employee refused:employee stopped:workspace partial:member unknown:member scheduled:key \
-        withdrawn:organization moved:service expired:key broad:operation remapped:target suspended:target; do
+        withdrawn:organization wronglink:organization unlinked:organization moved:service expired:key broad:operation remapped:target suspended:target; do
     reject_read "${pair%:*}" "$d/request" "${pair#*:}"
 done
 for change in '.method="POST"' '.path="/resources/../other"' '.connection=.endpoint' '.actor="someone"'; do
@@ -133,7 +144,41 @@ jq '.executionStatus.state="unused"' "$d/policy" >"$d/binding.json"
 reject_read unverified "$d/request" activation
 test ! -e "$d/seen"
 mv "$d/policy" "$d/binding.json"
+cp "$d/binding.json" "$d/original"
+jq '.maxBytes=128 | .request.query={term:"周 & ?#+%",limit:"5","fields.title":"id,name"}' "$d/original" >"$d/binding.json"
+jq '.request' "$d/binding.json" >"$d/page"
+reject_read changed "$d/request" selector
+for change in '.query.limit="50"' '.query.term="new"' '.query.next="missing"' 'del(.query["fields.title"])'; do
+    jq "$change" "$d/page" >"$d/other"
+    reject_read changed "$d/other" selector
+done
+jq -c '.query.limit="5"' "$d/page" | sed 's/"limit":"5"/"limit":"99","limit":"5"/' >"$d/other"
+reject_read duplicate "$d/other" selector
+for invalid in 'null' '{}' '["term"]' '{"limit":5}' '{"limit":""}' '{"term":"bad\nline"}' \
+    '{"x&y":"selection"}' '{"_nyxid_via":"wrong"}' '{"%5Fnyxid_via":"wrong"}' '{"next":{"value":"page"}}'; do
+    jq --argjson invalid "$invalid" '.request.query=$invalid' "$d/original" >"$d/binding.json"
+    jq '.request' "$d/binding.json" >"$d/other"
+    reject_read invalid "$d/other" selector
+done
+for budget in 'null' 0 -1 '"128"' 1.2; do
+    jq --argjson budget "$budget" '.maxBytes=$budget' "$d/original" >"$d/binding.json"
+    reject_read invalid "$d/request" selector
+done
+mv "$d/original" "$d/binding.json"
 jq '.full_key="GUILD-SYNTHETIC-KEY"' "$d/business.json" >"$d/switched"
 mv "$d/switched" "$d/business.json"
 reject_read swapped "$d/request" business
-echo 'Employee read mock passed: one scoped read, no forwarding on stale identity or denied access'
+jq --slurpfile page "$d/page" '.request=$page[0]' "$d/binding.json" >"$d/approved"
+mv "$d/approved" "$d/binding.json"
+reject_read missing_limit "$d/page" selector
+jq '.maxBytes=128' "$d/binding.json" >"$d/approved"
+mv "$d/approved" "$d/binding.json"
+jq '{id:.businessKey,full_key:"READ-SYNTHETIC-KEY"}' "$d/binding.json" >"$d/business.json"
+send_read bounded "$d/page" || { cat "$d/err"; exit 1; }
+jq -e '.=={data:"delivered"}' "$d/out" >/dev/null
+test "$(wc -l <"$d/sent")" -eq 2
+if send_read oversized "$d/page"; then exit 1; fi
+test ! -s "$d/out"
+grep -q '^Read refused at proxy$' "$d/err"
+test "$(wc -l <"$d/sent")" -eq 3
+echo 'Employee read mock passed: scoped plain and bounded reads, no forwarding on stale identity, denied access or changed parameters'
