@@ -434,3 +434,29 @@ test('a forecast binds year, revision and parent across preview and recovery',as
   view.year=2026
   await assert.rejects(c.strategy(2027),/account_changed/)
 })
+
+test('journal retries keep the controlling charter, year, source event and key, discarding a foreign response',async()=>{
+  const calls:string[]=[]
+  const view={issuer:'trusted',subject:'me',organizationId:'org',year:2027,revision:12}
+  const action={kind:'prepare',input:{instance:'origin',event:'event',entry:{kind:'deliver',sale:9}}}
+  const cmd={edition:4,year:2027,expectedRevision:10,action}
+  const c=blueprintClient('me','org',new AbortController().signal,async(path,init)=>{
+    assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'),'me')
+    if(init?.method==='GET'){
+      assert.equal(path,'/api/v1/companies/org/blueprint/accounting?year=2027')
+      return Response.json(view)
+    }
+    assert.equal(path,'/api/v1/companies/org/blueprint/accounting')
+    assert.equal(new Headers(init?.headers).get('Idempotency-Key'),'journal')
+    calls.push(String(init?.body))
+    if(calls.length===1)throw Error('lost')
+    return Response.json({revision:11,version:11,instance:null})
+  },false)
+  await assert.rejects(c.journal('journal',cmd),/lost/)
+  assert.equal((await c.journal('journal',cmd)).revision,11)
+  assert.equal(calls[0],calls[1])
+  assert.deepEqual(JSON.parse(calls[1]),cmd)
+  assert.deepEqual(await c.accounting(2027),view)
+  view.organizationId='other'
+  await assert.rejects(c.accounting(2027),/account_changed/)
+})

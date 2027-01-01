@@ -1990,3 +1990,184 @@ async fn annual_path(app: &App, get_id: &str, post_id: &str, preview: Option<&st
     }
     path.replace("{organization}", ORG)
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_accounting_source_approval_and_recovery_on_both_channels() {
+    use crate::blueprint::accounting_tests::{decide, prepare, rules, sale, settings, source};
+    let (app, _provider, role, _, _, _) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let review = || browser(&app, REVIEWER, Some("review".into()));
+    let path = annual_path(&app, "getOrbitAccounting", "commitOrbitAccounting", None).await;
+    let root = path.trim_end_matches("/accounting");
+    let url = format!("{path}?year=2027");
+    expect(&app, M::GET, &url, &proxy(), Value::Null, 403).await;
+    annual_foundation(&app, rules()).await;
+    let mut instance = Value::Null;
+    for (i, change) in source("USD", 1200).into_iter().enumerate() {
+        instance = expect(
+            &app,
+            M::POST,
+            root,
+            &keyed(web(), &format!("input-{i}")),
+            json!({"expectedRevision":4+i,"change":change}),
+            200,
+        )
+        .await["instance"]
+            .clone();
+    }
+    let id = instance.as_str().unwrap();
+    *role.lock().unwrap() = "member";
+    let make = |r: i64, a: Value| json!({"year":2027,"expectedRevision":r,"edition":4,"action":a});
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(proxy(), "chart"),
+        make(7, settings(0)),
+        403,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(review(), "chart"),
+        make(7, settings(0)),
+        200,
+    )
+    .await;
+    let mut invalid = make(8, prepare(id, "order", 1, sale()));
+    invalid["action"]["input"]["lines"] = json!([]);
+    expect(&app, M::POST, &path, &keyed(web(), "forged"), invalid, 422).await;
+    let order = prepare(id, "order", 1, sale());
+    let cmd = make(8, order.clone());
+    let (one, two) = tokio::join!(
+        call(&app, M::POST, &path, keyed(web(), "sale"), cmd.clone()),
+        call(&app, M::POST, &path, keyed(proxy(), "sale"), cmd.clone())
+    );
+    assert_eq!((one.0, two.0), (StatusCode::OK, StatusCode::OK));
+    assert_eq!(one.2, two.2);
+    let unposted = expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await;
+    assert_eq!(unposted["debit"], 0);
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(proxy(), "self"),
+        make(9, decide(9)),
+        409,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(review(), "approve"),
+        make(9, decide(9)),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(web(), "duplicate"),
+        make(10, order),
+        409,
+    )
+    .await;
+    let monthly = prepare(id, "service", 1, json!({"kind":"deliver","sale":9}));
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(proxy(), "service"),
+        make(10, monthly),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(review(), "recognize"),
+        make(11, decide(11)),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(review(), "close"),
+        make(
+            12,
+            json!({"kind":"close","month":1,"evidence":"ledger review"}),
+        ),
+        200,
+    )
+    .await;
+    let result = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
+    assert_eq!(
+        result,
+        expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await
+    );
+    assert_eq!(result["debit"], 1300);
+    assert_eq!(result["credit"], 1300);
+    assert_eq!(result["complianceVerified"], false);
+    assert_eq!(result["externalEvidenceVerified"], false);
+    assert_eq!(result["deferred"][0]["recognized"], 100);
+    assert_eq!(result["deferred"][0]["remaining"], 1100);
+    assert_eq!(result["deferred"][0]["cash"], 1200);
+    for row in result["trial"].as_array().unwrap() {
+        for number in row["vouchers"].as_array().unwrap() {
+            let v = result["journal"]["vouchers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["prepared"]["revision"] == *number)
+                .unwrap();
+            assert_eq!(v["posted"]["subject"], REVIEWER);
+            assert_eq!(v["prepared"]["subject"], ACCOUNT);
+            assert_eq!(v["input"]["instance"], id);
+            assert_eq!(v["input"]["version"], 6);
+            assert!(v["input"]["evidence"].is_string());
+            assert!(v["lines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x["account"] == row["account"]));
+        }
+    }
+    println!("accounting channels {result}");
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(web(), "late"),
+        make(
+            13,
+            prepare(id, "late", 1, json!({"kind":"reverse","original":11})),
+        ),
+        409,
+    )
+    .await;
+    expect(
+        &app,
+        M::GET,
+        &url,
+        &proxy_until(now() - 120),
+        Value::Null,
+        401,
+    )
+    .await;
+    for h in [proxy(), web()] {
+        expect(&app, M::GET, &url.replace(ORG, OTHER), &h, Value::Null, 404).await;
+    }
+    *role.lock().unwrap() = "viewer";
+    for h in [proxy(), web()] {
+        expect(&app, M::POST, &path, &keyed(h, "sale"), cmd.clone(), 403).await;
+    }
+    app.store.db.drop().await.unwrap()
+}

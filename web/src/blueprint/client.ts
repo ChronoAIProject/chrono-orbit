@@ -148,6 +148,8 @@ export function blueprintClient(subject: string, organization: string, signal: A
     return view
   }
   return {
+    accounting:(year:number)=>annual<AccountingView>('/accounting',year),
+    journal:(key:string,cmd:JournalCommand)=>send<Receipt>('/accounting',cmd,key),
     strategy:(year:number)=>annual<StrategyView>('/strategy',year),
     previewStrategy:(cmd:PlanSubmission)=>send<PlanEvaluation>('/strategy/preview',cmd),
     freeze:(key:string,cmd:PlanSubmission)=>send<Receipt>('/strategy',cmd,key),
@@ -587,3 +589,25 @@ export type PlanEvaluation={
 }
 export type PlanEdition={version:number;baseline:number;parent:number|null;edition:number;author:string;at:number;authority:DutyGrant[];plan:AnnualPlan;evaluation:PlanEvaluation}
 export type StrategyView=AnnualView&{versions:PlanEdition[]}
+
+export type JournalSettings={currency:string;basis:string;jurisdiction:string|null;centers:string[];taxBps:number;cash:string;receivable:string;liability:string;revenue:string;tax:string;loss:string}
+type JournalStamp={revision:number;edition:number;subject:string;at:number;chain:DutyGrant[]}
+export type JournalEvent=
+ | {kind:'sale';field:string;currency:string;gross:number;discount:number;numerator:number;denominator:number;periods:number;obligation:string;prepaid:boolean}
+ | {kind:'deliver';sale:number}
+ | {kind:'return'|'badDebt'|'collect';sale:number;amount:number}
+ | {kind:'reverse';original:number}
+export type JournalInput={chart:number;month:number;instance:string;version:number;object:string;center:string;event:string;evidence:string;entry:JournalEvent}
+export type JournalAction=
+ | {kind:'configure';settings:JournalSettings}
+ | {kind:'prepare';input:JournalInput}
+ | {kind:'decide';voucher:number;accept:boolean;evidence:string}
+ | {kind:'close';month:number;evidence:string}
+export type JournalCommand={year:number;expectedRevision:number;edition:number;action:JournalAction}
+export type Voucher={prepared:JournalStamp;approval:JournalStamp|null;assessment:string|null;posted:JournalStamp|null;rejected:JournalStamp|null;review:string|null;input:JournalInput;lines:{account:string;debit:number;credit:number}[]}
+export type AccountingView=AnnualView&{
+  journal:{year:number;charts:{stamp:JournalStamp;settings:JournalSettings}[];vouchers:Voucher[];closed:{month:number;stamp:JournalStamp;evidence:string}[]}
+  deferred:{sale:number;instance:string;currency:string;net:number;tax:number;recognized:number;remaining:number;cash:number;receivable:number;badDebt:number;returned:number;periods:number;fulfilled:number}[]
+  trial:{account:string;debit:number;credit:number;vouchers:number[]}[]
+  debit:number;credit:number;complianceVerified:boolean;externalEvidenceVerified:boolean
+}

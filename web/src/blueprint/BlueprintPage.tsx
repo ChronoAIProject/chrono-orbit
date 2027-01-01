@@ -6,6 +6,7 @@ import { listCompanies } from '../companies'
 import type { Organization } from '../companies'
 import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, recordInput, sampleDefinition } from './client'
 import { Strategy } from './Strategy'
+import { Accounting } from './Accounting'
 import { Controls } from './Controls'
 import { Governance } from './Governance'
 import { Desk, DeskEditor } from './Desk'
@@ -25,6 +26,9 @@ export function BlueprintPage({ locale, subject, hosted }: Props) {
     <a className="primary-button" href={pageHref(locale, 'account')}>{t.signIn}</a></main>
   if (organization && new URLSearchParams(location.search).get('strategy') === '1') {
     return <Strategy key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
+  }
+  if (organization && new URLSearchParams(location.search).get('accounting') === '1') {
+    return <Accounting key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
   }
   if (organization && new URLSearchParams(location.search).get('controls') === '1') {
     return <Controls key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
@@ -62,6 +66,7 @@ function ChooseCompany({ subject, locale, t }: { subject: string; locale: string
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&governance=1'}>{t.governance}</a>
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&controls=1'}>{t.controls}</a>
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&strategy=1'}>{t.strategy}</a>
+        <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&accounting=1'}>{t.accounting}</a>
         {org.role === 'admin' && <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId)}>{t.open}</a>}
       </div>
     </li>)}</ul>
@@ -236,6 +241,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     <div className="bp-toolbar">
       <span>{t.company} <code>{org}</code></span>
       <a href={'?organization='+encodeURIComponent(org)+'&strategy=1'}>{t.strategy}</a>
+      <a href={'?organization='+encodeURIComponent(org)+'&accounting=1'}>{t.accounting}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&controls=1'}>{t.controls}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&governance=1'}>{t.governance}</a>
       {data && <span>{t.published} <b>{data.published ? 'v' + data.published : t.none}</b></span>}
