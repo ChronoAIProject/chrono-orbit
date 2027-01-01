@@ -1,7 +1,6 @@
 //! Staffing decisions are made against a single workspace journal. Position approval
 //! grants no credentials. Guild identity and current readiness are checked separately.
 use super::*;
-pub(crate) mod capacity;
 mod duty;
 mod memory;
 pub(super) use memory::published_profile;
@@ -841,10 +840,9 @@ pub(super) async fn duty_presence(
     ))
 )]
 pub(crate) struct StaffingApi;
-// verus-boundary 8b0b4c1557fcb66da536ce5ac9cccbb5b870013daa76485aeeadaa0661db6283 Bound each staffing command and mount snapshot and route queries separately.
+// verus-boundary 1a723a23c27fd08052b3bad22f2e1f1ec9ede261568a193c41e1bbc52cecfb03 Bound each staffing command and mount snapshot and route queries separately.
 pub(super) fn routes() -> Router<App> {
     Router::new()
-        .merge(capacity::routes())
         .route(
             "/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/memory",
             get(memory::head).put(memory::update),

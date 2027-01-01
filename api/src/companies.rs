@@ -16,8 +16,6 @@ pub(crate) mod backends;
 pub(crate) mod chart;
 pub(crate) mod departments;
 mod launch;
-pub(crate) mod operations;
-pub(crate) mod procurement;
 pub(crate) mod skills;
 pub(crate) mod staffing;
 use launch::{
@@ -29,7 +27,7 @@ mod employee_keys;
 pub(crate) use dispatch::{dispatch_history, DispatchTicket};
 use dispatch::{
     DispatchAction, DispatchCommand, DispatchDelivery, DispatchParty, DispatchQueue,
-    DispatchSubmission, TrialAction, TrialInput, TrialReceipt, TrialTarget,
+    DispatchSubmission,
 };
 mod employee_profiles;
 use employee_keys::{
@@ -62,8 +60,6 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
         dispatch::list,
         dispatch::sync,
         dispatch::delivery,
-        dispatch::get_trial,
-        dispatch::put_trial,
         launch::draft,
         launch::confirm,
         launch::cancel,
@@ -84,10 +80,6 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
         DispatchQueue,
         DispatchDelivery,
         DispatchSubmission,
-        TrialAction,
-        TrialInput,
-        TrialTarget,
-        TrialReceipt,
         blueprint::Dispatch,
         ProfileEdit,
         ProfileHistory,
@@ -124,12 +116,11 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
 )]
 pub(crate) struct CompanyApi;
 
-// verus-boundary 12397f3227ebb413bc9978cc72b946382f09b32974be03f6196bd80cad0ce8e7 Registers the directory, scoped company and idempotent binding resources on Axum.
+// verus-boundary 9f925d04fa488f4e3da5db6c8615e5697d540628cf5ecd0e83794c648105db9f Registers the directory, scoped company and idempotent binding resources on Axum.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/companies/{organization}/dispatches", get(dispatch::list).put(dispatch::sync))
         .route("/api/v1/companies/{organization}/dispatches/{key}/delivery", get(dispatch::delivery))
-        .route("/api/v1/companies/{organization}/dispatches/{key}/test-channel", get(dispatch::get_trial).put(dispatch::put_trial))
         .route(
             "/api/v1/companies/{organization}/launch",
             get(launch::get_launch).put(launch::draft),
@@ -183,8 +174,6 @@ pub fn routes() -> Router<App> {
         )
         .layer(axum::extract::DefaultBodyLimit::max(4096))
         .merge(backends::routes())
-        .merge(operations::routes())
-        .merge(procurement::routes())
         .merge(skills::routes())
         .merge(chart::routes())
         .merge(departments::routes())
@@ -682,52 +671,6 @@ async fn report_member(app: &App, account: &CompanyAccount, org: &str) -> Result
         role,
         company: record.company(),
     })
-}
-
-// verus-boundary d76e118bb68faf79122c82b5c9b41721820134330934f4a6e323d336d6133319 Replaces the exact tenant's observed revision under the caller's transaction. After a definite collision, waits at most once for visibility. Only the caller's fresh majority read can confirm a receipt.
-async fn stage_supply(
-    store: &store::Store,
-    session: &mut mongodb::ClientSession,
-    journal: &str,
-    id: &Document,
-    old: i64,
-    row: Document,
-) -> Result<bool> {
-    let written = store
-        .db
-        .collection::<Document>(journal)
-        .replace_one(doc! {"_id":id,"revision":old}, row)
-        .upsert(old == 0)
-        .session(session)
-        .await;
-    match written {
-        Ok(w) => {
-            #[cfg(test)]
-            supply_staged().await;
-            Ok(w.modified_count == 1 || w.upserted_id.is_some())
-        }
-        Err(e) if store::duplicate_key(&e) || e.contains_label("TransientTransactionError") => {
-            // A competing insert or replacement may have locked the row without
-            // committing yet. Neither a change event nor a timeout is a receipt.
-            let rows = store.durable_collection(journal);
-            let _ = tokio::time::timeout(std::time::Duration::from_millis(500), async {
-                let mut events = rows.watch().pipeline(vec![
-                    doc! {"$match":{"documentKey._id":id,"operationType":{"$in":["insert","replace"]}}},
-                    doc! {"$project":{"operationType":1}},
-                ]).await?;
-                let existing = rows.find_one(doc!{"_id":id}).projection(doc!{"revision":1}).await?;
-                let current = existing.as_ref().and_then(|row| row.get_i64("revision").ok()).unwrap_or_default();
-                if current == old {
-                    #[cfg(test)]
-                    let _ = SUPPLY_CONTENDED.try_with(|signal| signal.notify_one());
-                    events.try_next().await?;
-                }
-                Ok::<_,mongodb::error::Error>(())
-            }).await;
-            Ok(false)
-        }
-        Err(error) => Err(error.into()),
-    }
 }
 
 #[cfg(test)]
