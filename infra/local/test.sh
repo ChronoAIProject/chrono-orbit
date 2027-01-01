@@ -1,5 +1,65 @@
 #!/bin/sh
 set -eu
+(
+    . infra/local/restore-guild.sh
+    . infra/local/restore-ledger.sh
+    clock_gate 0 0
+    clock_gate 300 3600
+    for times in '301 1' '1 3601' '-1 1' '1 -1'; do
+        if clock_gate $times; then exit 1; fi
+    done
+    fixture_status DELETE 204
+    if fixture_status DELETE 200 || fixture_status POST 204; then exit 1; fi
+    mock_package amd64
+    [ "$package" = guild-mock-v1.0.0-linux-x86_64 ]
+    mock_package arm64
+    [ "$package" = guild-mock-v1.0.0-linux-arm64 ]
+    if mock_package unknown 2>/dev/null; then exit 1; fi
+    docker() {
+        case "$*" in
+            'inspect --format {{.Id}} orbit.restore={{index .Config.Labels "orbit.restore"}} {{.HostConfig.NetworkMode}} unique')
+                echo "$identity"
+                return "$inspect_rc" ;;
+            'stop -t 5 unique') actions="${actions}stop"; return "$stop_rc" ;;
+            'rm -v unique') actions="${actions}remove" ;;
+            *) return 99 ;;
+        esac
+    }
+    inspect_rc=0 stop_rc=0
+    for identity in 'other orbit.restore=A none' 'unique orbit.restore=B none' 'unique orbit.restore=A bridge'; do
+        actions=''
+        if retire_database unique orbit.restore=A; then exit 1; fi
+        [ -z "$actions" ]
+    done
+    identity='unique orbit.restore=A none'
+    inspect_rc=124
+    if retire_database unique orbit.restore=A; then exit 1; fi
+    [ -z "$actions" ]
+    inspect_rc=0 stop_rc=1
+    if retire_database unique orbit.restore=A; then exit 1; fi
+    [ "$actions" = stop ]
+    stop_rc=0 actions=''
+    retire_database unique orbit.restore=A
+    [ "$actions" = stopremove ]
+    node=unique
+    guild_image=production
+    docker() {
+        case "$*" in
+            'run --rm -i --pull never --platform linux/amd64 --network container:unique --memory 384m --memory-swap 384m --cpus 1 --cap-drop ALL --read-only -e GUILD_MONGODB_URL -e GUILD_MONGODB_DATABASE -e GUILD_MASTER_KEYS production erasures apply')
+                IFS= read -r input
+                [ "$input" = partial ] || return 97
+                echo 'the list does not end with the number of its erasures' >&2
+                return "$rc" ;;
+            *) return 98 ;;
+        esac
+    }
+    for rc in 1 124; do
+        status=0
+        actual=$(printf '%s\n' partial | guild_tool erasures apply 2>&1) || status=$?
+        [ "$status" = "$rc" ] && [ "$actual" = 'the list does not end with the number of its erasures' ] || exit 1
+    done
+    echo 'Restore clock boundaries, Guild input, refusal and timeout checks passed.'
+)
 . infra/local/ports.sh
 . infra/local/guild.sh
 . infra/local/guild-order.sh

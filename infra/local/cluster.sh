@@ -2,6 +2,7 @@
 set -eu
 umask 077
 case ${1:-up} in
+    restore-drill) exec sh infra/local/restore.sh ;;
     lab-selftest)
         sh infra/local/lab/test.sh
         sh infra/local/lab/identity/test.sh
