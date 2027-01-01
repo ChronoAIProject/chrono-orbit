@@ -537,7 +537,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   const exact = selection.hash.startsWith('#record-')
   const view = views.find(v => v.key === selection.key) ?? (exact ? undefined : views[0])
   const recordId = (v: StudioView, id: string) => 'record-' + v.version + '-' + id
-  const missingRecord = exact && view?.rows.filter(r => '#' + recordId(view, r.id) === selection.hash).length !== 1
+  const located = (v: StudioView,id: string) => '#' + recordId(v,id) === selection.hash
+  const missingRecord = exact && view?.rows.filter(r => located(view,r.id)).length !== 1
   // A journal link may point inside a view that has not mounted yet. Focus only
   // a single matching row in the requested publication, including on reload.
   useEffect(() => {
@@ -545,7 +546,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     const row = document.getElementById(selection.hash.slice(1))
     if (!row || !content.current?.contains(row)) return
     row.focus({preventScroll: true})
-    row.scrollIntoView({block: 'center', inline: 'nearest'})
+    row.scrollIntoView({block: 'start', inline: 'nearest'})
   }, [selection, exact, missingRecord])
   const mine = data.workflows.runs.filter(r => r.author === subject && r.work).reverse()
   const layout = view && studioLayout(view)
@@ -780,7 +781,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       : <section key={view.key}>
         <header className="desk-caption">{home && <h2>{view.object.label}</h2>}<small title={view.key}>{layout && 'OpenUI · '}{t.workRecord} · {view.rows.length}</small></header>
         {!home && <RecordComparison key={JSON.stringify([view.version,subject,company?.organizationId])}
-          view={view} t={t} initial={view.rows.find(r=>'#'+recordId(view,r.id)===selection.hash)?.id ?? ''}
+          view={view} t={t} initial={view.rows.find(r=>located(view,r.id))?.id ?? ''}
           locate={id=>select(view.key,'#'+recordId(view,id))}/>}
         {layout === null && <p role="status" className="bp-problems">{t.studioFallback}</p>}
         {(!view.actions.length || view.actions.some(a => !a.spec.fromWorkflow)) &&
@@ -808,7 +809,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
             <table><thead><tr><th>{t.workRecord}</th>
               {layout.slots.map(({field}) => <th key={field.key} scope="col">{field.label}</th>)}
             </tr></thead><tbody>
-              {view.rows.slice().reverse().map(row => row.values && <tr key={row.id} id={recordId(view, row.id)} tabIndex={-1}>
+              {view.rows.slice().reverse().map(row => row.values && <tr key={row.id} id={recordId(view, row.id)} tabIndex={-1}
+                className={located(view,row.id) ? 'is-located' : undefined}>
                 <th scope="row"><a href={'#actions-' + row.id}>{row.id.slice(-6)} ↘</a></th>
                 {layout.slots.map(({field}) => <td key={field.key}>{formatField(row.values?.[field.key])}</td>)}
               </tr>)}
@@ -817,7 +819,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         {view.rows.slice().reverse().map(row => {
           const ticket = row.origin && studioTicket(row.origin, queue, company)
           const anchor = row.values && layout?.kind === 'Table' ? 'actions-' + row.id : recordId(view, row.id)
-          return <article key={row.id} id={anchor} tabIndex={-1}>
+          return <article key={row.id} id={anchor} tabIndex={-1}
+            className={selection.hash==='#'+anchor ? 'is-located' : undefined}>
             <header><small title={row.id}>{view.object.label} · {row.id.slice(-6)}</small><strong>{row.origin ? t.deskReviewed : row.state}</strong></header>
             {row.origin && row.origin.work?.artifact && <>
               <div className="desk-pair"><Portrait label={name(row.origin.work.artifact.holder)}/>{name(row.origin.work.artifact.holder)}<ArrowRight size={15}/><Portrait label={name(row.origin.work.artifact.reviewer)}/>{name(row.origin.work.artifact.reviewer)}</div>
