@@ -1,4 +1,7 @@
 {
+  "deskChoose": "选择公司，查看团队与工作进度。",
+  "deskStart": "先开办一家公司，或在「我的公司」里绑定已有组织。",
+  "deskNewCompany": "开办新公司",
   "deskCompare": "对比版本",
   "deskChanges": "组织变动",
   "deskHistoryError": "历史图暂不可用，请刷新",

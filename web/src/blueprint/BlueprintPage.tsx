@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
-import { LogIn, ShieldCheck, Building2, ChevronRight, FileDown, FileUp, GitBranch, Play, RotateCw } from 'lucide-react'
+import { LogIn, ShieldCheck, Plus, Settings2, Building2, ChevronRight, FileDown, FileUp, GitBranch, Play, RotateCw } from 'lucide-react'
 import { messages } from '../messages'
 import { signInHref } from '../account'
 import { pageHref, rememberDesk } from '../locale'
@@ -102,13 +102,17 @@ function ChooseCompany({ subject, locale, t }: { subject: string; locale: string
   }, [subject])
   if (expired) return <DeskLogin locale={locale} subject={subject}/>
   return <>
-    <p role="status">{companies === undefined ? t.loading : companies === null ? t.network : t.choose}</p>
+    <p role="status">{companies === undefined ? t.loading : companies === null ? t.network :
+      studio ? companies.length ? t.deskChoose : t.deskStart : t.choose}</p>
     {studio ? <div className="desk-directory">{companies?.map(org =>
       <a key={org.organizationId} href={org.role === 'admin'
         ? pageHref(locale, 'blueprint') + '?studio=1&organization=' + encodeURIComponent(org.organizationId)
         : pageHref(locale, 'companies') + '/' + encodeURIComponent(org.organizationId)}>
-        <Building2 size={19}/><strong>{org.company?.name}</strong><small>{org.organizationId.slice(-6)}</small><ChevronRight size={16}/>
-      </a>)}</div> :
+        <Building2 size={21}/><div><strong>{org.company?.name}</strong>
+          <small>{messages(locale,'companies')[org.role]} · {org.organizationId.slice(-6)}</small></div><ChevronRight size={16}/>
+      </a>)}
+      {companies && <a className="desk-add" href={pageHref(locale, 'companies') + '?open=1'}><Plus size={21}/>{t.deskNewCompany}</a>}
+    </div> :
     <ul>{companies?.map(org => <li key={org.organizationId}>
       <strong>{org.company?.name}</strong> · <code>{org.organizationId}</code>
       <div className="company-actions">
@@ -121,7 +125,8 @@ function ChooseCompany({ subject, locale, t }: { subject: string; locale: string
         </>}
       </div>
     </li>)}</ul>}
-    <a className="company-link" href={pageHref(locale, 'companies')}>{messages(locale, 'companies').title}</a>
+    <div className="bp-toolbar"><a className="company-link" href={pageHref(locale, 'companies')}><Settings2 size={16}/>{messages(locale, 'companies').title}</a>
+      {studio && <a href={pageHref(locale,'discussions')}>{messages(locale,'shell').discussions}</a>}</div>
   </>
 }
 

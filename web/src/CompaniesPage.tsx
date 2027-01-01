@@ -1,6 +1,6 @@
 import { BudgetPanel } from './BudgetPanel'
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, Building2, ChevronRight, Plus, RefreshCw } from 'lucide-react'
+import { ArrowLeft, Building2, ChevronDown, ChevronRight, LayoutDashboard, Network, Plus, RefreshCw, ShieldCheck, Wallet } from 'lucide-react'
 import { signInHref } from './account'
 import type { BrowserAccount } from './useBrowserAccount'
 import { bindingReceipt, CompanyError, companyOpening, listCompanies, pendingBinding, pendingKey, readCompany, readCompanyService, validOpeningName } from './companies'
@@ -134,7 +134,7 @@ function OpeningPanel({ directory, locale, t, reload }: {
   const [unsaved, setUnsaved] = useState<OpeningInput>()
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
-  const [expanded, setExpanded] = useState(!directory.organizations.length && !rows.length)
+  const [expanded, setExpanded] = useState(new URLSearchParams(location.search).get('open') === '1' || (!directory.organizations.length && !rows.length))
   const pending = rows.some(row => row.state === 'pending')
   const current = useRef<AbortController | null>(null)
   useEffect(() => () => current.current?.abort(), [])
@@ -190,7 +190,7 @@ function OpeningPanel({ directory, locale, t, reload }: {
       <label htmlFor="new-organization">{t.newName}</label>
       <p>{t.draftHint}</p>
       <div className="company-actions">
-        <input id="new-organization" value={name} required readOnly={busy || !!unsaved} onChange={event => setName(event.target.value)} />
+        <input autoFocus={new URLSearchParams(location.search).get('open') === '1'} id="new-organization" value={name} required readOnly={busy || !!unsaved} onChange={event => setName(event.target.value)} />
         <button className="primary-button" disabled={busy}>{unsaved ? t.repeat : t.saveDraft}</button>
       </div>
       {unsaved && <code>{unsaved.requestId}</code>}
@@ -220,9 +220,12 @@ function needsReceipt(issuer: string, subject: string, id: string) {
 
 function Directory({ directory, locale, t, reload }: { directory: CompanyDirectory; locale: string; t: Copy; reload: () => void }) {
   const base = pageHref(locale, 'companies')
+  const opening = new URLSearchParams(location.search).get('open') === '1'
+  const form = <OpeningPanel directory={directory} locale={locale} t={t} reload={reload} />
   return <>
     <h1>{t.title}</h1>
     <p>{directory.organizations.length ? t.choose : t.empty}</p>
+    {opening && form}
     <ul className="company-list">
       {directory.organizations.map(org => {
         const { organizationId: id, organizationName: label, company } = org
@@ -244,24 +247,50 @@ function Directory({ directory, locale, t, reload }: { directory: CompanyDirecto
           : <div>{content}</div>}</li>
       })}
     </ul>
-    <OpeningPanel directory={directory} locale={locale} t={t} reload={reload} />
+    {!opening && form}
   </>
 }
 
-function CompanyWorkspace({ company, t, locale, recheck }: {
-  company: CompanyDetail; t: Copy; locale: string; recheck: (error: unknown) => void
+function CompanyWorkspace({ company, t, locale, recheck, reload }: {
+  company: CompanyDetail; t: Copy; locale: string; recheck: (error: unknown) => void; reload: () => void
 }) {
+  const admin = company.role === 'admin'
+  const blueprint = pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(company.organizationId)
+  const [readBudget, setReadBudget] = useState(false)
   return <section className="company-detail">
-    <h1>{company.company.name}</h1>
-    <dl>
+    <div className="company-heading">
+      <div><h1>{company.company.name}</h1><small>{t[company.role]}</small></div>
+      {admin && <div className="company-actions">
+        <a className="company-link" href={blueprint}><Network size={16}/>{messages(locale,'blueprint').open}</a>
+        <a className="primary-button" href={blueprint + '&studio=1'}><LayoutDashboard size={16}/>{messages(locale, 'blueprint').studioTitle}</a>
+      </div>}
+    </div>
+    <div className="company-modules">
+    {admin && <>
+      <ChartPanel company={company} t={t} reload={reload} />
+      <EmployeeKeys company={company} t={t} reload={reload}
+        renderEmployee={employee => <EmployeeProfile employee={employee} t={t} reload={reload} />} />
+      <DepartmentsPanel company={company} t={t} reload={reload} />
+      <DispatchPanel company={company} t={t} reload={reload} />
+      <StaffingPanel company={company} t={t} reload={reload} />
+      <LaunchPanel company={company} t={t} reload={reload} />
+    </>}
+    <details className="employee-keys" onToggle={e => {
+      if (e.target === e.currentTarget && e.currentTarget.open) setReadBudget(true)
+    }}>
+      <summary><Wallet size={19}/>{messages(locale,'budget').title}<ChevronDown size={18}/></summary>
+      {readBudget && <BudgetPanel company={company} locale={locale} recheck={recheck} />}
+    </details>
+    <details className="employee-keys">
+      <summary><ShieldCheck size={19}/>NyxID · {t.checkService}<ChevronDown size={18}/></summary>
+      <dl>
       <div><dt>{t.organization}</dt><dd><code>{company.organizationId}</code></dd></div>
       <div><dt>{t.role}</dt><dd>{t[company.role]}</dd></div>
       <div><dt>{t.issuer}</dt><dd>{company.issuer}</dd></div>
-    </dl>
-    {company.role === 'admin' && <a className="company-link"
-      href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(company.organizationId)}>
-      {messages(locale, 'blueprint').open}</a>}
-    <BudgetPanel company={company} locale={locale} recheck={recheck} />
+      </dl>
+      <ServiceCheck company={company} t={t} reload={reload} />
+    </details>
+    </div>
   </section>
 }
 
@@ -358,16 +387,7 @@ function CompanyView({ locale, subject, t, id, bind, recheck }: Context & { id: 
   return <>
     <CompanyToolbar locale={locale} t={t} id={id} reload={reload} />
     {error ? <Notice code={error} locale={locale} t={t} />
-      : company ? <><CompanyWorkspace company={company} t={t} locale={locale}
-          recheck={recheck} />
-        {company.role === 'admin' && <EmployeeKeys company={company} t={t} reload={reload}
-          renderEmployee={employee => <EmployeeProfile employee={employee} t={t} reload={reload} />} />}
-        {company.role === 'admin' && <LaunchPanel company={company} t={t} reload={reload} />}
-        {company.role === 'admin' && <ChartPanel company={company} t={t} reload={reload} />}
-        {company.role === 'admin' && <DepartmentsPanel company={company} t={t} reload={reload} />}
-        {company.role === 'admin' && <DispatchPanel company={company} t={t} reload={reload} />}
-        {company.role === 'admin' && <StaffingPanel company={company} t={t} reload={reload} />}
-        <ServiceCheck company={company} t={t} reload={reload} /></>
+      : company ? <CompanyWorkspace company={company} t={t} locale={locale} recheck={recheck} reload={reload} />
       : !directory ? <p role="status">{t.loading}</p>
       : !id ? <Directory directory={directory} locale={locale} t={t} reload={reload} />
       : !org || org.role !== 'admin' ? <Notice code="denied" locale={locale} t={t} />
