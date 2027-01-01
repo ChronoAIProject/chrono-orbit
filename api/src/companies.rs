@@ -16,6 +16,7 @@ pub(crate) mod backends;
 pub(crate) mod chart;
 pub(crate) mod departments;
 mod launch;
+pub(crate) mod procurement;
 pub(crate) mod skills;
 pub(crate) mod staffing;
 use launch::{
@@ -121,7 +122,7 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
 )]
 pub(crate) struct CompanyApi;
 
-// verus-boundary 3879131beb71adb737fc254e57b81bcfa8a6116f9d8c7c3e89c82e6787d23aaa Registers the directory, scoped company and idempotent binding resources on Axum.
+// verus-boundary d6b809ea417db2490d3d7b045c2dfd99c001adf496a6b06db7b23dea38e28f5a Registers the directory, scoped company and idempotent binding resources on Axum.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/companies/{organization}/dispatches", get(dispatch::list).put(dispatch::sync))
@@ -180,6 +181,7 @@ pub fn routes() -> Router<App> {
         )
         .layer(axum::extract::DefaultBodyLimit::max(4096))
         .merge(backends::routes())
+        .merge(procurement::routes())
         .merge(skills::routes())
         .merge(chart::routes())
         .merge(departments::routes())

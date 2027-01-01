@@ -1,3 +1,4 @@
+import { pendingPurchase, procurement, bidRequest, PurchaseRejected } from './procurement.ts'
 import { capacityRecovery, readCapacity, scheduleCapacity } from './capacity.ts'
 import { checkSkill, readManifest } from './skills.ts'
 import { employeeBackend, capabilities } from './backends.ts'
@@ -673,4 +674,48 @@ test('capacity binds forecast, edition, period, available quantity, actor and ex
   }
   const abort = new AbortController()
   await assert.rejects(readCapacity(data, 2027, abort.signal, async () => { abort.abort(); return Response.json(view) }))
+})
+
+test('procurement preserves quote versions and never drops an uncertain command across remounts', async () => {
+  const suppliers = ['a', 'b'].map((id, index) => ({ revision: index + 1, profile: { id, qualification: 'file', until: 2100000000, payee: 'reference', related: false } }))
+  const book = { issuer, subject, organizationId: a, revision: 0, history: [], orders: [], suppliers }
+  const dataSet = new FormData()
+  for (let i = 0; i < 2; i++) {
+    dataSet.append('version', String(i + 1))
+    dataSet.set('unit' + i, String(i + 4))
+    dataSet.set('freight' + i, '1')
+    dataSet.set('until' + i, '2028-01-01T00:00')
+    dataSet.set('quote' + i, 'q' + i)
+  }
+  for (const [k, v] of Object.entries({ id: 'press', item: 'paper', period: '202701', quantity: '100', project: 'sample', department: 'plant', currency: 'USD' })) dataSet.set(k, v)
+  const change = bidRequest(dataSet, book)
+  assert.ok(change.kind === 'request')
+  assert.deepEqual(change.need.quotes.map(q => [q.version, q.supplier, q.unitMinor + q.freightMinor]), [[1, 'a', 5], [2, 'b', 6]])
+  dataSet.append('version', '1')
+  assert.throws(() => bidRequest(dataSet, book))
+  const input = { issuer, subject, organizationId: a, requestId, expectedRevision: 0, change }
+  const records = new Map<string, string>()
+  const storage = { getItem: (k: string) => records.get(k) ?? null, setItem: (k: string, v: string) => records.set(k, v), removeItem: (k: string) => records.delete(k) }
+  const restore = () => pendingPurchase(data, storage)
+  restore().save(input)
+  assert.equal(pendingPurchase({ ...data, subject: b }, storage).read(), undefined)
+  assert.throws(() => restore().save({ ...input, requestId: b }))
+  const receipt = { input, revision: 1, heldMinor: 0, payableMinor: 0 }
+  const confirmed = { ...book, revision: 1, history: [receipt] }
+  const get = (response: unknown): typeof fetch => async (url, init) => {
+    assert.equal(url, '/api/v1/companies/' + a + '/procurement')
+    if (init?.method === 'POST') {
+      assert.deepEqual(JSON.parse(String(init.body)), input)
+      return Response.json(receipt)
+    }
+    return Response.json(response)
+  }
+  for (const wrong of [book, { ...confirmed, organizationId: b }, { ...confirmed, subject: b },
+    { ...confirmed, history: [{ ...receipt, input: { ...input, requestId: a } }] }]) {
+    await assert.rejects(procurement(data, signal, restore().read(), get(wrong)))
+  }
+  await assert.rejects(procurement(data, signal, input, async () => Response.json({}, { status: 403 })), PurchaseRejected)
+  assert.deepEqual(await procurement(data, signal, restore().read(), get(confirmed)), confirmed)
+  restore().clear(input)
+  assert.equal(restore().read(), undefined)
 })

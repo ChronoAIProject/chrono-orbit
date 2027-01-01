@@ -273,6 +273,8 @@ export function blueprintClient(subject: string, organization: string, signal: A
     return view
   }
   return {
+    integrity:(year:number)=>annual<IntegrityView>('/integrity',year),
+    commitIntegrity:(key:string,cmd:IntegrityCommand)=>send<Receipt>('/integrity',cmd,key),
     improvement:(year:number)=>annual<ImprovementView>('/improvement',year),
     improve:(key:string,cmd:ImprovementCommand)=>send<Receipt>('/improvement',cmd,key),
     measure:(cmd:ImprovementCommand)=>send<Measure>('/improvement/preview',cmd),
@@ -811,3 +813,49 @@ type Experiment={stamp:JournalStamp;order:TrialOrder;run:string;dispatch:string;
 export type ImprovementCase={year:number;target:RevenueGoal;rule:MeasureRule;baseline:Measure;rounds:Experiment[]}
 type TrialStatus={key:string;escalatedAt:number|null;ready:boolean;report:{key:string;ticket:string;state:string;evidence:string}|null;executedAt:number|null;failed:boolean}
 export type ImprovementView=AnnualView&{canOpen:boolean;canReview:boolean;targets:RevenueGoal[];cases:ImprovementCase[];jobs:TrialStatus[]}
+
+export type ConcernKind='report'|'conflict'|'gift'|'thirdParty'
+export type Treatment='avoid'|'reduce'|'transfer'|'accept'
+type ObligationInput={key:string;region:string;business:string;source:string;from:number;until:number;position:string;control:string;evidence:string;cycle:number;impact:number;likelihood:number}
+type RiskNote={stamp:JournalStamp;evidence:string}
+type AuditResult={record:RiskNote;passed:boolean}
+export type ControlRisk={
+ obligation:ObligationInput;registered:JournalStamp
+ assessments:{record:RiskNote;applicable:boolean|null;appetite:number}[]
+ decisions:{record:RiskNote;treatment:Treatment;residual:number;until:number}[]
+ executions:RiskNote[]
+ audits:{population:number[];selected:number;result:AuditResult;repairs:RiskNote[];retests:AuditResult[]}[]
+ closures:RiskNote[]
+}
+export type IntegrityView=AnnualView&{
+ roles:('handle'|'approve'|'review')[];intake:ConcernKind[]
+ risks:{risk:ControlRisk;state:string}[]
+ inbox:{submission:RiskNote;handler:string;category:ConcernKind;finding:{record:RiskNote;risk:string}|null}[]
+}
+export type IntegrityAction=
+ | {kind:'register';obligation:ObligationInput}
+ | {kind:'assess';key:string;applicable:boolean|null;appetite:number;evidence:string}
+ | {kind:'respond';key:string;treatment:Treatment;residual:number;until:number;evidence:string}
+ | {kind:'execute'|'repair'|'close';key:string;evidence:string}
+ | {kind:'sample';key:string;selected:number;passed:boolean;evidence:string}
+ | {kind:'retest';key:string;passed:boolean;evidence:string}
+ | {kind:'submit';category:ConcernKind;handler:string;evidence:string}
+ | {kind:'resolve';submission:number;category:ConcernKind;key:string;evidence:string}
+export type IntegrityCommand={year:number;edition:number;expectedRevision:number;action:IntegrityAction}
+
+export function integrityAction(f:FormData):IntegrityAction {
+ const value=(key:string)=>String(f.get(key)??'').trim()
+ const time=(key:string)=>Date.parse(value(key)+'Z')/1000
+ const key=value('key'),evidence=value('evidence'),kind=value('kind')
+ switch(kind){
+  case 'register':return {kind,obligation:{key,evidence,region:value('region'),business:value('business'),source:value('source'),position:value('position'),control:value('control'),from:time('from'),until:time('until'),cycle:Number(value('cycle')),impact:Number(value('impact')),likelihood:Number(value('likelihood'))}}
+  case 'submit':return {kind,handler:value('handler'),category:value('category') as ConcernKind,evidence}
+  case 'resolve':return {kind,key,category:value('category') as ConcernKind,submission:Number(value('submission')),evidence}
+  case 'assess':return {kind,key,evidence,applicable:value('applicable')==='unknown'?null:value('applicable')==='yes',appetite:Number(value('appetite'))}
+  case 'respond':return {kind,key,evidence,treatment:value('treatment') as Treatment,residual:Number(value('residual')),until:time('until')}
+  case 'sample':return {kind,key,evidence,selected:Number(value('selected')),passed:value('passed')==='yes'}
+  case 'retest':return {kind,key,evidence,passed:value('passed')==='yes'}
+  case 'repair':case 'execute':case 'close':return {kind,key,evidence}
+  default:throw new BlueprintError('risk_pending',422)
+ }
+}

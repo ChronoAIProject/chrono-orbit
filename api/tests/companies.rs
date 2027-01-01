@@ -22,6 +22,8 @@ mod launch;
 mod memory;
 #[path = "performance.rs"]
 mod performance;
+#[path = "procurement.rs"]
+mod procurement;
 #[path = "skills.rs"]
 mod skills;
 #[path = "staffing.rs"]
@@ -138,7 +140,16 @@ struct Authority {
 }
 
 fn subject(h: &HeaderMap) -> &'static str {
-    if h["authorization"] == format!("Bearer {}", grant(ISSUER, GUEST)) {
+    // Synthetic provider only. Resolve both types of grant to the subject used by the test signer.
+    let delegated = h["authorization"]
+        .to_str()
+        .ok()
+        .and_then(|t| t.split('.').nth(1))
+        .and_then(|p| B64.decode(p).ok())
+        .and_then(|v| serde_json::from_slice::<Value>(&v).ok());
+    if h["authorization"] == format!("Bearer {}", grant(ISSUER, GUEST))
+        || delegated.is_some_and(|c| c["delegated"] == true && c["sub"] == GUEST)
+    {
         GUEST
     } else {
         FOUNDER
@@ -155,10 +166,10 @@ async fn authority(state: Arc<Mutex<Authority>>) -> MockServer {
         .merge(employee_keys::routes(state))
         .route("/keys", get(jwks))
         .route("/oauth/userinfo", get(move |h: HeaderMap| async move { Json(json!({"sub":subject(&h)})) }))
-        .route("/api/v1/users/me", get(move || {
+        .route("/api/v1/users/me", get(move |h:HeaderMap| {
             let active = !profile.lock().unwrap().inactive;
             async move {
-                Json(json!({"id":FOUNDER,"user_type":"person","is_active":active,
+                Json(json!({"id":subject(&h),"user_type":"person","is_active":active,
                     "email":"founder@example.test","email_verified":true,"mfa_enabled":true,
                     "has_password":false,"is_admin":false,"is_operator":false,"role":"user",
                     "created_at":"then","updated_at":"now",
@@ -252,11 +263,12 @@ async fn authority(state: Arc<Mutex<Authority>>) -> MockServer {
 }
 
 async fn replica(server: &MockServer, db: &str) -> App {
+    replica_at(server, db, std::env::var("TEST_MONGODB_URI").unwrap()).await
+}
+
+async fn replica_at(server: &MockServer, db: &str, uri: String) -> App {
     let mut env = settings();
-    env.insert(
-        "MONGODB_URI".into(),
-        std::env::var("TEST_MONGODB_URI").unwrap(),
-    );
+    env.insert("MONGODB_URI".into(), uri);
     env.insert("MONGODB_DATABASE".into(), db.into());
     env.insert("NYXID_ORG_ID".into(), OUTSIDE.into());
     env.insert("NYXID_SERVICE_ID".into(), "test-service".into());

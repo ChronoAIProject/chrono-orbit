@@ -615,3 +615,36 @@ assign 选择有效订单与已发布的手动流程，brief 只带该版义务�
 | 5 | frontend-design、app-frameworks、openchrono:verify | 双语表单与代理发现，按原键恢复。真实对手授权、外部履约、故障切换和生产仍待验 |
 
 verify.blueprint 的 rate_terms、price_round、priced_total、offer_chain、order_allowed、signed_order、obligation_live 证明相应判断。序列化、授信配置、签名库、时间、取数和网络仍需行为测试。
+
+## #71 风险控制、独立复测与保密分派
+
+最小反例是一次失败的抽检被原执行人自己改成成功，或管理者从公共快照还原举报人。参考 [COSO 内控框架](https://www.coso.org/internal-control) 的控制活动和持续监督、[FRC 治理准则](https://www.frc.org.uk/library/standards-codes-policy/corporate-governance/uk-corporate-governance-code/) 的独立审查和 [NIST AI RMF](https://www.nist.gov/itl/ai-risk-management-framework) 的风险处置。条款、适用期、证据与风险偏好由本公司提供，系统无法替监管者确认其真实性。
+
+```text
+浏览器 / NyxID 代理 --> 当前成员 + #40 生效章程 + #42 个人授权链
+  | integrity 年度 Handle 登记义务、岗位、控制及执行原件
+  | Approve 核定适用性和风险上限，Review 独立抽检留存总体
+  +-- 失效 --> 指定原责任人整改 --> 独立复测 --> 失败则再整改
+  +-- 处置后在限额内 + 当前抽检通过 --> Approve 销项
+  |     +-- 到期、证据过期或新增执行 --> 重新评估
+  | confidence 年度和类别 Handle --> 本类别具名 Review 办理
+  +-- 未指派、授权失效或仅有管理权限 --> 不返回受限材料
+
+独立年度账本 --> 按所属签发方、组织、年度和原键核对
+  +-- 换章竞争或原键异输入 --> 拒绝，保留原件
+  +-- 写入确认丢失 --> 以原输入和原键在有效授权下恢复回执
+```
+
+沿用现有 Summer 组件和 MongoDB 版本条件写。chrono-kameo-es v0.7.0 示例的可重建榜单和内存会话不能保存保密原件，订单示例的期望版本及命令回执适合此处的恢复语义。沿用本应用的原生驱动处理跨文档竞争，无队列、缓存或外发。合成 MongoDB 8.0.23 实验显示同值写不会排斥并发投票。在同一事务中条件变更且复原蓝图版本，独立写入受限集合，避免覆盖其他字段。变更流会观察到两次版本更新，外部身份服务与 MongoDB 不构成分布式事务。
+
+每个业务年度由个人授权的 objects 包含年度，例如 2027。confidence 同时要求年度和具体类别，如 `2027:report`、`2027:conflict`、`2027:gift`、`2027:thirdParty`。受理人须由章程直接具名，提交从会话确定报告人。受理人读回和办理时重新核验成员身份，关联销项还需同年度 integrity 的 Review。路由不代替接收回执。只在受限记录保留原文与单向引用。履职记录中的 position 是责任岗位说明，不授权。评分为影响与概率各 1 至 5 的乘积，个人授权额度限制可核准的评分和风险偏好。到期以服务端时间在读写时重算，未安排外部通知。
+
+| 原项 | 技能与实际判定 | 隔离验证 |
+| --- | --- | --- |
+| 1 | prd-development、openchrono:architect 对应 obligation_period、control_execution、set_appetite | 先未知，再确认适用。记录来源、时段、岗位、控制、证据与执行总体，拒绝失效区间 |
+| 2 | openchrono:implement 对应 treatment_allowed、risk_response、treatment_state、control_fresh | 同一风险避免、降低、转移、限时接受，超限拒绝。到期秒重评，证据失效升级 |
+| 3 | openchrono:interrogate、verify 对应 independent_sample、repair_state、repair_due、exception_retest、control_effective、risk_closure | 总体 12、13 抽 12，执行人自审失败，例外复测失败后再修，再独立复测通过方可销项 |
+| 4 | app-frameworks、interrogate 对应 integrity_mandate、confidential_recipient | 四类只入 orbitIntegrity，指派人双端同值，普通管理员、通用快照和通用操作索引不可读，移除指派判定的变异被拒 |
+| 5 | openchrono:verify、deploy-local、ship-change 对应 revision_guard 及 blueprint_integrity 两个 MongoDB 用例 | GET 和 POST blueprint/integrity 对应 getOrbitIntegrity、commitOrbitIntegrity。合成签名代理和浏览器会话，真实副本集写冲突、失败中止、同键恢复、过期授权拒绝。Chrome 回放历史和 403 清屏。真实 NyxID、切主和生产未验 |
+
+已有 verify.blueprint 严格证明根承载上述判断，数据库、Serde、时钟、授权路径展开与界面以源码摘要及行为用例核验。隔离边界是应用授权和独立集合，数据库运维权限和存储介质加密由部署负责。

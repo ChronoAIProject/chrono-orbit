@@ -3878,3 +3878,431 @@ async fn blueprint_sales_requires_exact_current_bilateral_evidence() {
     expect(&app, M::POST, &url, &keyed(web(), "no-grant"), seal, 403).await;
     app.store.db.drop().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_integrity_confidential_scopes_and_independent_retest() {
+    use crate::blueprint::integrity_tests::{mandates, obligation};
+    let (app, _provider, role, _, _, _) = bound(
+        std::env::var("TEST_MONGODB_STREAM_URI")
+            .or_else(|_| std::env::var("TEST_MONGODB_URI"))
+            .unwrap(),
+    )
+    .await;
+    let path = annual_path(&app, "getOrbitIntegrity", "commitOrbitIntegrity", None).await;
+    let root = path.trim_end_matches("/integrity");
+    let url = format!("{path}?year=2027");
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let check = || browser(&app, CHECK, Some("check".into()));
+    let audit = || browser(&app, REVIEWER, Some("review".into()));
+    let peer = || proxy_as(REVIEWER, now() + 60);
+    let command = |rev: i64, action: Value| json!({"year":2027,"edition":4,"expectedRevision":rev,"action":action});
+    for h in [web(), proxy()] {
+        expect(&app, M::GET, &url, &h, Value::Null, 403).await;
+    }
+    annual_foundation(&app, mandates()).await;
+    let original = expect(&app, M::GET, root, &web(), Value::Null, 200).await;
+    let secret = "synthetic restricted ref 751";
+    let report = |category: &str, handler: &str| json!({"kind":"submit","category":category,"handler":handler,"evidence":secret});
+    for h in [web(), proxy()] {
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(h, "admin"),
+            command(0, report("report", REVIEWER)),
+            403,
+        )
+        .await;
+    }
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(check(), "wrong"),
+        command(0, report("report", ACCOUNT)),
+        403,
+    )
+    .await;
+    for (i, kind) in ["report", "conflict", "gift", "thirdParty"]
+        .into_iter()
+        .enumerate()
+    {
+        let x = expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(check(), kind),
+            command(i as i64, report(kind, REVIEWER)),
+            200,
+        )
+        .await;
+        assert_eq!(x["revision"], i + 1);
+    }
+    for h in [web(), proxy(), check()] {
+        let v = expect(&app, M::GET, &url, &h, Value::Null, 200).await;
+        assert_eq!(v["inbox"], json!([]));
+        assert!(!v.to_string().contains(secret));
+    }
+    let assigned = expect(&app, M::GET, &url, &peer(), Value::Null, 200).await;
+    assert_eq!(
+        assigned,
+        expect(&app, M::GET, &url, &audit(), Value::Null, 200).await
+    );
+    assert_eq!(assigned["inbox"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        assigned["inbox"][0]["submission"]["stamp"]["subject"],
+        CHECK
+    );
+    assert_eq!(assigned["inbox"][0]["submission"]["evidence"], secret);
+    let at = now();
+    let first = command(4, obligation(at));
+    let ack = expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(proxy(), "obligation"),
+        first.clone(),
+        200,
+    )
+    .await;
+    assert_eq!(
+        ack,
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(web(), "obligation"),
+            first.clone(),
+            200
+        )
+        .await
+    );
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(web(), "obligation"),
+        command(4, obligation(at + 1)),
+        409,
+    )
+    .await;
+    let off = || json!({"kind":"assess","key":"breach","applicable":true,"appetite":8,"evidence":"charter 4"});
+    let respond = |kind: &str, r: u8| json!({"kind":"respond","key":"breach","treatment":kind,"residual":r,"until":at+600,"evidence":format!("response {kind}")});
+    let sample = |selected: i64, passed: bool| json!({"kind":"sample","key":"breach","selected":selected,"passed":passed,"evidence":"sampling sheet"});
+    let close = || json!({"kind":"close","key":"breach","evidence":"officer decision"});
+    let resolve = || json!({"kind":"resolve","submission":1,"category":"report","key":"breach","evidence":"independent response"});
+    let repeat = |passed: bool, evidence: &str| json!({"kind":"retest","key":"breach","passed":passed,"evidence":evidence});
+    let act = |kind: &str, e: &str| json!({"kind":kind,"key":"breach","evidence":e});
+    let mut revision = 5;
+    let mut unknown = off();
+    unknown["applicable"] = Value::Null;
+    for (step, (h, action, code, state)) in [
+        (web(), off(), 403, "unknown"),
+        (peer(), unknown, 200, "unknown"),
+        (proxy(), respond("reduce", 3), 409, "unknown"),
+        (audit(), off(), 200, "assess"),
+        (web(), respond("avoid", 1), 409, "assess"),
+        (proxy(), respond("avoid", 0), 200, "sample"),
+        (web(), respond("reduce", 10), 200, "escalate"),
+        (peer(), respond("accept", 9), 409, "escalate"),
+        (proxy(), respond("transfer", 5), 200, "sample"),
+        (web(), respond("accept", 5), 403, "sample"),
+        (audit(), respond("accept", 5), 200, "sample"),
+        (web(), act("execute", "delivery A"), 200, "sample"),
+        (proxy(), act("execute", "delivery B"), 200, "sample"),
+        (web(), sample(12, true), 409, "sample"),
+        (peer(), sample(10, true), 409, "sample"),
+        (audit(), sample(12, false), 200, "remediate"),
+        (peer(), sample(13, true), 409, "remediate"),
+        (audit(), repeat(true, "before repair"), 409, "remediate"),
+        (peer(), resolve(), 409, "remediate"),
+        (web(), act("repair", "removal A"), 200, "retest"),
+        (peer(), close(), 409, "retest"),
+        (proxy(), repeat(true, "self"), 409, "retest"),
+        (peer(), repeat(true, "removal A"), 409, "retest"),
+        (audit(), repeat(false, "still fails"), 200, "remediate"),
+        (proxy(), act("repair", "removal B"), 200, "retest"),
+        (peer(), repeat(true, "independent pass"), 200, "ready"),
+        (audit(), close(), 200, "closed"),
+        (peer(), resolve(), 200, "closed"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let x = expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(h, &format!("case-{step}")),
+            command(revision, action),
+            code,
+        )
+        .await;
+        if code == 200 {
+            revision += 1;
+            assert_eq!(x["revision"], revision)
+        }
+        let view = expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await;
+        assert_eq!(view["risks"][0]["state"], state, "step {step}");
+        assert!(!view.to_string().contains(secret));
+        assert!(!view.to_string().contains(CHECK));
+        println!("integrity step={step} status={code} revision={revision} state={state}");
+    }
+    let final_view = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
+    assert_eq!(
+        final_view,
+        expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await
+    );
+    let risk = &final_view["risks"][0]["risk"];
+    assert_eq!(risk["audits"][0]["population"], json!([12, 13]));
+    assert_eq!(risk["audits"][0]["retests"].as_array().unwrap().len(), 2);
+    crate::blueprint::integrity_tests::check_expiry(risk.clone(), at);
+    println!("integrity authorized register {final_view}");
+    let assigned = expect(&app, M::GET, &url, &peer(), Value::Null, 200).await;
+    assert_eq!(assigned["inbox"][0]["finding"]["risk"], "breach");
+    assert_eq!(
+        expect(&app, M::GET, root, &proxy(), Value::Null, 200).await,
+        original
+    );
+    let shared = app
+        .store
+        .durable_collection("orbitBlueprints")
+        .find_one(doc! {})
+        .await
+        .unwrap()
+        .unwrap();
+    for part in [
+        secret,
+        "sampling sheet",
+        "removal B",
+        "independent response",
+    ] {
+        assert!(!shared.to_string().contains(part));
+    }
+    for h in [&web as &dyn Fn() -> HeaderMap, &proxy] {
+        expect(
+            &app,
+            M::GET,
+            &url.replace(ORG, OTHER),
+            &h(),
+            Value::Null,
+            404,
+        )
+        .await;
+        expect(
+            &app,
+            M::GET,
+            &url.replace("2027", "2028"),
+            &h(),
+            Value::Null,
+            403,
+        )
+        .await;
+        expect(
+            &app,
+            M::GET,
+            &format!("{root}/operations/obligation"),
+            &h(),
+            Value::Null,
+            404,
+        )
+        .await;
+    }
+    for h in [HeaderMap::new(), proxy_until(now() - 120)] {
+        expect(&app, M::GET, &url, &h, Value::Null, 401).await;
+    }
+    *role.lock().unwrap() = "viewer";
+    for h in [web(), proxy()] {
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(h, "obligation"),
+            first.clone(),
+            403,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_integrity_revision_fence_rolls_back_and_serializes_publication() {
+    use crate::blueprint::{
+        guard_revision,
+        integrity_tests::{mandates, obligation},
+    };
+    use crate::companies::{authorize, CompanyAction};
+    let (app, _p, ..) = bound(
+        std::env::var("TEST_MONGODB_STREAM_URI")
+            .or_else(|_| std::env::var("TEST_MONGODB_URI"))
+            .unwrap(),
+    )
+    .await;
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    annual_foundation(&app, mandates()).await;
+    let member = authorize(&app, &web(), &M::GET, ORG, CompanyAction::Read)
+        .await
+        .unwrap();
+    let path = annual_path(&app, "getOrbitIntegrity", "commitOrbitIntegrity", None).await;
+    let cmd = json!({"year":2027,"edition":4,"expectedRevision":0,"action":obligation(now())});
+    let db = &app.store.db;
+    let shared = app.store.durable_collection("orbitBlueprints");
+    let filter = doc! {"_id":{"issuer":ISSUER,"organization":ORG}};
+    shared
+        .update_one(
+            filter.clone(),
+            doc! {"$set":{"future":{"vote":"unchanged"}}},
+        )
+        .await
+        .unwrap();
+    let original = shared.find_one(filter.clone()).await.unwrap().unwrap();
+    let mut first = db.client().start_session().await.unwrap();
+    first.start_transaction().await.unwrap();
+    guard_revision(&app, &member, &mut first, 4).await.unwrap();
+    let mut other = db.client().start_session().await.unwrap();
+    other.start_transaction().await.unwrap();
+    let fail = db
+        .collection::<mongodb::bson::Document>("orbitBlueprints")
+        .update_one(
+            filter.clone(),
+            doc! {"$inc":{"revision":1},"$set":{"future.vote":"other"}},
+        )
+        .session(&mut other)
+        .await
+        .unwrap_err();
+    assert!(fail.contains_label("TransientTransactionError"), "{fail:?}");
+    first.commit_transaction().await.unwrap();
+    assert_eq!(
+        shared.find_one(filter.clone()).await.unwrap().unwrap(),
+        original
+    );
+    // The revision-only transaction preserved the unknown field. Full readers must
+    // reject a future schema before authorization, even when the private book is empty.
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(web(), "future"),
+        cmd.clone(),
+        503,
+    )
+    .await;
+    assert_eq!(
+        shared.find_one(filter.clone()).await.unwrap().unwrap(),
+        original
+    );
+    let reverted=shared.update_one(doc!{"_id":{"issuer":ISSUER,"organization":ORG},"revision":4_i64,"future.vote":"unchanged"},doc!{"$unset":{"future":""}}).await.unwrap();
+    assert_eq!(reverted.modified_count, 1);
+    let original = shared.find_one(filter.clone()).await.unwrap().unwrap();
+    // Deliberately reject the second collection's write, then recover via the original key.
+    db.create_collection("orbitIntegrity")
+        .validator(doc! {"revision":{"$lt":0}})
+        .await
+        .unwrap();
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(web(), "fault"),
+        cmd.clone(),
+        503,
+    )
+    .await;
+    assert_eq!(
+        shared.find_one(filter.clone()).await.unwrap().unwrap(),
+        original
+    );
+    let private = app.store.durable_collection("orbitIntegrity");
+    assert_eq!(private.count_documents(doc! {}).await.unwrap(), 0);
+    db.run_command(doc! {"collMod":"orbitIntegrity","validator":{}})
+        .await
+        .unwrap();
+    let saved = expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(proxy(), "fault"),
+        cmd.clone(),
+        200,
+    )
+    .await;
+    assert_eq!(
+        saved,
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(web(), "fault"),
+            cmd.clone(),
+            200
+        )
+        .await
+    );
+    assert_eq!(
+        shared.find_one(filter.clone()).await.unwrap().unwrap(),
+        original
+    );
+    // A real amendment revokes the old grant before the stale write uses it.
+    let gov = format!("{}/governance", path.trim_end_matches("/integrity"));
+    let mut revoked = mandates();
+    for g in revoked["controls"]["rules"][1]["grants"]
+        .as_array_mut()
+        .unwrap()
+    {
+        g["until"] = json!(now() - 1);
+    }
+    let opens = now() + 3;
+    for (i,(h,action)) in [
+        (web(),json!({"kind":"convene","base":4,"opens":opens,"closes":now()+600,"written":true,"proposal":{"kind":"charter","document":revoked,"effectiveAt":0}})),
+        (proxy(),json!({"kind":"vote","motion":5,"principal":ACCOUNT,"choice":"yes"})),
+        (browser(&app,REVIEWER,Some("review".into())),json!({"kind":"review","motion":5,"evidence":"expire grants"})),
+        (proxy(),json!({"kind":"conclude","motion":5}))
+    ].into_iter().enumerate(){
+        if i==1 {
+            // The standing charter requires notice. Issue a single vote at opening.
+            tokio::time::sleep(std::time::Duration::from_secs(opens.saturating_sub(now()))).await;
+        }
+        expect(&app,M::POST,&gov,&keyed(h,&format!("revocation-{i}")),json!({"expectedRevision":4+i,"action":action}),200).await;
+    }
+    first.start_transaction().await.unwrap();
+    let err = guard_revision(&app, &member, &mut first, 4)
+        .await
+        .unwrap_err();
+    assert_eq!(err.0, StatusCode::CONFLICT);
+    first.abort_transaction().await.unwrap();
+    for h in [&web as &dyn Fn() -> HeaderMap, &proxy] {
+        expect(
+            &app,
+            M::GET,
+            &format!("{path}?year=2027"),
+            &h(),
+            Value::Null,
+            403,
+        )
+        .await;
+        expect(&app, M::POST, &path, &keyed(h(), "fault"), cmd.clone(), 403).await;
+    }
+    assert_eq!(
+        shared
+            .find_one(filter)
+            .await
+            .unwrap()
+            .unwrap()
+            .get_i64("revision")
+            .unwrap(),
+        8
+    );
+    assert_eq!(
+        private
+            .find_one(doc! {})
+            .await
+            .unwrap()
+            .unwrap()
+            .get_i64("revision")
+            .unwrap(),
+        1
+    );
+    println!("integrity charter 4 -> 8, race rejected, validation failure rolled back, private revision 1, expired mandate blocks both reads and replay");
+}

@@ -317,3 +317,32 @@ impl Ledger<'_> {
         }
     }
 }
+
+/// Acquire a real write conflict with concurrent edits of the charter. Requires the
+/// caller's active transaction, which must abort on any error. No replacement or
+/// private field is ever sent to the shared blueprint collection.
+// verus-boundary 7a04f3d8ef680d43a1ac8bb17f195b9072648f084a239d505ab4d719f3136485 MongoDB session writes at next_revision and its inverse, checking each driver result with revision_guard.
+pub(crate) async fn guard_revision(
+    app: &crate::App,
+    member: &crate::companies::CompanyMember,
+    session: &mut mongodb::ClientSession,
+    revision: i64,
+) -> crate::Result<()> {
+    let conflict = crate::ApiError(axum::http::StatusCode::CONFLICT, "revision_conflict");
+    let next = super::policy::next_revision(revision, revision).ok_or(conflict)?;
+    let key = super::ledger(app, member).tenant();
+    let collection = app.store.db.collection::<Document>("orbitBlueprints");
+    for (prior, fresh) in [(revision, next), (next, revision)] {
+        let result = collection
+            .update_one(
+                doc! {"_id": &key, "revision":prior},
+                doc! {"$set":{"revision":fresh}},
+            )
+            .session(&mut *session)
+            .await?;
+        if !super::policy::revision_guard(result.matched_count, result.modified_count) {
+            return Err(conflict);
+        }
+    }
+    Ok(())
+}

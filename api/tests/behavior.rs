@@ -225,6 +225,9 @@ async fn company_budget_is_discoverable_from_both_clients() {
                 .is_object()
         );
         assert!(spec["components"]["schemas"]["CapacityBalance"]["properties"]["gap"].is_object());
+        let buy = &spec["paths"]["/api/v1/companies/{organization}/procurement"];
+        assert_eq!(buy["get"]["operationId"], "getCompanyProcurement");
+        assert_eq!(buy["post"]["operationId"], "updateCompanyProcurement");
         let capacity = &spec["paths"]["/api/v1/companies/{organization}/capacity/{year}"];
         assert_eq!(
             capacity["get"]["operationId"], "getCompanyCapacity",
@@ -307,6 +310,8 @@ async fn nyxid_discovery_describes_proxy_calls() {
             "/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/key/check",
             "post",
         ),
+        ("/api/v1/companies/{organization}/procurement", "get"),
+        ("/api/v1/companies/{organization}/procurement", "post"),
         ("/api/v1/companies/{organization}/capacity/{year}", "get"),
         ("/api/v1/companies/{organization}/capacity/{year}", "post"),
         (

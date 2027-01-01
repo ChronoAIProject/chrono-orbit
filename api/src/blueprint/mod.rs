@@ -82,6 +82,49 @@ use upgrade::*;
 #[path = "../../tests/blueprint_upgrades.rs"]
 mod upgrade_tests;
 
+/// Inputs fixed by a company operation before its independent reviewer answers.
+pub(crate) struct ApprovalCheck<'a> {
+    pub run: &'a str,
+    pub subject: &'a str,
+    pub key: &'a str,
+    pub brief: &'a str,
+    pub action: &'a str,
+    pub amount: i64,
+}
+// verus-boundary 8017795b397d684d2cb49452d4b56c3ad28febe8b2097e1683dd8c3d67f64100 Read the tenant's decision journal and require the approving actor to be a current signer on this exact request, including the amount, purpose and immutable evidence digest.
+pub(crate) async fn procurement_approval(
+    app: &App,
+    m: &CompanyMember,
+    q: ApprovalCheck<'_>,
+) -> crate::Result<i64> {
+    let w = ledger(app, m)
+        .load()
+        .await
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "decision_unconfirmed"))?;
+    let f = &w.workflows;
+    let r = f.runs.iter().find(|r| r.id == q.run).ok_or(crate::DENIED)?;
+    let at = crate::identity::now();
+    if !crate::procurement_policy::approved(
+        q.subject != m.subject,
+        r.result == Some(true) && r.permitted(&f.versions, at) && w.send_allowed(r, at),
+        r.author == q.subject && r.key == q.key,
+        r.input.amount_minor == q.amount as u64
+            && r.input.values.len() == 1
+            && r.input.values.get("brief").is_some_and(|s| s == q.brief)
+            && r.input.facts.is_empty(),
+        r.decisions.iter().any(|d| {
+            d.binding.action == q.action
+                && d.answers
+                    .iter()
+                    .any(|a| a.subject == m.subject && a.approved)
+        }),
+        !f.effects.iter().any(|e| e.binding.run == r.id),
+    ) {
+        return Err(crate::DENIED);
+    }
+    Ok(w.revision)
+}
+
 use crate::{
     companies::{self, CompanyAction, CompanyMember},
     ApiError, App,
@@ -104,7 +147,14 @@ use planning::*;
 use preview::{Preview, Scenario};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
+pub(crate) use storage::guard_revision;
 use storage::Ledger;
+mod integrity;
+mod private;
+use integrity::*;
+#[cfg(test)]
+#[path = "../../tests/blueprint_integrity.rs"]
+pub(crate) mod integrity_tests;
 pub(crate) use timers::with_clock;
 use timers::*;
 use utoipa::OpenApi;
@@ -154,7 +204,7 @@ impl IntoResponse for Failure {
     }
 }
 
-// verus-boundary aee3c44d734ae0fb2cd52c15ec72f84c78c13036514403b55ef46fa79af66248 mechanical: mounts the blueprint Axum operations with their request body limit.
+// verus-boundary c47faef1021b5fa635c6a6193970466371e385ae85b339869d052db4e2b01283 mechanical: mounts the blueprint Axum operations with their request body limit.
 pub fn routes() -> Router<App> {
     Router::new()
         .route(
@@ -172,6 +222,10 @@ pub fn routes() -> Router<App> {
         .route(
             "/api/v1/companies/{organization}/blueprint/controls",
             get(control_read).post(control_write),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/integrity",
+            get(integrity_read).post(integrity_write),
         )
         .route(
             "/api/v1/companies/{organization}/blueprint/improvement",
@@ -496,8 +550,9 @@ async fn preview_upgrade(
 }
 
 #[derive(OpenApi)]
-#[openapi(paths(read,sales_write,improvement_read,improvement_write,improvement_preview,reporting_read,reporting_write,reporting_preview,consolidation,settlement_read,settlement_write,accounting_read,accounting_write, strategy_read,strategy_write,strategy_preview,control_read,control_write,governance_read,governance_write, read_desk, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
+#[openapi(paths(read,sales_write,integrity_read,integrity_write,improvement_read,improvement_write,improvement_preview,reporting_read,reporting_write,reporting_preview,consolidation,settlement_read,settlement_write,accounting_read,accounting_write, strategy_read,strategy_write,strategy_preview,control_read,control_write,governance_read,governance_write, read_desk, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
     TemplateAction,TemplateBook,Origin,Retirement,UpgradePlan,Choice,Disposition,Phase,UpgradeJob,UpgradeReport,Difference,MemberRow,UpgradeProblem,
+    IntegrityCommand,IntegrityView,IntegrityAction,ConfidentialConcern,ConcernFinding,ControlRisk,RiskRow,RiskDecision,RiskAssessment,AuditResult,AuditSample,RiskNote,ObligationInput,ConcernKind,RiskTreatment,RiskState,
     Cadence,MetricVerdict,Learning,ImprovementAction,RevenueEvent,SampleWindow,MeasureRule,RevenueGoal,Measure,TrialOrder,TrialOutcome,Experiment,Improvement,TrialStatus,ImprovementView,ImprovementCommand,
     Intercompany,ReportCommand,CashScenario,CashFlow,Stress,Closure,MonthlyReport,Financials,AccountTrace,ReportView,GroupReport,
     ChargeCodes,ChargeKind,PayOrder,BankRoute,BankLine,BankKind,Movement,SettlementBook,SettlementView,SettlementAction,SettlementCommand,StatementInput,DueItem,PaymentReview,StatementComparison,
