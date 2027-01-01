@@ -73,7 +73,7 @@ export function ChartMap({ chart, t, selected, select, changes }: {
             return <path d={path} data-changed={changed.has(e.id) || undefined} key={e.id} markerEnd={'url(#' + marker + ')'} fill="none" stroke="currentColor"
               strokeWidth={id && (e.source === id || e.target === id) ? 2.3 : 1.6}
               opacity={id && e.source !== id && e.target !== id ? .18 : 1}>
-              <title>{nodes.get(e.source)?.label} → {nodes.get(e.target)?.label} · {e.label ?? e.kind}</title>
+              <title>{[nodes.get(e.source)?.label, ' → ', nodes.get(e.target)?.label, ' · ', e.label ?? e.kind].join('')}</title>
             </path>
           })}
         </svg>

@@ -624,10 +624,16 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     window.scrollTo(0,0)
   }
   const [destination, setDestination] = useState('')
-  const chosen = visible.find(r => r.id === destination) ?? visible[0]
-  const path = jobs && chosen ? workPath(chosen, views, subject) : []
+  const chosen = (jobs && visible.find(r => r.id === destination)) || visible[0]
+  const path = (jobs || home) && chosen ? workPath(chosen, views, subject) : []
   const parents = new Map(mine.map(r => [r, inputRow(r, views)?.row.origin]))
   const origin = path.length ? inputRow(path[0], views) : undefined
+  // Only preview a field that the current view and the original request both include.
+  const firstField = origin?.view.columns.find(f => path[0].work?.request.fields.includes(f.key)
+    && typeof origin.row.values?.[f.key] === 'string')
+  const preview = firstField && !origin?.row.origin && company?.subject === subject &&
+    (!queue || (company.issuer === queue.issuer && company.organizationId === queue.organizationId && queue.subject === subject))
+    ? String(origin?.row.values?.[firstField.key]).split('\n')[0] : ''
   const [jump, setJump] = useState('')
   useEffect(() => {
     if (!jump) return
@@ -722,13 +728,16 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       <input type="search" aria-label={t.deskSearch} placeholder={t.deskSearch} value={query} onChange={e=>search(e.target.value)}/>
       {stats.map(({key,label})=><button key={key} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{label} · {taskCount(key)}</button>)}
     </div>}
-    {jobs && !!path.length && <section className="desk-handoff">
+    {(home || jobs) && !!path.length && <section className="desk-handoff">
       <header>
         <h2><Route size={17}/>{t.deskPath}</h2>
+        {home ? <button type="button" className="desk-more" onClick={()=>{setDestination(chosen.id); openPage('jobs')}}>
+          {t.deskAllActivity}<ArrowUpRight size={15}/></button> :
         <select aria-label={t.deskTraceJob} value={chosen.id} onChange={e=>setDestination(e.target.value)}>
           {visible.map(r => <option key={r.id} value={r.id}>{titleOf(r)} · {r.id.slice(-6)}</option>)}
-        </select>
+        </select>}
       </header>
+      {preview && <p className="desk-preview" dir="auto">{preview}</p>}
       <div className="desk-route">
         {origin && !origin.row.origin && <div className="desk-origin">
           <Layers3 size={19}/><strong>{origin.view.object.label}</strong>
@@ -740,7 +749,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           return <div key={r.id} className="desk-hop">
             <ArrowRight size={18}/>
             <button type="button" className={'is-'+workState(r)} onClick={()=>{
-              if (!visible.includes(r)) { search(''); setFilter('all') }
+              if (home) { setDestination(chosen.id); openPage('jobs') }
+              else if (!visible.includes(r)) { search(''); setFilter('all') }
               setJump(r.id)
             }}>
               <strong>{titleOf(r)}<ArrowUpRight size={14}/></strong>
@@ -778,8 +788,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       {missingRecord ? <p role="status" className="bp-problems">{t.studioMissingRecord}</p> :
         !view ? <section><h2>{t.studioEmpty}</h2><p>{t.workNeed_model}</p>
         <button className="primary-button" disabled={locked} onClick={() => navigate('model')}>{t.model} <ArrowRight size={16}/></button></section>
-      : <section key={view.key}>
-        <header className="desk-caption">{home && <h2>{view.object.label}</h2>}<small title={view.key}>{layout && 'OpenUI · '}{t.workRecord} · {view.rows.length}</small></header>
+      : <details key={page + ':' + view.key} className="desk-data" open={!home || !view.rows.length}>
+        <summary className="desk-caption"><Layers3 size={16}/>{home ? view.object.label : t.workRecord} · {view.rows.length}<ChevronDown size={16}/></summary>
         {!home && <RecordComparison key={JSON.stringify([view.version,subject,company?.organizationId])}
           view={view} t={t} initial={view.rows.find(r=>located(view,r.id))?.id ?? ''}
           locate={id=>select(view.key,'#'+recordId(view,id))}/>}
@@ -793,13 +803,14 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         {view.actions.map(({spec:a,workflow,output,task}) =>
           <div className="bp-studio-route" key={a.label}>
             <h3><Route size={16}/>{a.label}</h3>
-            <p>{roleLink(a.role)} → {output?.label ?? a.output} · {a.skill} / {a.skillVersion}</p>
-            {a.fromWorkflow && <small>{t.studioFrom} · {a.fromWorkflow}</small>}
+            <p>{roleLink(a.role)} → {output?.label ?? a.output}</p>
             {workflow && task ? <details>
-              <summary>{a.workflow} · v{workflow}</summary>
+              <summary>{t.flow_goal} · {t.flow_acceptance}</summary>
               <dl><dt>{t.flow_goal}</dt><dd>{String(task.goal)}</dd>
                 <dt>{t.flow_acceptance}</dt><dd>{String(task.acceptance)}</dd>
                 <dt>{t.workFields}</dt><dd>{a.fields.map(k => view.columns.find(f => f.key === k)?.label ?? k).join(' · ')}</dd>
+                <dt>{t.workSkill}</dt><dd>{a.skill} · {a.skillVersion}</dd>
+                <dt>{t.studioTrace}</dt><dd>{a.fromWorkflow && a.fromWorkflow+' → '}{a.workflow} · v{workflow}</dd>
               </dl>
             </details> : <button disabled={locked} onClick={() => navigate('workflow')}>{t.studioUnbound} · {a.workflow}</button>}
           </div>)}
@@ -830,7 +841,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
             {row.values && layout?.kind !== 'Table' && <Values view={view} values={row.values} layout={layout}/>}
             {view.actions.filter(({spec:a}) => (a.fromWorkflow ?? undefined) === row.origin?.flow).map(({spec:a,workflow}) =>
               <details key={a.label}>
-                <summary>{a.label} → {a.role}</summary>
+                <summary>{a.label} → {current?.nodes.find(n=>n.id===a.role)?.label ?? a.role}</summary>
                 {!workflow ? <p>{t.studioUnbound}</p> :
                   <form onSubmit={e => {
                     e.preventDefault()
@@ -847,7 +858,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
               </details>)}
           </article>
         })}
-      </section>}
+      </details>}
       </div>}
     </div>}
     <aside className="desk-inbox">

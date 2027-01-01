@@ -152,7 +152,7 @@ export function DutyPanel({ company, view, t, save, reload, replay }: Props) {
         </>}
         <p>{t.duty_work} · {result.openWork.join(', ') || '—'}</p>
         <p>{t.duty_openAsks} · {result.openAsks.join(', ') || '—'}</p>
-        <p>{t.dutyActiveRuns} · {result.activeRuns ?? '—'} · Guild #{result.guildRevision}</p>
+        <p>{t.dutyActiveRuns} · {result.activeRuns ?? '—'} · {t.beRevision} #{result.guildRevision}</p>
         <p>{t.duty_run} · {result.runs.join(', ') || '—'}</p>
         <p>{t.dutyUnresolved} · {result.unresolved.map(k => t['duty_' + k] ?? k).join(', ')}</p>
         {!c.appointment && !result.guildDisabled && duty.departed.includes(c.agentId) &&

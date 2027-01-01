@@ -282,7 +282,7 @@ function CompanyWorkspace({ company, t, locale, recheck, reload }: {
       {readBudget && <BudgetPanel company={company} locale={locale} recheck={recheck} />}
     </details>
     <details className="employee-keys">
-      <summary><ShieldCheck size={19}/>NyxID · {t.checkService}<ChevronDown size={18}/></summary>
+      <summary><ShieldCheck size={19}/>{t.checkService}<ChevronDown size={18}/></summary>
       <dl>
       <div><dt>{t.organization}</dt><dd><code>{company.organizationId}</code></dd></div>
       <div><dt>{t.role}</dt><dd>{t[company.role]}</dd></div>
