@@ -153,3 +153,186 @@ async fn chart_agreement_needs_reciprocal_authorization_and_never_grants_access(
     .await;
     app.store.db.drop().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn chart_renames_preserve_identity_scope_and_published_appointments() {
+    let server = authority(Default::default()).await;
+    let db = format!("chart_{}", ObjectId::new());
+    let app = replica(&server, &db).await;
+    let other = replica(&server, &db).await;
+    let h = login(&app, FOUNDER).await;
+    let path = setup(&app, &h, A).await;
+    for (method, name) in [("get", "getCompanyChart"), ("put", "updateCompanyChart")] {
+        assert_eq!(
+            discovered_path(&app, method, name)
+                .await
+                .replace("{organization}", A),
+            path
+        );
+    }
+    let write = async |cmd: Value, code| {
+        let receipt = expect(&app, M::PUT, &path, &h, cmd.clone(), code).await;
+        let actor = proxy(FOUNDER, "account:read");
+        assert_eq!(
+            receipt,
+            expect(&other, M::PUT, &path, &actor, cmd, code).await
+        );
+        receipt
+    };
+    let read = async |at: i64| {
+        let url = format!("{path}?at={at}");
+        let view = expect(&app, M::GET, &url, &h, Value::Null, 200).await;
+        let actor = proxy(FOUNDER, "account:read");
+        assert_eq!(
+            view,
+            expect(&other, M::GET, &url, &actor, Value::Null, 200).await
+        );
+        println!("chart slice {at} {} {}", view["version"], view["active"]);
+        view
+    };
+    let base = now() as i64 + 3600;
+    let cut = base + 30;
+    let mut solo = graph(1);
+    solo["nodeKinds"] = json!(["owner"]);
+    solo["nodes"][0]["kind"] = json!("owner");
+    let levels = graph(5);
+    let mut matrix = levels.clone();
+    matrix["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(edge(4, 1, "project", base + 10));
+    let mut committee = matrix.clone();
+    committee["nodeKinds"] = json!(["unit", "committee"]);
+    committee["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"p5","kind":"committee","label":"Review","from":base+20,"until":cut+1}));
+    let mut appointment = edge(4, 5, "help", base + 20);
+    appointment["until"] = json!(cut + 1);
+    committee["edges"].as_array_mut().unwrap().push(appointment);
+    for (i, (chart, at)) in [
+        (solo, 0),
+        (levels, base),
+        (matrix, base + 10),
+        (committee.clone(), base + 20),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rev = i as i64 * 2;
+        write(draft(rev, chart), 200).await;
+        write(publish(rev + 1, at), 200).await;
+        let snapshot = read(if i == 0 { base - 1 } else { at }).await;
+        assert_eq!(snapshot["version"], rev + 2);
+        assert_eq!(
+            snapshot["active"]["nodes"].as_array().unwrap().len(),
+            [1, 5, 5, 6][i]
+        );
+        assert_eq!(
+            snapshot["active"]["edges"].as_array().unwrap().len(),
+            [0, 4, 5, 6][i]
+        );
+    }
+    let prior = read(cut - 1).await;
+    assert!(prior["active"]["edges"][5].get("label").is_none());
+    let mut shared = committee;
+    shared["nodes"][5]["label"] = json!("Transition committee");
+    shared["edges"][5]["label"] = json!("Asset review");
+    shared["nodeKinds"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("shared"));
+    shared["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"p6","kind":"shared","label":"Shared services","from":cut}));
+    for i in [1, 3] {
+        shared["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(edge(i, 6, "help", cut));
+    }
+    let saved = write(draft(8, shared.clone()), 200).await;
+    for invalid in ["", " name", "bad\nname"] {
+        let mut wrong = shared.clone();
+        wrong["edges"][5]["label"] = json!(invalid);
+        assert_eq!(write(draft(9, wrong), 422).await["path"], "/edges/5");
+    }
+    let mut too_long = shared.clone();
+    too_long["edges"][5]["until"] = json!(cut + 2);
+    assert_eq!(write(draft(9, too_long), 422).await["path"], "/edges/5");
+    let mut mismatch = shared.clone();
+    mismatch["edges"][5]["label"] = json!("Other");
+    write(draft(8, mismatch), 409).await;
+    write(publish(9, cut), 200).await;
+    assert_eq!(saved, write(draft(8, shared), 200).await);
+    let before = read(cut - 1).await;
+    assert_eq!(before["active"], prior["active"]);
+    assert_eq!(before["version"], 8);
+    let at = read(cut).await;
+    assert_eq!(at["version"], 10);
+    assert_eq!(at["active"]["nodes"][5]["label"], "Transition committee");
+    assert_eq!(at["active"]["nodes"][6]["id"], "p6");
+    let mut renamed = prior["active"]["edges"][5].clone();
+    renamed["label"] = json!("Asset review");
+    assert_eq!(at["active"]["edges"][5], renamed);
+    let after = read(cut + 1).await;
+    assert_eq!(after["version"], 10);
+    let ended = &after["active"];
+    assert_eq!(ended["nodes"].as_array().unwrap().len(), 6);
+    assert!(ended["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|n| n["id"] != "p5"));
+    let edges = ended["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 7);
+    assert!(edges
+        .iter()
+        .all(|e| e["target"] != "p5" && e["source"] != "p5"));
+    assert_eq!(edges.iter().filter(|e| e["target"] == "p6").count(), 2);
+    assert_eq!(read(cut - 1).await, before);
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn chart_display_name_cannot_supply_a_duty_scope_or_reuse_a_version() {
+    use crate::blueprint::DutyNeed;
+    let server = authority(Default::default()).await;
+    let app = replica(&server, &format!("chart_{}", ObjectId::new())).await;
+    let h = login(&app, FOUNDER).await;
+    let path = setup(&app, &h, A).await;
+    let mut chart = graph(2);
+    for (rev, label) in [(0, "Review"), (2, "Payments")] {
+        chart["edges"][0]["label"] = json!(label);
+        for cmd in [draft(rev, chart.clone()), publish(rev + 1, 0)] {
+            expect(&app, M::PUT, &path, &h, cmd, 200).await;
+        }
+        for (version, scope, present) in [
+            (rev + 2, "local", true),
+            (rev + 2, label, false),
+            (rev, "local", false),
+        ] {
+            let need = DutyNeed {
+                node: Some("p1".into()),
+                edge: Some("line-1-0".into()),
+                version: Some(version),
+                scope: scope.into(),
+                ..Default::default()
+            };
+            let (_, facts) = crate::companies::responsibility_context(
+                &app,
+                &proxy(FOUNDER, "account:read"),
+                &M::GET,
+                A,
+                &need,
+            )
+            .await
+            .unwrap();
+            assert_eq!((facts.chart, facts.present), (Some(rev + 2), present));
+        }
+    }
+    app.store.db.drop().await.unwrap();
+}

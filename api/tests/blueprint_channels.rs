@@ -8676,6 +8676,15 @@ async fn blueprint_regulated_requires_signed_qualified_handoff_and_consent() {
     assert_eq!(before["cases"], json!([]));
     assert!(before["cases"][0]["challenge"].is_null());
     handoff(9, REF).await;
+    let controls = format!("{root}/controls");
+    let handover = expect(&app, M::GET, &controls, &web(), Value::Null, 200).await;
+    let pending = handover["book"]["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["action"] == "sign" && c["item"]["object"] == REF)
+        .unwrap();
+    assert_eq!(pending["stage"], "handoff");
     let view = expect(&app, M::GET, &url, &signer(), Value::Null, 200).await;
     assert_eq!(
         view,
@@ -8697,6 +8706,12 @@ async fn blueprint_regulated_requires_signed_qualified_handoff_and_consent() {
     let original = save(6, valid.clone(), qualified(), 200).await;
     assert_eq!(original, save(6, valid.clone(), signer(), 200).await);
     save(7, valid, signer(), 409).await;
+    // The professional receipt is private to the simulation, never a change to the sign case.
+    assert_eq!(
+        expect(&app, M::GET, &controls, &proxy(), Value::Null, 200).await,
+        handover
+    );
+    println!("regulated unchanged handoff {pending}");
     save(7, follow(REF, "appeal"), web(), 409).await;
     save(7, follow(REF, "complain"), web(), 200).await;
     save(8, follow(REF, "appeal"), proxy(), 200).await;

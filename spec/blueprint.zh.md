@@ -400,13 +400,13 @@ process 一次最多 100 个对象。相同动作和对象只接受一个案子�
 
 | 验收 | 技能与方法 | 行为证据与尚缺条件 |
 | --- | --- | --- |
-| #42.1 | prd-development、openchrono:interrogate、openchrono:implement | actor_and_ancestor_separation 与 blueprint_controls_across_sessions 验证两份会话、个人委托同主体不能自批，咨询与知会被拒。未验真实跨副本失效 |
+| #42.1 | prd-development、openchrono:interrogate、openchrono:implement、openchrono:verify | blueprint_controls_across_sessions 核对个人代理与会话。controls_separate_the_maker 在双副本用两个已上岗员工切换岗位，按 #29 核实同一员工换绑前后仍不能自批，未决时冻结。咨询和知会均不能经办或审批，另单具名审批通过。Guild 与身份为合成夹具，未验真实运行端 |
 | #42.2 | openchrono:architect、openchrono:verify | delegation_is_intersection 对照三跳时间、上限、对象、再转授与循环。只支持同一查证条件下转委托 |
 | #42.3 | app-frameworks、openchrono:implement、openchrono:verify | inactive_position 与 delegation_is_intersection 验代理到期、版本错误、缺在岗或离岗、候补接续与已办依据保留。另用独立数据库和授权夹具核对现场任职与停职 |
 | #42.4 | openchrono:interrogate、openchrono:implement、openchrono:verify | #40.1 同一独资版只向同一人授予经办和审批。要求分离的 10 等待，自批 409，值班人代批 403。可逆低风险动作单笔和累计上限均为 10，单笔 11 等待，10 一步内部获准，再加 1 等待。重建后四案原样保留。另见 actor_and_ancestor_separation 和 batch_waits_on_item_twenty_one |
 | #42.5 | openchrono:verify、openchrono:ship-change | OpenAPI 发现，双会话与个人代理、跨租户 404、失效 401、降权 403、同键恢复，Chrome 用 MongoDB 结果回放。真实两端、现场岗位和生产仍待验 |
 | #43.1 | prd-development、app-frameworks、openchrono:verify | 双端同键并发一批 21 件，前 20 件每件 10，累计 200，最后一件等待。独立断言整批失败不留部分结果。未证实真实员工无人值守履行 |
-| #43.2 | openchrono:architect、openchrono:interrogate | external_obligations 与双端 sign 验交接、禁办和伪造事实拒绝。无外部证明接口，保持未决 |
+| #43.2 | openchrono:architect、openchrono:interrogate、openchrono:implement、openchrono:verify | verified_service_access_only 核对员工的 #28 服务端点已验证、在岗且内部单获准。签署、体检和实物交货均止于 handoff，两端自报完成被拒。external_obligations 另验禁办。blueprint_regulated_requires 验 #68 合成签收前后控制记录相同。未核现实资格及履行 |
 | #43.3 | openchrono:implement、openchrono:verify | separate_stops、stop_fences、blueprint_controls_across_sessions 验三类停止、授权后才出现的 Guild 候选、停机回执、合成效果数 0/0/1。待真实 Guild、员工与发送竞态实测 |
 | #43.4 | openchrono:interrogate、openchrono:verify | batch_waits、separate_stops 验无事由、零额、到期、自授和缺清单被拒。控制记录与恢复不覆盖原凭证 |
 | #43.5 | openchrono:verify、openchrono:ship-change | 两端服务发现、可见数据分离、旧键冲突、Web 经办与值班视图回放。实际外部效果、真实委托、生产未验 |

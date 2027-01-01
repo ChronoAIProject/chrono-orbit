@@ -147,7 +147,7 @@ async fn guild(shared: S) -> MockServer {
             async move {Json(history)}
         }))
         .route("/v1/workspaces/{ws}/agents/{id}/move",move_once);
-    MockServer::start(base).await
+    MockServer::start(base.merge(departments::roster_routes(Default::default()))).await
 }
 fn edit(n: i64, v: Value) -> Value {
     json!({"issuer":ISSUER,"subject":FOUNDER,"expectedRevision":n,"requestId":uuid(n+1),"change":v})
@@ -220,6 +220,191 @@ async fn backends_block_unsynced_local_key_even_when_guild_has_no_binding() {
     assert!(!seen
         .to_string()
         .contains(receipt["keyId"].as_str().unwrap()));
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn controls_separate_the_maker_across_posts_sessions_and_a_confirmed_backend_move() {
+    use crate::blueprint::controls_tests::process;
+    use staffing::{approve, duty_need, hire, onboard, trial, write};
+    let auth = Authority {
+        peer_member: true,
+        ..Default::default()
+    };
+    let (_n, _g, app, other, h, s, backend) = setup_with(Arc::new(Mutex::new(auth))).await;
+    let second = login(&other, FOUNDER).await;
+    let member = login(&other, GUEST).await;
+    let p = staffing::publish_department(&app, &h).await;
+    // The native move contract does not migrate skills or credentials.
+    let position = |id| {
+        let mut job = approve(id, 1);
+        job["position"]["skills"] = json!([]);
+        job
+    };
+    for (i, change) in [
+        position("desk"),
+        trial("desk", PEER),
+        hire(2, 50),
+        onboard(3),
+        position("check"),
+        trial("check", THIRD),
+        hire(6, 50),
+        onboard(7),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        write(&app, &h, &p, i as i64, change, 200).await;
+    }
+    let desk = duty_need("desk", PEER);
+    let check = duty_need("check", THIRD);
+    let mut draft = duty_matrix();
+    let grants = draft["controls"]["rules"][0]["grants"]
+        .as_array_mut()
+        .unwrap();
+    grants[0]["need"] = desk.clone();
+    grants[1]["need"] = check.clone();
+    let mut same = grants[1].clone();
+    same["key"] = json!("same");
+    same["need"] = desk.clone();
+    grants.push(same);
+    // The member may only consult or be informed on order-1. Order-2 is a positive control.
+    grants[2]["objects"] = json!(["order-2"]);
+    for g in &mut grants[4..=5] {
+        g["subject"] = json!(GUEST);
+        g["objects"] = json!(["order-1"]);
+    }
+    let path = publish_duties(&app, &h, &member, draft).await;
+    let command = |rev, need: &Value, action: Value| json!({"expectedRevision":rev,"edition":4,"need":need,"action":action});
+    let personal = json!({"scope":"orders"});
+    for (key, headers) in [
+        ("help", member.clone()),
+        ("cc", proxy(GUEST, "account:read")),
+    ] {
+        duty_post(
+            &other,
+            &path,
+            headers,
+            key,
+            command(4, &personal, process(key, 1)),
+            403,
+        )
+        .await;
+    }
+    let mut batch = process("maker", 1);
+    batch["entries"]
+        .as_array_mut()
+        .unwrap()
+        .push(process("maker", 2)["entries"][0].clone());
+    duty_post(
+        &app,
+        &path,
+        h.clone(),
+        "maker",
+        command(4, &desk, batch),
+        200,
+    )
+    .await;
+    let before = expect(&other, M::GET, &path, &member, Value::Null, 200).await;
+    assert_eq!(
+        before["next"],
+        json!([{"action":"order","object":"order-2","grant":"boss"}])
+    );
+    let first = &before["book"]["cases"][0];
+    assert_eq!(first["stage"], "awaitApproval");
+    assert_eq!(
+        first["steps"][0]["facts"],
+        json!({"chart":2,"staffing":8,"present":true})
+    );
+    assert_eq!(first["steps"][0]["actor"], FOUNDER);
+
+    let same = command(5, &desk, process("same", 1));
+    let changed = command(5, &check, process("self", 1));
+    let denied = duty_post(
+        &other,
+        &path,
+        proxy(FOUNDER, "account:read"),
+        "personal-required",
+        changed.clone(),
+        403,
+    )
+    .await;
+    assert_eq!(denied["error"], "guild_person_required");
+    for (name, request) in [
+        ("session", same.clone()),
+        ("different-post", changed.clone()),
+    ] {
+        let result = duty_post(&other, &path, second.clone(), name, request, 409).await;
+        assert_eq!(result["error"], "duty_conflict");
+    }
+
+    // A lost move reply freezes the employee until read-back proves the new binding.
+    let plan = expect(&app, M::PUT, &backend, &h, edit(0, register()), 200).await;
+    assert_eq!(
+        plan["registration"]["state"], "ready",
+        "{}",
+        plan["registration"]["blockers"]
+    );
+    s.lock().unwrap().unresolved = true;
+    let pending = expect(&app, M::PUT, &backend, &h, confirm(1), 200).await;
+    assert_eq!(pending["pending"]["requestId"], uuid(2));
+    let blocked = duty_post(&other, &path, second.clone(), "pending", same.clone(), 409).await;
+    assert_eq!(blocked["error"], "backend_pending");
+    s.lock().unwrap().unresolved = false;
+    let moved = expect(&other, M::PUT, &backend, &second, confirm(1), 200).await;
+    assert!(moved["pending"].is_null());
+    let source = &moved["moves"][0]["before"]["source"];
+    let target = &moved["moves"][0]["after"];
+    assert_eq!(source["agentId"], PEER);
+    assert_eq!(target["agentId"], PEER);
+    assert_eq!(source["externalId"], "lasting");
+    assert_eq!(target["externalId"], source["externalId"]);
+    assert_eq!(source["runtimeId"], START);
+    assert_eq!(target["runtimeId"], END);
+    assert_eq!(
+        (source["revision"].as_i64(), target["revision"].as_i64()),
+        (Some(4), Some(5))
+    );
+    assert_eq!(s.lock().unwrap().posts, 1);
+    println!("duty move {source} -> {target}");
+    for (name, request) in [("moved", same), ("moved-different-post", changed)] {
+        let result = duty_post(&other, &path, second.clone(), name, request, 409).await;
+        assert_eq!(result["error"], "duty_conflict");
+    }
+    let peer = || proxy(GUEST, "account:read");
+    for (key, headers) in [("help", peer()), ("cc", member.clone())] {
+        let request = command(5, &personal, process(key, 1));
+        duty_post(
+            &app,
+            &path,
+            headers,
+            &format!("approve-{key}"),
+            request,
+            403,
+        )
+        .await;
+    }
+    assert_eq!(
+        expect(&app, M::GET, &path, &peer(), Value::Null, 200).await,
+        before
+    );
+    duty_post(
+        &app,
+        &path,
+        peer(),
+        "independent",
+        command(5, &personal, process("boss", 2)),
+        200,
+    )
+    .await;
+    let after = expect(&other, M::GET, &path, &member, Value::Null, 200).await;
+    assert_eq!(after["revision"], 6);
+    let cases = &after["book"]["cases"];
+    assert_eq!(cases[0], *first);
+    assert_eq!(cases[1]["stage"], "authorized");
+    assert_eq!(cases[1]["steps"][1]["actor"], GUEST);
+    println!("duty cases {cases}");
+    app.store.db.drop().await.unwrap();
 }
 
 fn revoke() -> Value {

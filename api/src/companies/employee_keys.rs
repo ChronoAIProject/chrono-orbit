@@ -3,6 +3,7 @@
 use super::*;
 use crate::{guild::Guild, key_policy as policy};
 use mongodb::bson::{self, DateTime};
+use staffing::KeyUse;
 use std::collections::HashSet;
 
 const INVALID: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_employee_key");
@@ -130,10 +131,15 @@ struct Employee<'a> {
 }
 
 impl<'actor> Employee<'actor> {
-    // verus-boundary 57a4a5e46a353a86b8fbfb778acf199d63c38063bbd2e9128e7a4b6ef8834e37 Check every requested service and endpoint against open appointments. Removal remains available even when an employee is frozen.
-    async fn check_provision(&self, app: &App, change: &KeyChange) -> Result<()> {
+    // verus-boundary 82d2939d40bbc35b9e4fbeb48caa519f1b240ff6ad829ddd341b28bbacd61508 Check every requested service and endpoint against open appointments. Removal remains available even when an employee is frozen.
+    async fn check_provision(
+        &self,
+        app: &App,
+        change: &KeyChange,
+        purpose: KeyUse,
+    ) -> Result<Option<i64>> {
         let KeyChange::Assign { grant } = change else {
-            return Ok(());
+            return Ok(None);
         };
         let endpoints: Vec<_> = grant
             .access
@@ -144,7 +150,7 @@ impl<'actor> Employee<'actor> {
                     .map(|e| (s.service_id.as_str(), e.as_str()))
             })
             .collect();
-        staffing::service_access(app, self.account, &self.target, &endpoints, true).await
+        staffing::service_access(app, self.account, &self.target, &endpoints, purpose).await
     }
 
     // verus-boundary 876e23be169e8f94b52479fadd2e627bc07e8a6f5226672e6889fdbd21f7fa7f Requires a bound company and current administrator for this exact Guild workspace and agent, before reading any local key reference.
@@ -281,8 +287,87 @@ impl<'actor> Employee<'actor> {
         Ok(key.rotation_predecessor_id)
     }
 
-    // verus-boundary 8febf6897866d7eadfa735cf9ea85f1583a66cc95649d5cb88e0292535facde6 Validates canonical references before serialization and checks the live scope and predecessor before atomically appending one immutable receipt.
-    async fn save(&self, input: KeyUpdate) -> Result<KeyReceipt> {
+    // verus-boundary 19f2c823cd759ba47606ddee4057c8775762d0866e3963d466ae1b1df8313911 Serialize a managed assignment or attach intent against its authorizing staffing revision. Unmanaged references and removals keep their original single-document CAS. Never send on an uncertain commit.
+    async fn write_key(
+        &self,
+        app: &App,
+        revision: Option<i64>,
+        filter: Document,
+        update: Document,
+        upsert: bool,
+    ) -> Result<mongodb::results::UpdateResult> {
+        use mongodb::options::{Acknowledgment, WriteConcern};
+        let failure = |e: mongodb::error::Error| {
+            if store::duplicate_key(&e) || e.contains_label("TransientTransactionError") {
+                CONFLICTING
+            } else {
+                UNCERTAIN
+            }
+        };
+        let write = || {
+            self.collection
+                .update_one(filter.clone(), update.clone())
+                .upsert(upsert)
+        };
+        let Some(revision) = revision else {
+            return write().await.map_err(failure);
+        };
+        #[cfg(test)]
+        if let Ok(gate) = crate::duty_policy::AFTER_KEY_DUTY.try_with(Arc::clone) {
+            gate.0.notify_one();
+            gate.1.notified().await;
+        }
+        let db = &app.store.db;
+        if !crate::budget::transactional(db).await? {
+            // Standalone MongoDB can narrow, but cannot close, the cross-document gap.
+            staffing::guard_service(app, &self.account.issuer, &self.target, revision, None)
+                .await?;
+            return write().await.map_err(failure);
+        }
+        let mut session = db.client().start_session().await?;
+        let concern = WriteConcern::builder()
+            .w(Acknowledgment::Majority)
+            .journal(true)
+            .build();
+        session.start_transaction().write_concern(concern).await?;
+        let result = async {
+            staffing::guard_service(
+                app,
+                &self.account.issuer,
+                &self.target,
+                revision,
+                Some(&mut session),
+            )
+            .await?;
+            db.collection::<Document>(self.collection.name())
+                .update_one(filter, update)
+                .upsert(upsert)
+                .session(&mut session)
+                .await
+                .map_err(failure)
+        }
+        .await;
+        match result {
+            Ok(w) if w.modified_count == 1 || w.upserted_id.is_some() => {
+                session.commit_transaction().await.map_err(|_| UNCERTAIN)?;
+                #[cfg(test)]
+                if crate::duty_policy::LOSE_KEY_COMMIT_REPLY
+                    .try_with(|_| ())
+                    .is_ok()
+                {
+                    return Err(UNCERTAIN);
+                }
+                Ok(w)
+            }
+            other => {
+                let _ = session.abort_transaction().await;
+                other
+            }
+        }
+    }
+
+    // verus-boundary a767e4aec4d4134d40ee5c9fa0a09d29ce7f18fd46cc96beaa617702b51f61b5 Replay only an identical receipt after company authorization. Check provisioning before remote reads and bind the final appointment check to the write.
+    async fn save(&self, app: &App, input: KeyUpdate) -> Result<KeyReceipt> {
         self.expect(&input.issuer, &input.subject)?;
         if !canonical_uuid(input.request_id.as_bytes()) {
             return Err(INVALID);
@@ -295,6 +380,8 @@ impl<'actor> Employee<'actor> {
         {
             return replay(previous, &input);
         }
+        self.check_provision(app, &input.change, KeyUse::Provision)
+            .await?;
         let last = book.journal.last();
         let active = last.filter(|r| matches!(r.update.change, KeyChange::Assign { .. }));
         if !policy::change(
@@ -345,15 +432,19 @@ impl<'actor> Employee<'actor> {
             update: input,
         };
         let entry = bson::serialize_to_document(&receipt).map_err(|_| INVALID)?;
+        let revision = self
+            .check_provision(app, &receipt.update.change, KeyUse::Record)
+            .await?;
         let response = self
-            .collection
-            .update_one(
+            .write_key(
+                app,
+                revision,
                 doc! {"_id":&self.id,"revision":book.revision},
                 doc! {
                     "$push":{"journal":entry},"$inc":{"revision":1_i64}
                 },
+                book.revision == 0,
             )
-            .upsert(book.revision == 0)
             .await;
         match response {
             Ok(result) if result.modified_count == 1 || result.upserted_id.is_some() => Ok(receipt),
@@ -366,11 +457,7 @@ impl<'actor> Employee<'actor> {
                 {
                     return replay(row, &receipt.update);
                 }
-                if matches!(other,Err(ref e) if !store::duplicate_key(e)) {
-                    Err(UNCERTAIN)
-                } else {
-                    Err(CONFLICTING)
-                }
+                Err(other.err().unwrap_or(CONFLICTING))
             }
         }
     }
@@ -388,9 +475,10 @@ impl<'actor> Employee<'actor> {
         Ok(())
     }
 
-    // verus-boundary 82060c2d1c728202bcbc9738f900570a4b291e72fdc861ed973ba4caf58035e5 Uses a majority claim to serialize operations across revisions, rechecks authority, sends once, and resolves even a lost write reply by reading that exact reference.
+    // verus-boundary 3e3ea9b66cd3f8683550d9e7709f523bb6190b5cc516ac66e0d982539999a53f Uses a majority claim to serialize operations across revisions, rechecks authority, sends once, and resolves even a lost write reply by reading that exact reference.
     async fn deliver<'a>(
         &self,
+        app: &App,
         guild: &'a Guild<'a>,
         employee: guild::VerifiedAgent<'a>,
         book: &Book,
@@ -407,12 +495,26 @@ impl<'actor> Employee<'actor> {
             return Err(DENIED);
         }
         let value = bson::serialize_to_document(&delivery).map_err(|_| UNCERTAIN)?;
+        let revision = if delivery.remove {
+            None
+        } else {
+            // Preflight can read a key via staffing. Provisioning only reads the
+            // appointments and never follows that route back into key delivery.
+            Box::pin(self.check_provision(
+                app,
+                &book.journal.last().ok_or(CONFLICTING)?.update.change,
+                KeyUse::Provision,
+            ))
+            .await?
+        };
         let claimed = self
-            .collection
-            .update_one(
+            .write_key(
+                app,
+                revision,
                 doc! {"_id":&self.id,"revision":delivery.revision,
                 "pending":{"$exists":false},"dispatched":{"$ne":&value}},
                 doc! {"$set":{"pending":&value},"$push":{"dispatched":&value}},
+                false,
             )
             .await?;
         if !policy::dispatch(
@@ -441,7 +543,7 @@ impl<'actor> Employee<'actor> {
         Ok(observed)
     }
 
-    // verus-boundary 59357f14de2c09413d10b5bd81344ae8ebf60f41a6cdca6d71ed312f28ff9847 Reconciles any earlier delivery before a new one. Requires current organization ownership and employment to attach. Removes only previously registered keys before rotation.
+    // verus-boundary 514fba1229951cfedda0882edfdbdcb6df968ff573d58a47dfed453ea034a6a3 Reconciles any earlier delivery before a new one. Requires current organization ownership and employment to attach. Removes only previously registered keys before rotation.
     async fn observe(&self, app: &App, book: &Book, sync: bool) -> Result<(KeyState, bool)> {
         let Some(row) = book.journal.last() else {
             return Ok((KeyState::Unassigned, false));
@@ -511,7 +613,7 @@ impl<'actor> Employee<'actor> {
                 key_id: old.key_id.clone(),
                 remove: true,
             };
-            employee = self.deliver(&guild, employee, book, remove).await?;
+            employee = self.deliver(app, &guild, employee, book, remove).await?;
         }
         if revoking {
             let saved = self.read().await?;
@@ -530,7 +632,9 @@ impl<'actor> Employee<'actor> {
             remove: false,
         };
         if sync && !employee.includes(&row.key_id) {
-            employee = self.deliver(&guild, employee, book, attach.clone()).await?;
+            employee = self
+                .deliver(app, &guild, employee, book, attach.clone())
+                .await?;
         }
         let state = if !employee.employed {
             KeyState::Ineligible
@@ -642,7 +746,7 @@ pub(super) async fn get_key(
     responses((status=200,body=KeyReceipt),(status=400,description="Invalid references"),(status=401,description="Sign in again"),
         (status=403,description="Authority or access insufficient"),(status=404,description="Unavailable target"),
         (status=409,description="Stale revision or conflicting reference"),(status=503,description="Unconfirmed. Read the original reference.")))]
-// verus-boundary 63bbc70f62e8de0ec31bc99b8b13c5f8a4cb49fbe6b4edd65fd18873a5be30a3 Register an existing organization-owned reference or revoke the current one locally. No new key material is issued. Repeat only the same request UUID and payload to recover its receipt.
+// verus-boundary 2f5dce8202b825f359b6aa2998494b577cd982e1b6ed6b5ba16e6464597d1592 Register an existing organization-owned reference or revoke the current one locally. No new key material is issued. Repeat only the same request UUID and payload to recover its receipt.
 pub(super) async fn set_key(
     State(app): State<App>,
     headers: HeaderMap,
@@ -659,8 +763,7 @@ pub(super) async fn set_key(
     )
     .await?;
     let employee = Employee::open(&app, &account, target).await?;
-    employee.check_provision(&app, &input.change).await?;
-    employee.save(input).await.map(Json)
+    employee.save(&app, input).await.map(Json)
 }
 
 /// Ask Guild to attach or remove only the key ID at the given revision. A person must be present. A repeated call reads the original outcome.
@@ -672,7 +775,7 @@ pub(super) async fn set_key(
     responses((status=200,body=KeyView),(status=400,description="Invalid references"),(status=401,description="Sign in again"),
         (status=403,description="Authority or access insufficient"),(status=404,description="Unavailable target"),
         (status=409,description="Stale revision or conflicting reference"),(status=503,description="Unconfirmed. Read the original reference.")))]
-// verus-boundary d328e46ba40cc6e6a38caebb888f8ef24d63ee305c5852b0c35f91d8145313f5 Ask Guild to attach or remove only the key ID at the given revision. A person must be present. A repeated call reads the original outcome.
+// verus-boundary 2d6d84f69de93f66a56deb37d53759cce5f17f7139364bce287438ad688a784d Ask Guild to attach or remove only the key ID at the given revision. A person must be present. A repeated call reads the original outcome.
 pub(super) async fn sync(
     State(app): State<App>,
     headers: HeaderMap,
@@ -695,7 +798,11 @@ pub(super) async fn sync(
         return Err(CONFLICTING);
     }
     employee
-        .check_provision(&app, &book.journal.last().ok_or(CONFLICTING)?.update.change)
+        .check_provision(
+            &app,
+            &book.journal.last().ok_or(CONFLICTING)?.update.change,
+            KeyUse::Provision,
+        )
         .await?;
     employee.view(&app, book, true).await.map(Json)
 }
@@ -711,7 +818,7 @@ pub(super) async fn sync(
     responses((status=200,body=KeyView),(status=400,description="Invalid references"),(status=401,description="Sign in again"),
         (status=403,description="Authority or access insufficient"),(status=404,description="Unavailable target"),
         (status=409,description="Stale revision or conflicting reference"),(status=503,description="Unconfirmed. Read the original reference.")))]
-// verus-boundary 8149062a5d279e91f9820fa1c430a937d7df3ac4017702f3d5240e3e36388a98 Recheck one exact endpoint, service, cost and revision. This is a read-only eligibility check, not a transferable grant, a budget reservation or an external dispatch.
+// verus-boundary 6a0972a46b1fe9cf73a19b5cd3ee149555b66b13fd7e2ccace96b43c14187be0 Recheck one exact endpoint, service, cost and revision. This is a read-only eligibility check, not a transferable grant, a budget reservation or an external dispatch.
 pub(super) async fn check(
     State(app): State<App>,
     headers: HeaderMap,
@@ -731,7 +838,14 @@ pub(super) async fn check(
     employee.expect(&input.issuer, &input.subject)?;
     let book = employee.read().await?;
     let endpoint = [(input.service_id.as_str(), input.endpoint_id.as_str())];
-    staffing::service_access(&app, &account, &employee.target, &endpoint, false).await?;
+    staffing::service_access(
+        &app,
+        &account,
+        &employee.target,
+        &endpoint,
+        KeyUse::Preflight,
+    )
+    .await?;
     if input.revision != book.revision {
         return Err(CONFLICTING);
     }
@@ -763,7 +877,14 @@ pub(super) async fn check(
             _ => RESTRICTED,
         });
     }
-    staffing::service_access(&app, &account, &employee.target, &endpoint, false).await?;
+    staffing::service_access(
+        &app,
+        &account,
+        &employee.target,
+        &endpoint,
+        KeyUse::Preflight,
+    )
+    .await?;
     Ok(Json(view))
 }
 

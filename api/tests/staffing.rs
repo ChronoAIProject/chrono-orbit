@@ -24,46 +24,60 @@ pub(super) async fn setup_with(
     String,
     Arc<Mutex<dept::State>>,
 ) {
+    setup_at(auth, std::env::var("TEST_MONGODB_URI").unwrap()).await
+}
+
+pub(super) async fn setup_at(
+    auth: Arc<Mutex<Authority>>,
+    uri: String,
+) -> (
+    MockServer,
+    MockServer,
+    App,
+    App,
+    HeaderMap,
+    String,
+    Arc<Mutex<dept::State>>,
+) {
     let authority = authority(auth).await;
     let state = Arc::new(Mutex::new(dept::State::default()));
     let guild = dept::guild(state.clone()).await;
     let db = format!("staffing_test_{}", ObjectId::new());
-    let mut app = replica(&authority, &db).await;
-    let mut other = replica(&authority, &db).await;
+    let mut app = replica_at(&authority, &db, uri.clone()).await;
+    let mut other = replica_at(&authority, &db, uri).await;
     for instance in [&mut app, &mut other] {
         Arc::get_mut(instance).unwrap().guild_origin = Some(guild.url.clone());
     }
     let h = login(&app, FOUNDER).await;
-    let chart = chart::setup(&app, &h, A).await;
+    let path = publish_department(&app, &h).await;
+    (authority, guild, app, other, h, path, state)
+}
+pub(super) async fn publish_department(app: &App, h: &HeaderMap) -> String {
+    let chart = chart::setup(app, h, A).await;
     expect(
-        &app,
+        app,
         M::PUT,
         &chart,
-        &h,
+        h,
         chart::draft(0, dept::structure(false)),
         200,
     )
     .await;
-    expect(&app, M::PUT, &chart, &h, chart::publish(1, 0), 200).await;
+    expect(app, M::PUT, &chart, h, chart::publish(1, 0), 200).await;
     let base = format!("{DIRECTORY}/{A}/workspaces/{WS}");
     expect(
-        &app,
+        app,
         M::PUT,
         &format!("{base}/departments/p0"),
-        &h,
+        h,
         dept::combined(REQUEST, 0, 2),
         200,
     )
     .await;
-    (
-        authority,
-        guild,
-        app,
-        other,
-        h,
-        format!("{base}/staffing"),
-        state,
-    )
+    format!("{base}/staffing")
+}
+pub(super) fn duty_need(position: &str, agent: &str) -> Value {
+    json!({"scope":position,"position":position,"workspace":WS,"agent":agent,"node":"p0","version":2})
 }
 pub(super) fn uuid(n: i64) -> String {
     format!("92222222-1234-4234-8234-{n:012}")

@@ -40,6 +40,9 @@ struct ChartRelation {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ChartEdge {
     pub id: String,
+    /// Optional display name. Neither the relationship type nor the duty scope changes when renamed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
     pub kind: String,
     pub source: String,
     pub target: String,
@@ -178,7 +181,7 @@ impl OrgChart {
     pub(super) fn declares(&self, kind: &str) -> bool {
         self.relations.iter().any(|r| r.kind == kind)
     }
-    // verus-boundary 841b544ec3cd7e5e529dff495a95399d8ad49c04be43784ac5408addc785af52 Index declared kinds and nodes, resolve endpoints and evaluate interval, covered, room and permits_edge. Expiring an edge can only remove a cycle or reduce degree, so only edge starts require a graph check.
+    // verus-boundary 665139beb8da4e4338cde0ce532ad03884bd4d131b413650780a4d323c222600 Index declared kinds and nodes, resolve endpoints and evaluate interval, covered, room and permits_edge. Expiring an edge can only remove a cycle or reduce degree, so only edge starts require a graph check.
     fn validate(&self, org: &str) -> std::result::Result<(), Problem> {
         if self.nodes.is_empty() {
             return Err(issue("empty_chart", "nodes", 0));
@@ -221,7 +224,7 @@ impl OrgChart {
             if !policy::record(
                 label(&e.id),
                 ids.insert(&e.id),
-                label(&e.scope),
+                label(&e.scope) && e.label.as_deref().is_none_or(label),
                 policy::covered(
                     e.from,
                     e.until.unwrap_or(END),

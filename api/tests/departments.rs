@@ -13,6 +13,17 @@ pub(super) struct State {
     pub(super) off: bool,
     pub(super) agent_rev: i64,
     pub(super) stops: usize,
+    pub(super) key_writes: usize,
+    key: Option<String>,
+    pub(super) involved: Vec<Value>,
+    pub(super) runs: HashMap<String, Value>,
+    pub(super) asks: Vec<Value>,
+    pub(super) coordinator: Vec<Value>,
+    pub(super) asks_down: bool,
+    pub(super) triggers: Vec<Value>,
+    pub(super) trigger_reads: usize,
+    pub(super) trigger_denied: bool,
+    pub(super) cursor_stuck: bool,
     pub(super) lose_readback: bool,
     drop_first: bool,
     writes: Vec<(String, Value)>,
@@ -70,7 +81,15 @@ fn patch_department(list: &Shared, id: &str, h: &HeaderMap, body: Value) -> Valu
 }
 
 fn work_items(list: &Shared, q: Params) -> Value {
-    if q.contains_key("assignee_id") || q["department_id"] == SECOND {
+    if q.contains_key("involves_id") {
+        let s = list.lock().unwrap();
+        return json!({"items":s.involved});
+    }
+    if let Some(agent) = q.get("assignee_id") {
+        let s = list.lock().unwrap();
+        return json!({"items":s.involved.iter().filter(|v| v["assignee"]["id"]==agent.as_str()).collect::<Vec<_>>()});
+    }
+    if q["department_id"] == SECOND {
         return json!({"items":[]});
     }
     let archived = list.lock().unwrap().rows[DEPT]["state"] == "archived";
@@ -89,17 +108,83 @@ fn work_items(list: &Shared, q: Params) -> Value {
 }
 
 pub(super) async fn guild(state: Shared) -> MockServer {
-    with_work(state, Router::new()).await
+    let runs = state.clone();
+    let asks = state.clone();
+    let schedules = state.clone();
+    let routes = Router::new()
+        .route(
+            "/v1/workspaces/{workspace}/triggers",
+            get(move |Path(ws): Path<String>, q: Params| {
+                assert_eq!(ws, WS);
+                assert_eq!(q["limit"], "200");
+                let mut data = schedules.lock().unwrap();
+                data.trigger_reads += 1;
+                let rows = &data.triggers;
+                let (status, body) = if let Some(cursor) = q.get("cursor") {
+                    assert_eq!(cursor, "triggers+/=&");
+                    if data.trigger_denied {
+                        (StatusCode::FORBIDDEN, json!({}))
+                    } else if data.cursor_stuck {
+                        (StatusCode::OK, json!({"items":[],"next_cursor":cursor}))
+                    } else {
+                        (StatusCode::OK, json!({"items":&rows[1..]}))
+                    }
+                } else if rows.len() > 1 {
+                    (
+                        StatusCode::OK,
+                        json!({"items":&rows[..1],"next_cursor":"triggers+/=&"}),
+                    )
+                } else {
+                    (StatusCode::OK, json!({"items":rows}))
+                };
+                async move { (status, Json(body)) }
+            }),
+        )
+        .route(
+            "/v1/workspaces/{workspace}/runs/{run}",
+            get(move |Path((ws, id)): Path<(String, String)>| {
+                assert_eq!(ws, WS);
+                let run = runs.lock().unwrap().runs[&id].clone();
+                async move { Json(run) }
+            }),
+        )
+        .route(
+            "/v1/workspaces/{workspace}/asks",
+            get(move |Path(ws): Path<String>, q: Params| {
+                assert_eq!(ws, WS);
+                assert_eq!(q["state"], "open");
+                assert!([PEER, THIRD].contains(&q["to_id"].as_str()));
+                let data = asks.lock().unwrap();
+                let coordinator = q.get("to_coordinator").is_some_and(|v| v == "true");
+                let rows = if coordinator {
+                    &data.coordinator
+                } else {
+                    &data.asks
+                };
+                let status = if coordinator && data.asks_down {
+                    StatusCode::SERVICE_UNAVAILABLE
+                } else {
+                    StatusCode::OK
+                };
+                let body = if let Some(cursor) = q.get("cursor") {
+                    assert_eq!(cursor, "next+/=&");
+                    json!({"items":&rows[1..]})
+                } else if rows.len() > 1 {
+                    json!({"items":&rows[..1],"next_cursor":"next+/=&"})
+                } else {
+                    json!({"items":rows})
+                };
+                async move { (status, Json(body)) }
+            }),
+        );
+    with_work(state, routes).await
 }
 
-async fn with_work(state: Shared, routes: Router) -> MockServer {
+pub(super) fn roster_routes(state: Shared) -> Router {
     let list = state.clone();
     let post = state.clone();
     let one = state.clone();
     let staff = state.clone();
-    let observe = state.clone();
-    let stop = state.clone();
-    let work = state.clone();
     let departments = get(move |q: Params| {
         let items = list
             .lock()
@@ -125,6 +210,24 @@ async fn with_work(state: Shared, routes: Router) -> MockServer {
             async move { Json(result) }
         },
     );
+    Router::new()
+        .route(
+            "/v1/workspaces/{workspace}/agents",
+            get(move |q: Params| {
+                let items = agents(&staff, q);
+                async move { Json(items) }
+            }),
+        )
+        .route("/v1/workspaces/{workspace}/departments", departments)
+        .route("/v1/workspaces/{workspace}/departments/{id}", detail)
+}
+
+async fn with_work(state: Shared, routes: Router) -> MockServer {
+    let attach = state.clone();
+    let detach = state.clone();
+    let observe = state.clone();
+    let stop = state.clone();
+    let work = state.clone();
     let me = get(|| async {
         Json(
             json!({"person_present":true,"subject":FOUNDER,"memberships":[{"workspace_id":WS,"role":"owner"}]}),
@@ -138,10 +241,6 @@ async fn with_work(state: Shared, routes: Router) -> MockServer {
             json!({"id":"wrk_01j00000000000000000000003","workspace_id":WS,"department_id":SECOND,"status":"queued"}),
         )
     });
-    let agents = get(move |q: Params| {
-        let items = agents(&staff, q);
-        async move { Json(items) }
-    });
     let work = get(move |q: Params| {
         let items = work_items(&work, q);
         async move { Json(items) }
@@ -149,14 +248,27 @@ async fn with_work(state: Shared, routes: Router) -> MockServer {
     let router = routes
         .route("/v1/me", me)
         .route("/v1/workspaces/{workspace}", workspace)
-        .route("/v1/workspaces/{workspace}/agents", agents)
+        .merge(roster_routes(state))
+        .route("/v1/workspaces/{workspace}/agents/{id}/keys/{key}", axum::routing::put(move |Path((ws,id,key)):Path<(String,String,String)>| {
+            assert_eq!((ws.as_str(),id.as_str()),(WS,PEER));
+            let mut s=attach.lock().unwrap();
+            s.key_writes+=1;
+            assert!(s.key.replace(key).is_none());
+            async {StatusCode::OK}
+        }).delete(move |Path((ws,id,key)):Path<(String,String,String)>|{
+            assert_eq!((ws.as_str(),id.as_str()),(WS,PEER));
+            assert_eq!(detach.lock().unwrap().key.take(),Some(key));
+            async {StatusCode::NO_CONTENT}
+        }))
         .route("/v1/workspaces/{workspace}/agents/{id}",get(move |Path((_,id)):Path<(String,String)>| {
            let mut s=observe.lock().unwrap();
            let unavailable=s.off && std::mem::take(&mut s.lose_readback);
            let rev=if id==PEER{s.agent_rev.max(4)}else{4};
            let enabled=id!=PEER || !s.off;
+           let keys:Vec<_>=s.key.iter().filter(|_|id==PEER).cloned().collect();
            async move{ (if unavailable{StatusCode::SERVICE_UNAVAILABLE}else{StatusCode::OK},
              Json(json!({"id":id,"owner":{"type":"workspace"},"enabled":enabled,"state":"active","revision":rev,
+              "key_ids":keys,"keys":keys.iter().map(|k|json!({"id":k,"state":"works"})).collect::<Vec<_>>(),
               "active_runs":1,"skills":[{"name":"review","version":"1"}]}))) }
         }).patch(move|Path((ws,id)):Path<(String,String)>,h:HeaderMap,Json(body):Json<Value>| {
           assert_eq!(ws,WS);
@@ -171,8 +283,6 @@ async fn with_work(state: Shared, routes: Router) -> MockServer {
           s.stops+=1;
           async move{(StatusCode::SERVICE_UNAVAILABLE,Json(json!({})))}
         }))
-        .route("/v1/workspaces/{workspace}/departments", departments)
-        .route("/v1/workspaces/{workspace}/departments/{id}", detail)
         .route("/v1/workspaces/{workspace}/work-items", work)
         .route(
             "/v1/workspaces/{workspace}/work-items/wrk_01j00000000000000000000003",
