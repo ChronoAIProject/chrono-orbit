@@ -1444,6 +1444,9 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     </header>
     {(home || (team && !route)) && roster?.directory && <p className="desk-purpose">{roster.directory.purpose}</p>}
     {library && <section className="desk-library">
+      {waitingForIndex ? <p role="status">{t.loading}</p> :
+      recordsUnavailable || company?.role!=='admin' || (!!mine.length && !historyEnabled) ?
+        <p role="alert">{t.outputUnavailable}</p> : <>
       <div className="desk-filters">
         <input type="search" aria-label={t.outputSearch} placeholder={t.outputSearch} value={query}
           onChange={e=>{search(e.target.value);pickOutput('')}}/>
@@ -1453,8 +1456,6 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           {label} · {outputs.filter(o=>o.view.object.key===key).length}
         </button>)}
       </div>
-      {waitingForIndex ? <p role="status">{t.loading}</p> :
-      recordsUnavailable || company?.role!=='admin' || queue===null ? <p role="alert">{chartCopy.delivery_unavailable}</p> :
       <div className="desk-catalog">
         <div className="desk-shelf" role="group" aria-label={t.outputTitle}>
           {results.map(o=>{
@@ -1481,7 +1482,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         </OutputDocument> : <section className="desk-placeholder" role="status">
           <FileText size={32}/>{wanted!==undefined ? t.outputMissing : results.length ? t.outputPick : t.deskNoData}
         </section>}
-      </div>}
+      </div>
+      </>}
     </section>}
     {route && <section className="desk-business" data-compact={team && !detailed || undefined}>
       <header>

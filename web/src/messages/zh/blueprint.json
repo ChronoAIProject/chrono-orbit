@@ -141,6 +141,7 @@
   "studioCitedFields": "通过稿引用字段",
   "deskMissingJob": "无法唯一定位这项任务，请核对公司和访问权限。",
   "outputTitle": "公司产出",
+  "outputUnavailable": "暂时无法核对产出清单。请确认当前账号有查看权限，稍后刷新。",
   "outputSearch": "按来源或经办人搜索",
   "outputAll": "全部产出",
   "outputMissing": "这件产出不存在或当前不可见。",
