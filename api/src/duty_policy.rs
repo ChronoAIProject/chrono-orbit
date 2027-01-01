@@ -3,6 +3,28 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+ ok == (departed && whole_workspace && !employed && 0 < observed == expected && 0 <= recorded <= now && now < recorded + 604800int),
+))]
+pub fn stop_offers(
+    departed: bool,
+    whole_workspace: bool,
+    employed: bool,
+    observed: i64,
+    expected: i64,
+    recorded: i64,
+    now: i64,
+) -> bool {
+    departed
+        && whole_workspace
+        && !employed
+        && observed > 0
+        && observed == expected
+        && recorded >= 0
+        && recorded <= now
+        && now - recorded < 604800
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
  ok == (0 <= start < end <= 253402300799int && (!overlaps || !absence)),
 ))]
 pub fn window(start: i64, end: i64, overlaps: bool, absence: bool) -> bool {

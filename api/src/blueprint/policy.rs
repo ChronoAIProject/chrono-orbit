@@ -747,3 +747,53 @@ pub fn effect_authority(original: bool, live: bool, reason: bool, proofs: usize)
 pub fn delivery_ready(same: bool, armed: bool, within: bool, blind: bool, current: bool) -> bool {
     same && armed && within && (blind || current)
 }
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (head && n>0 && n<=10 && unique && objective && amount)))]
+pub fn desk_design(head: bool, n: usize, unique: bool, objective: bool, amount: bool) -> bool {
+    head && n > 0 && n <= 10 && unique && objective && amount
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(level=>ensures
+ (level==2)==admin,(level==1)==(!admin&&member&&assigned),(level==0)==(!admin&&(!member||!assigned))))]
+pub fn desk_access(admin: bool, member: bool, assigned: bool) -> u8 {
+    if admin {
+        2
+    } else if member && assigned {
+        1
+    } else {
+        0
+    }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (fresh && valid && future && bounded && owner)))]
+pub fn agenda_resolution(
+    fresh: bool,
+    valid: bool,
+    future: bool,
+    bounded: bool,
+    owner: bool,
+) -> bool {
+    fresh && valid && future && bounded && owner
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (open && guild && result && authorized && distinct && evidence)))]
+pub fn agenda_close(
+    open: bool,
+    guild: bool,
+    result: bool,
+    authorized: bool,
+    distinct: bool,
+    evidence: bool,
+) -> bool {
+    open && guild && result && authorized && distinct && evidence
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (open && !already && due<=now)))]
+pub fn agenda_escalate(open: bool, already: bool, due: u64, now: u64) -> bool {
+    open && !already && due <= now
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (active && permitted && deadline && dispatch)))]
+pub fn agenda_job(active: bool, permitted: bool, deadline: bool, dispatch: bool) -> bool {
+    active && permitted && deadline && dispatch
+}

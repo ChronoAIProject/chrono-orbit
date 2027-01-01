@@ -1081,3 +1081,146 @@ async fn blueprint_effects_discovered_authorized_and_reconciled_on_both_channels
     }
     app.store.db.drop().await.unwrap()
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_desk_rebuilds_from_current_role_and_hides_admin_data() {
+    let (app, _provider, role, _, _, _) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let admin = || browser(&app, ACCOUNT, Some("g".into()));
+    let root = format!("/api/v1/companies/{ORG}/blueprint");
+    let api = expect(
+        &app,
+        M::GET,
+        "/api/nyxid/openapi.json",
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    let (route, _) = api["paths"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, entry)| entry["get"]["operationId"] == "getOrbitDesk")
+        .unwrap();
+    let path = route.replace("{organization}", ORG);
+    let desk = |request: Value| json!({"kind":"desk","request":request});
+    let mut g =
+        serde_json::from_str::<Value>(include_str!("blueprint_flows.json")).unwrap()[9].clone();
+    g["nodes"][0]["action"]["parent"] = Value::Null;
+    g["nodes"][0]["action"]["blockers"] = json!([]);
+    let resolve = desk(
+        json!({"kind":"resolve","key":"release","subject":ACCOUNT,"due":now()+300,"decision":"confirm draft","version":2,"input":{"amountMinor":10,"values":{"brief":"restricted input"}}}),
+    );
+    for (i,action) in [
+  json!({"kind":"save","graph":g}),json!({"kind":"publish","draft":1}),
+  desk(json!({"kind":"design","panels":["inbox","goals","board","calendar","decisions","details","load","organization","forecast","meetings"],"objective":"confidential","forecastMinor":12})),
+  desk(json!({"kind":"release","draft":3})),
+  desk(json!({"kind":"propose","key":"release","meeting":"spring","topic":"Review"})),resolve.clone()
+ ].into_iter().enumerate(){
+   let key=format!("desk-{i}");
+   let cmd=flow_change(i as i64,action);
+   let [left,right]=if i%2==0{[proxy(),admin()]}else{[admin(),proxy()]};
+   let result=expect(&app,M::POST,&root,&keyed(left,&key),cmd.clone(),200).await;
+   assert_eq!(result,expect(&app,M::POST,&root,&keyed(right,&key),cmd,200).await)
+ }
+    expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(proxy(), "duplicate"),
+        flow_change(6, resolve),
+        409,
+    )
+    .await;
+    let close = flow_change(
+        6,
+        desk(json!({"kind":"close","key":"release","meeting":"summer"})),
+    );
+    expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(admin(), "premature"),
+        close.clone(),
+        409,
+    )
+    .await;
+    for actor in ["admin", "member", "viewer"] {
+        *role.lock().unwrap() = actor;
+        let (status, h, view) = call(&app, M::GET, &path, admin(), Value::Null).await;
+        assert_eq!(status, 200);
+        assert_eq!(h["cache-control"], "no-store");
+        assert_eq!(
+            view,
+            expect(&app, M::GET, &path, &proxy(), Value::Null, 200).await
+        );
+        assert_eq!(view["issuer"], ISSUER);
+        assert_eq!(view["role"], actor);
+        assert_eq!(view["layoutVersion"], 4);
+        assert_eq!(
+            view["inbox"].as_array().unwrap().len(),
+            usize::from(actor != "viewer")
+        );
+        if actor == "admin" {
+            assert_eq!(view["activities"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                view["admin"]["agenda"][0]["assignment"]["run"],
+                view["activities"][0]["run"]
+            );
+        } else {
+            for restricted in ["confidential", "restricted input", "confirm draft", "flow-"] {
+                assert!(!view.to_string().contains(restricted));
+            }
+            assert!(view["admin"].is_null());
+            assert!(view["revision"].is_null());
+            for h in [proxy(), admin()] {
+                expect(&app, M::POST, &root, &keyed(h, "close"), close.clone(), 403).await;
+            }
+        }
+        println!("desk channels {actor} {view}");
+    }
+    for h in [proxy(), admin()] {
+        expect(
+            &app,
+            M::GET,
+            &path.replace(ORG, OTHER),
+            &h,
+            Value::Null,
+            404,
+        )
+        .await;
+    }
+    for h in [proxy_until(now() - 120), HeaderMap::new()] {
+        expect(&app, M::GET, &path, &h, Value::Null, 401).await;
+    }
+    *role.lock().unwrap() = "admin";
+    let design =
+        desk(json!({"kind":"design","base":4,"panels":["board","inbox"],"objective":"second"}));
+    expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(proxy(), "redesign"),
+        flow_change(6, design),
+        200,
+    )
+    .await;
+    let old = expect(&app, M::GET, &path, &admin(), Value::Null, 200).await;
+    assert_eq!(old["layoutVersion"], 4);
+    expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(proxy(), "publish"),
+        flow_change(7, desk(json!({"kind":"release","draft":7}))),
+        200,
+    )
+    .await;
+    let rebuilt = expect(&app, M::GET, &path, &admin(), Value::Null, 200).await;
+    assert_eq!(rebuilt["layoutVersion"], 8);
+    assert_eq!(rebuilt["panels"], json!(["board", "inbox"]));
+    assert_eq!(old["activities"], rebuilt["activities"]);
+    println!("desk rebuild {rebuilt}");
+    app.store.db.drop().await.unwrap()
+}

@@ -91,6 +91,7 @@ struct Skill {
 struct Agent {
     #[serde(default)]
     skills: Vec<Skill>,
+    active_runs: Option<u32>,
     revision: Option<i64>,
     id: String,
     owner: Owner,
@@ -393,6 +394,26 @@ pub(crate) fn employee_ids(workspace: &str, agent: &str) -> bool {
 }
 
 impl VerifiedAgent<'_> {
+    // verus-boundary 81088d76e27b0fb326d9ddcbd366b7530eba1e369cd20ca5f62bcdbeaf28ebc0 Read the active execution count separately from the list of work directly assigned to this agent. A missing count is not evidence of no executions.
+    pub(crate) fn active_runs(&self) -> Option<u32> {
+        self.agent.active_runs
+    }
+
+    // verus-boundary eefc52bdf43db56e80578f9b56cf2f65680253c50bf0dab357be73eb21e1360f Send only the updateAgent switch-off body at the verified path and observed revision. A live agent read, not the transport response, confirms disablement.
+    pub(crate) async fn stop_offers(&self, request: &str) -> Result<()> {
+        let key = format!("orbit-stop-{}-{request}", self.agent.id);
+        self.guild
+            .send_json(
+                Method::PATCH,
+                &self.path,
+                &key,
+                br#"{"enabled":false}"#,
+                Some(self.revision()?),
+            )
+            .await?;
+        Ok(())
+    }
+
     // verus-boundary 6c215147368dee8df4f41b1edd3807f6e551fddf7f32f351945800f7fd7209e8 Observe the worker's own disablement independently of workspace availability.
     pub(crate) fn disabled(&self) -> bool {
         !self.agent.enabled || self.agent.removed.is_some() || self.agent.state == "archived"

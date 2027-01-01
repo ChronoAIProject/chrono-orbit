@@ -71,3 +71,10 @@
   .blueprint .wf-nodes button { grid-template-columns: 1fr 1fr; }
   .wf-nodes small { grid-column: 1 / -1; }
 }
+
+.bp-desk { gap: 0 clamp(20px, 4vw, 56px); grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); }
+.bp-desk > section { padding-block: 18px 24px; }
+.bp-desk section > section { border-bottom: 0; }
+.bp-desk .bp-job { margin-top: 12px; }
+.bp-desk .bp-job dl { width: 100%; margin: 0; }
+.bp-desk :target { scroll-margin-top: 88px; outline: 2px solid var(--text-accent); outline-offset: 6px; }

@@ -63,6 +63,12 @@ pub(super) enum DutyOrder {
         agent_id: String,
         items: Vec<InventoryRef>,
     },
+    /// After a full exit only. Stop new Guild offers, without interrupting running work.
+    StopOffers {
+        case: String,
+        #[serde(rename = "guildRevision")]
+        guild_revision: i64,
+    },
     Assign {
         case: String,
         item: u32,
@@ -205,7 +211,7 @@ impl DutyBook {
     }
 }
 impl StaffBook {
-    // verus-boundary 751e243655b5e8b63f13de3728c09943d96fd448a9de59ef2cf1f7009ab21060 Serialize duty decisions with the positions and their open intervals. All transitions preserve the original author in the immutable history.
+    // verus-boundary 16621365f6530475c58c08fe4fd376f1e499ab7246e758ba1bde9b872f5c31b4 Serialize duty decisions with the positions and their open intervals. All transitions preserve the original author in the immutable history.
     pub(super) fn duty_change(
         &mut self,
         order: &DutyOrder,
@@ -350,6 +356,17 @@ impl StaffBook {
                     at,
                 });
             }
+            DutyOrder::StopOffers {
+                case,
+                guild_revision,
+            } => {
+                actor.guild_grant()?;
+                if self.history.iter().any(|r| matches!(&r.input.change,
+                    StaffingAction::Duty{order:DutyOrder::StopOffers{case:previous,guild_revision:rev}}
+                    if case==previous && guild_revision==rev)) {
+                    return Err(CHANGED);
+                }
+            }
             DutyOrder::Assign {
                 case,
                 item,
@@ -459,6 +476,92 @@ pub(in crate::companies) async fn service_access(
     Ok(())
 }
 
+impl Staff<'_> {
+    // verus-boundary 223a36e1eeedcb1adc54b0f8b1d58c6185eddf4455f203214fcd3c431f17697c Serialize exit instructions before the remote effect. Replays reuse the same original revision and seven-day window. A changed revision with offers still enabled requires a new decision.
+    pub(super) async fn execute(&self, input: StaffingCommand) -> Result<StaffingReceipt> {
+        if !company_policy::same_account(
+            input.issuer == self.account.issuer,
+            input.subject == self.account.subject,
+        ) {
+            return Err(CHANGED);
+        }
+        if !canonical_uuid(input.request_id.as_bytes()) {
+            return Err(BAD);
+        }
+        let StaffingAction::Duty {
+            order:
+                DutyOrder::StopOffers {
+                    case,
+                    guild_revision,
+                },
+        } = &input.change
+        else {
+            return self.commit(input).await;
+        };
+        let guild = Guild::personal(self.app, self.account)?;
+        let book = self.load().await?;
+        let original = book.replay(&input)?;
+        let row = book
+            .duty
+            .cases
+            .iter()
+            .find(|r| &r.id == case)
+            .ok_or(CHANGED)?;
+        let id = &row.agent_id;
+        let departed = book.duty.departed.contains(id);
+        let open = book
+            .appointments
+            .iter()
+            .any(|a| &a.agent_id == id && a.until.is_none());
+        if !departed || row.appointment.is_some() || open {
+            return Err(CHANGED);
+        }
+        let agent = guild.verify_agent(self.org, self.workspace, id).await?;
+        if agent.disabled() {
+            if agent.revision()? <= *guild_revision || self.account.role(self.org).await? != "admin"
+            {
+                return Err(CHANGED);
+            }
+            return original.ok_or(CHANGED);
+        }
+        if agent.revision()? != *guild_revision {
+            return Err(CHANGED);
+        }
+        let expected = *guild_revision;
+        let receipt = match original {
+            Some(r) => r,
+            None => self.commit(input).await?,
+        };
+        if self.account.role(self.org).await? != "admin" {
+            return Err(DENIED);
+        }
+        if !rule::stop_offers(
+            departed,
+            row.appointment.is_none(),
+            open,
+            agent.revision()?,
+            expected,
+            receipt.at,
+            identity::now() as i64,
+        ) {
+            return Err(CHANGED);
+        }
+        let sent = agent.stop_offers(&receipt.request_id).await;
+        let observed = guild
+            .verify_agent(self.org, self.workspace, id)
+            .await
+            .map_err(|_| LOST)?;
+        if self.account.role(self.org).await? != "admin" {
+            return Err(DENIED);
+        }
+        if observed.disabled() && observed.revision()? > expected {
+            return Ok(receipt);
+        }
+        sent?;
+        Err(LOST)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct CaseQuery {
@@ -477,6 +580,8 @@ pub(super) struct HandoverAudit {
     state: String,
     waiting: usize,
     guild_disabled: bool,
+    guild_revision: i64,
+    active_runs: Option<u32>,
     guild_keys: usize,
     local_key_closed: bool,
     unresolved: Vec<String>,
@@ -501,7 +606,7 @@ struct Party {
 #[utoipa::path(get,path="/api/v1/companies/{organization}/workspaces/{workspace}/staffing/handover",operation_id="getCompanyHandover",
  security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String,Path),("workspace"=String,Path),("case"=String,Query)),
  responses((status=200,body=HandoverAudit),(status=401,description="Sign in"),(status=403,description="Personal administrator required"),(status=404,description="Unavailable"),(status=409,description="Changed during verification"),(status=503,description="Evidence incomplete")))]
-// verus-boundary d85948c9edfe8037a979f7fe28517c9bd3e0a830372142684c82550a1184ea7f Reconcile only the named immutable case and agent, without modifying any external service or inferring the status of unrelated assets.
+// verus-boundary 6c899e56b743472304b5e64c551ce4b937ea501fdd78f6bb71a0e8701f7d7b7c Reconcile only the named immutable case and agent, without modifying any external service or inferring the status of unrelated assets.
 pub(super) async fn audit(
     State(app): State<App>,
     headers: HeaderMap,
@@ -576,7 +681,7 @@ pub(super) async fn audit(
         if !open.is_empty() {
             unresolved.push("work".to_owned())
         }
-        if !runs.is_empty() {
+        if !runs.is_empty() || agent.active_runs() != Some(0) {
             unresolved.push("run".to_owned())
         }
     }
@@ -594,6 +699,8 @@ pub(super) async fn audit(
         unresolved,
         waiting,
         guild_disabled: agent.disabled(),
+        guild_revision: agent.revision()?,
+        active_runs: agent.active_runs(),
         guild_keys: agent.key_count(),
         local_key_closed,
         open_work: open.into_iter().collect(),

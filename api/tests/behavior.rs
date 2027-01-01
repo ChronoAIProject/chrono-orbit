@@ -329,6 +329,7 @@ async fn nyxid_discovery_describes_proxy_calls() {
             ("StaffingAction", "validUntil", 1),
             ("StaffingAction", "costMinor", 1),
             ("DutyOrder", "agentId", 3),
+            ("DutyOrder", "guildRevision", 1),
         ] {
             let variants = &schemas[action]["oneOf"];
             assert_eq!(

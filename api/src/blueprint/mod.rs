@@ -3,6 +3,11 @@ use decision::*;
 #[cfg(test)]
 #[path = "../../tests/blueprint_decisions.rs"]
 pub(crate) mod decision_tests;
+mod desk;
+use desk::*;
+#[cfg(test)]
+#[path = "../../tests/blueprint_desk.rs"]
+mod desk_tests;
 mod dispatch;
 mod effect;
 use effect::*;
@@ -99,12 +104,16 @@ impl IntoResponse for Failure {
     }
 }
 
-// verus-boundary e12d24ba757acb50a8f97d4d59b9ee8ba2c17c2c8cfdbc1e16b17b1f39ae170e mechanical: mounts the seven Axum operations with their request body limit.
+// verus-boundary 84f5cd5820c1e8d596a447f1f11393a54ea3ed093023b04137b8df0b1429ca11 mechanical: mounts the eight Axum operations with their request body limit.
 pub fn routes() -> Router<App> {
     Router::new()
         .route(
             "/api/v1/companies/{organization}/blueprint",
             get(read).post(commit),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/desk",
+            get(read_desk),
         )
         .route(
             "/api/v1/companies/{organization}/blueprint/preview",
@@ -202,6 +211,28 @@ async fn read(
         .map_err(Failure::Auth)?;
     let workspace = ledger(&a, &member).load().await?;
     Ok(Json(workspace.snapshot(&member.subject)))
+}
+
+/// Read a fresh view filtered for this member. Management data is never returned to other roles.
+#[utoipa::path(get,path="/api/v1/companies/{organization}/blueprint/desk",operation_id="getOrbitDesk",
+    params(("organization"=String, Path, description="Bound organization UUID")),
+    security(("NyxIDProxy"=[]), ("BrowserSession"=[])),
+    responses((status=200,body=DeskSnapshot),(status=401,description="Sign in"),(status=404,description="Not a member"),(status=503,description="Access or data unconfirmed")))]
+// verus-boundary 0121f41d36c1e7f5c63498fa52bca01048eec86f6b98269fa6a9d3e686345952 Checks organization membership and serializes the filtered MongoDB view with cache storage disabled.
+async fn read_desk(
+    State(a): State<App>,
+    Path(org): Path<String>,
+    h: HeaderMap,
+) -> Outcome<Json<DeskSnapshot>> {
+    let m = companies::authorize(&a, &h, &Method::GET, &org, CompanyAction::Read)
+        .await
+        .map_err(Failure::Auth)?;
+    let view =
+        ledger(&a, &m)
+            .load()
+            .await?
+            .desk_snapshot(m.issuer, m.organization_id, m.subject, m.role);
+    Ok(Json(view))
 }
 
 /// Commit one revision as administrator. Proxy calls require personal account:read delegation.
@@ -363,8 +394,9 @@ async fn preview_upgrade(
 }
 
 #[derive(OpenApi)]
-#[openapi(paths(read, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
+#[openapi(paths(read, read_desk, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
     TemplateAction,TemplateBook,Origin,Retirement,UpgradePlan,Choice,Disposition,Phase,UpgradeJob,UpgradeReport,Difference,MemberRow,UpgradeProblem,
+    DeskRequest,DeskSnapshot,DeskBook,DeskLayout,Panel,Agenda,Assignment,FollowUp,InboxNote,Activity,ActivityStep,
     EffectRequest,EffectPhase,Provider,EffectStep,EffectIntent,Attempt,EffectProof,
     DecisionTable,DecisionRow,Predicate,FactTest,Verdict,Seat,Delegation,DecisionBinding,DecisionAnswer,DecisionStatus,DecisionRecord,DecisionReply,
     FlowSample,SampleEvent,FlowBook,FlowVersion,FlowGraph,FlowNode,FlowAction,FlowInput,Limits,Action,Branch,Trigger,JoinMode,
