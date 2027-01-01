@@ -616,3 +616,48 @@ pub(crate) async fn responsibility_context(
     }
     Ok((member, facts))
 }
+
+/// The incoming identity or delegation is consumed once. Each company still needs a live role and binding.
+// verus-boundary 4b89e3383d72dc99a156894ab65b7403d42fcf4de28c10710f2ec84d03a76c2d Validates the two canonical UUIDs with company_pair and consumes only one incoming account proof.
+pub(crate) async fn authorize_pair(
+    app: &App,
+    headers: &HeaderMap,
+    method: &Method,
+    first: &str,
+    second: &str,
+) -> Result<(CompanyMember, CompanyMember)> {
+    if !company_policy::company_pair(
+        canonical_uuid(first.as_bytes()),
+        canonical_uuid(second.as_bytes()),
+        first == second,
+    ) {
+        return Err(MISSING);
+    }
+    let account = CompanyAccount::authenticate(app, headers, method).await?;
+    let first_member = report_member(app, &account, first).await?;
+    let second_member = report_member(app, &account, second).await?;
+    Ok((first_member, second_member))
+}
+
+// verus-boundary b702578fdf822e578c44e35e84b0a9bacceaf50f2a8fe89e8dfecda092aa9cec Binds one live account.role and allowed result to the matching tenant record using the verified issuer.
+async fn report_member(app: &App, account: &CompanyAccount, org: &str) -> Result<CompanyMember> {
+    let role = account.role(org).await?;
+    if !company_policy::allowed(
+        CompanyAction::Read,
+        role == "admin",
+        role == "member",
+        role == "viewer",
+    ) {
+        return Err(MISSING);
+    }
+    let record = read(app, &tenant(&account.issuer, org))
+        .await?
+        .ok_or(MISSING)?;
+    Ok(CompanyMember {
+        issuer: account.issuer.clone(),
+        organization_id: org.to_owned(),
+        subject: account.subject.clone(),
+        role,
+        company: record.company(),
+    })
+}

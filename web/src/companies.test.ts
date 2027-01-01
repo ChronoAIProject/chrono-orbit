@@ -574,6 +574,22 @@ test('backend registration stays scoped and an unconfirmed move does not render 
     assert.deepEqual(JSON.parse(init.body),check.command)
     return Response.json(seen)
   }),seen)
+  const waiting={...check,status:'waiting',submissionSequence:null,checkedFields:null,interruptionSequence:'0000000000000000020'}
+  const returned={...check,status:'queued',interruptionSequence:'0000000000000000021'}
+  for(const observation of [waiting,returned]){
+    const paused={...seen,moves:[moved],checks:[observation]}
+    assert.deepEqual(await employeeBackend(employee,signal,query,async()=>Response.json(paused)),paused)
+    const arrival={...observation,fence:1}
+    await assert.rejects(employeeBackend(employee,signal,query,async()=>Response.json({...seen,
+      moves:[{...observedMove,work:[{...ticket,status:observation.status,arrival}]}]})),/backend_unconfirmed/)
+  }
+  for(const observation of [
+    {...waiting,interruptionSequence:check.claimSequence},{...waiting,submissionSequence:check.submissionSequence},
+    {...returned,interruptionSequence:check.submissionSequence},{...returned,submissionSequence:null},
+    {...returned,interruptionSequence:undefined},{...check,interruptionSequence:returned.interruptionSequence},
+  ]){
+    await assert.rejects(employeeBackend(employee,signal,query,async()=>Response.json({...seen,checks:[observation]})),/backend_unconfirmed/)
+  }
   for(const patch of [{claimSequence:check.moveSequence},{submissionSequence:null},{fence:0},{progress:105},
     {command:{...check.command,change:{...change,movement:requestId}}},{status:'working'},{spendMicros:0}]){
     await assert.rejects(employeeBackend(employee,signal,query,async()=>Response.json({...seen,checks:[{...check,...patch}]})),/backend_unconfirmed/)

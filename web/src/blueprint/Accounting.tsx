@@ -65,6 +65,7 @@ function Prepare({t,v,send}:FormProps){
        obligation:text(f,'obligation'),prepaid:f.has('prepaid')
      }:kind==='reverse'?{kind,original:ref}:kind==='deliver'?{kind,sale:ref}:{kind,sale:ref,amount:number(f,'amount')}
      send({kind:'prepare',input:{
+       intercompany:text(f,'peer')||text(f,'reference')?{counterparty:text(f,'peer'),reference:text(f,'reference')}:undefined,
        event:text(f,'event'),evidence:text(f,'evidence'),month:number(f,'month'),entry,
        chart:previous?.chart??chart.stamp.revision,instance:previous?.instance??text(f,'instance'),
        version:previous?.version??number(f,'version'),object:previous?.object??text(f,'object'),center:previous?.center??text(f,'center')
@@ -93,6 +94,11 @@ function Prepare({t,v,send}:FormProps){
          <option key={x.prepared.revision} value={x.prepared.revision}>#{x.prepared.revision} · {x.input.event} · {x.input.instance}</option>)}</select></label>
        {kind!=='deliver'&&kind!=='reverse'&&amount('amount')}
      </>}
+     {(kind==='sale'||kind==='charge')&&<details><summary>{t.rpInternal}</summary>
+       <p>{t.rpInternalHint}</p>
+       <label>{t.rpPeer}<input name="peer" pattern="[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"/></label>
+       <label>{t.rpReference}<input name="reference"/></label>
+     </details>}
      <label>{t.acMonth}<input type="number" required min="1" max="12" name="month"/></label>
      <label>{t.acEvent}<input name="event" required/></label>
      <label>{t.acEvidence}<input name="evidence" required/></label>
@@ -107,6 +113,7 @@ function Entry({x,t,send}:{x:Voucher;t:Copy;send:FormProps['send']}){
  return <article className="bp-job" id={'journal-'+id}>
    <strong>#{id} · {t['ac_'+info.entry.kind]} · {info.event} · {x.posted?t.acPosted:x.rejected?t.acRejected:x.approval?t.acExtra:t.acPending}</strong>
    <span>{t.acMonth} {info.month} · {info.center} · {t.acChart} v{info.chart}</span>
+   {info.intercompany&&<span>{t.rpInternal} · {info.intercompany.counterparty} / {info.intercompany.reference}</span>}
    <span>{info.object} v{info.version} · {info.instance} · {info.evidence}</span>
    {x.lines.map((l,i)=><span key={i}>{l.account} · {l.debit?t.acDebit:t.acCredit} {l.debit||l.credit}</span>)}
    <small>{x.prepared.subject} → {x.approval?.subject} {x.posted?.subject??x.rejected?.subject} · {x.assessment} {x.review}</small>
@@ -153,7 +160,7 @@ export function Accounting(props:YearProps){
  const {view,toolbar,disabled,commit}=useAnnual(props,(c,y)=>c.accounting(y),(c,k,b:JournalCommand)=>c.journal(k,b))
  const send=(action:JournalAction)=>view&&commit({year:view.year,edition:view.edition,expectedRevision:view.revision,action})
  return <main className="shell blueprint bp-plan">
-   <div className="bp-title"><h1>{t.accounting}</h1><a href={'?organization='+encodeURIComponent(props.org)+'&settlement=1'}>{t.settlement}</a><a href="?">{t.companies}</a></div>
+   <div className="bp-title"><h1>{t.accounting}</h1><a href={'?organization='+encodeURIComponent(props.org)+'&reporting=1'}>{t.reporting}</a><a href={'?organization='+encodeURIComponent(props.org)+'&settlement=1'}>{t.settlement}</a><a href="?">{t.companies}</a></div>
    {toolbar}<p>{t.acNotice}</p>
    {view&&<fieldset key={view.year+'-'+view.revision} disabled={disabled} className="wf-work bp-grid">
      <div>

@@ -205,6 +205,19 @@ export function blueprintClient(subject: string, organization: string, signal: A
     return view
   }
   return {
+    improvement:(year:number)=>annual<ImprovementView>('/improvement',year),
+    improve:(key:string,cmd:ImprovementCommand)=>send<Receipt>('/improvement',cmd,key),
+    measure:(cmd:ImprovementCommand)=>send<Measure>('/improvement/preview',cmd),
+    reporting:(year:number)=>annual<ReportView>('/reporting',year),
+    publishReport:(key:string,cmd:ReportCommand)=>send<Receipt>('/reporting',cmd,key),
+    previewReport:(cmd:ReportCommand)=>send<MonthlyReport>('/reporting/preview',cmd),
+    consolidate:async(year:number,month:number,counterparty:string)=>{
+      const query=new URLSearchParams({year:String(year),month:String(month),counterparty})
+      const data=await send<GroupReport>('/reporting/consolidation?'+query)
+      if(!data.issuer||data.subject!==subject||data.organizationId!==organization||data.counterparty!==counterparty||
+         organization===counterparty||data.year!==year||data.month!==month)throw new BlueprintError('account_changed',409)
+      return data
+    },
     settlement:(year:number)=>annual<SettlementView>('/settlements',year),
     settle:(key:string,cmd:SettlementCommand)=>send<Receipt>('/settlements',cmd,key),
     accounting:(year:number)=>annual<AccountingView>('/accounting',year),
@@ -662,7 +675,7 @@ export type JournalEvent=
  | {kind:'deliver';sale:number}
  | {kind:'return'|'badDebt'|'collect';sale:number;amount:number}
  | {kind:'reverse';original:number}
-export type JournalInput={chart:number;month:number;instance:string;version:number;object:string;center:string;event:string;evidence:string;entry:JournalEvent}
+export type JournalInput={intercompany?:{counterparty:string;reference:string};chart:number;month:number;instance:string;version:number;object:string;center:string;event:string;evidence:string;entry:JournalEvent}
 export type JournalAction=
  | {kind:'configure';settings:JournalSettings}
  | {kind:'prepare';input:JournalInput}
@@ -697,3 +710,34 @@ export type SettlementView=AnnualView&{
  book:{year:number;orders:PayOrder[];statements:{imported:JournalStamp;line:{data:StatementInput;kind:string;original:string|null};voucher:number|null}[]}
  aging:{order:number;open:number;state:string;days:number;collection:boolean;expectedIn:number;expectedOut:number}[]
 }
+
+export type CashFlow={day:number;incoming:number;outgoing:number}
+export type CashScenario={name:string;source:string;flows:CashFlow[]}
+export type Closure={cutoff:string;accruals:string;depreciation:string;deferrals:string;exchange:string;reconciliation:string;taxRule:string|null;unresolved:string[]}
+export type ReportCommand={year:number;month:number;edition:number;expectedRevision:number;checklist:Closure;scenarios:CashScenario[]}
+export type Financials={cash:number;receivable:number;deferred:number;tax:number;payable:number;revenue:number;expense:number;openingCash:number;movement:number;assets:number;liabilities:number;equity:number}
+export type MonthlyReport={
+ year:number;month:number;currency:string;through:string;stamp:JournalStamp;closeRevision:number|null;actual:Financials;checklist:Closure
+ trace:{voucher:number;month:number;chart:number;account:string;category:string;debit:number;credit:number}[]
+ stress:{assumption:CashScenario;firstGap:string|null;availableDays:number;shortfall:number;endingCash:number}[]
+ jurisdiction:string|null;taxRuleKnown:boolean;filingReceipt:string|null;blocked:string[]
+}
+export type ReportView=AnnualView&{reports:MonthlyReport[]}
+export type GroupReport={issuer:string;subject:string;organizationId:string;counterparty:string;year:number;month:number;currency:string;firstVersion:number;secondVersion:number;matches:number;eliminated:number;eliminatedIncome:number;combined:Financials}
+
+export type Learning='adopt'|'continue'|'withdraw'|'reopen'
+export type SampleWindow={start:number;end:number;evidence:string;events:{event:string;at:number;revenue:number;refund:number}[]}
+export type MeasureRule={cadence:'weekly'|'monthly'|'quarterly';delaySeconds:number;minimum:number;refundBps:number}
+export type Measure={verdict:'pending'|'onTarget'|'correction'|'reopen'|'pass';sample:SampleWindow;duplicates:number;revenue:number;refund:number;mature:boolean;known:boolean;met:boolean;within:boolean;stable:boolean}
+export type TrialOrder={key:string;meeting:string;cause:string;hypothesis:string;strategy:string;due:number;version:number}
+export type ImprovementAction=
+ | {kind:'launch';plan:number;goal:string;rule:MeasureRule;before:SampleWindow;order:TrialOrder}
+ | {kind:'revise';previous:string;order:TrialOrder}
+ | {kind:'study';key:string;meeting:string;lesson:string;decision:Learning;after:SampleWindow}
+export type ImprovementCommand={year:number;expectedRevision:number;edition:number;action:ImprovementAction}
+type RevenueGoal={plan:number;goal:string;result:string;owner:string;source:string;unit:string;target:number}
+type TrialOutcome={stamp:JournalStamp;meeting:string;lesson:string;decision:Learning;after:Measure;ticket:string;executedAt:number}
+type Experiment={stamp:JournalStamp;order:TrialOrder;run:string;dispatch:string;outcome:TrialOutcome|null}
+export type ImprovementCase={year:number;target:RevenueGoal;rule:MeasureRule;baseline:Measure;rounds:Experiment[]}
+type TrialStatus={key:string;escalatedAt:number|null;ready:boolean;report:{key:string;ticket:string;state:string;evidence:string}|null;executedAt:number|null;failed:boolean}
+export type ImprovementView=AnnualView&{canOpen:boolean;canReview:boolean;targets:RevenueGoal[];cases:ImprovementCase[];jobs:TrialStatus[]}

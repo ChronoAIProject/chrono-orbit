@@ -123,9 +123,13 @@ pub struct Workspace {
     #[serde(default)]
     pub strategy: Vec<super::PlanEdition>,
     #[serde(default)]
+    pub improvements: Vec<super::Improvement>,
+    #[serde(default)]
     pub journals: Vec<super::FiscalJournal>,
     #[serde(default)]
     pub settlements: Vec<super::SettlementBook>,
+    #[serde(default)]
+    pub reports: Vec<super::MonthlyReport>,
     #[serde(default)]
     pub templates: TemplateBook,
     #[serde(default)]

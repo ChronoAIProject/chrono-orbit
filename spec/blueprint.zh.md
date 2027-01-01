@@ -507,3 +507,73 @@ verify.blueprint 证明 pay_request、pay_approval、pay_dispatch、pay_match、
 | 5 | openchrono:verify、app-frameworks、frontend-design、openchrono:deploy-local | 双端核租户、当前角色、同键异参、过期和撤回。市场数据不进入模板导出。使用合成数据，真实外发和生产条件待验 |
 
 verify.blueprint 验证录入、拆分、许可截止、阶段转换、窗口、商机比率和份额守恒。数据库写入、身份、时钟和来源集合投影由工作区行为及双端测试核对。重点反例见 blueprint_market、blueprint_upgrades 与 blueprint_channels。
+
+[第四公司 #47 实机记录](https://github.com/ChronoAIProject/chrono-orbit/issues/47#issuecomment-8270995803)对应 8436a9f3。独立 Chrome 查证、退票待冲销、退款、工资只申请和 600 / 400 分笔收款已验证。r153 七条合成流水均核销，20 张已过账凭证借贷各 8930。未发起真实付款。
+
+## #48 月结、合并与现金压力预测
+
+若甲有两张编号不同的 100 应收，仅以金额匹配乙的 100 应付就可能消去错误交易。另一种错误是在集团汇总里暴露乙的客户明细。依据 [FRC 公司治理准则](https://www.frc.org.uk/library/standards-codes-policy/corporate-governance/uk-corporate-governance-code/) 的内部控制要求，保留两家公司各自的截止依据和授权。收入确认沿用 #46 的履约记录，参照 [IFRS 15](https://www.ifrs.org/issued-standards/list-of-standards/ifrs-15-revenue-from-contracts-with-customers/)。本应用生成内部管理报表。计提、折旧、汇兑和地区规则由复核人提供依据，系统不计算法定税款、不执行申报。
+
+```text
+单家公司 journal.review --> 预演关账清单 + 本年试算 + 三个 90 天现金情景
+  +-- 截止、履约、核销、证据或差异未决 --> 提示阻断，拒绝发布
+  +-- 已确认 --> 同一版本锁定期间和发布月报，已关期间可补发一次
+       +-- 本公司年度授权 --> 按月看凭证号、科目版本、借贷行和假设
+       +-- 下期调整 --> 原凭证冲销另记，原月报保留
+
+同一身份一次验签 --> 核对甲、乙当前角色与绑定 --> 各自生效的合并授权
+  +-- 任一侧缺授权或组织不合法 --> 无可见结果
+  +-- 双方同月已发布 --> 复算各自原账，匹配对手、编号、币种和方向
+       +-- 差额、部分履约或无法解释的税费 --> 拒绝生成合并报表
+       +-- 同值 --> 只返回抵销额和合并汇总，原账、客户与凭证均不外传
+```
+
+网页入口 `?organization={uuid}&reporting=1`。NyxID 发现 getOrbitReports 对应 GET blueprint/reporting?year=2027，previewOrbitReport 对应 POST blueprint/reporting/preview。publishOrbitReport 对应 POST blueprint/reporting，携带 Idempotency-Key，保留原年度、月份、章程、期望版本、关账依据与情景。getOrbitConsolidation 对应 GET blueprint/reporting/consolidation?year=2027&month=1&counterparty={uuid}。双方分别在未预收销售和供应商应付原凭证中登记 intercompany.counterparty 与 intercompany.reference，按原有权限独立批准。合并专属权限采用双方各自的 consolidate 条款，internal、delegable 和个人 consult，need.scope 同为 consolidate。每层授权的 objects 同时包含年度字符串及 `2027:对方组织UUID`。只授予合并权限的人员不具备本公司明细读取权。
+
+| 验收 | 技能 | 本树行为证据 |
+| --- | --- | --- |
+| 1 | prd-development、openchrono:architect、interrogate | consolidation_requires_two_current_scopes 验证同号同向、金额不等、编号错、异签发方、异主体、权限失效均拒绝。两方内部往来各 100，抵销后应收应付及收入费用均为 0，两边原账序列化逐字节不变 |
+| 2 | app-frameworks、openchrono:implement | monthly_cash_carries_forward 验证首月 0 + 1200 = 1200、次月 1200 + 0 = 1200，次月资产 1200 = 负债 1000 + 权益 200，六行追溯到原凭证 |
+| 3 | openchrono:verify | closing_checks_and_dates 先拒绝缺依据、未决差异及未授权。关账后补录拒绝，第二月独立审批冲销恢复零余额，首月报告同值。地区或规则缺失显示待核，即使录入规则也没有法定回执 |
+| 4 | openchrono:implement、verify | 月末余额 0，次日收 100，第四日付 130 得首次缺口 2 月 4 日、最大缺口 30。第二日付 200 得 2 月 2 日及 100。第六日付 90 则 90 天内无缺口。假设独立留源，同日净额，天数自月末次日起算 |
+| 5 | openchrono:deploy-local、ship-change | blueprint_group_reports_authenticate_once 发现四项操作，合成代理身份只核一次原始请求，两侧各核一次角色。预览、发布和原键恢复跨端同值，未登录或失效 401、无审批权 403、撤销对方成员资格 404、差异 409。Chrome 回放拒绝后移除旧合并结果。真实两家公司联调与生产未验 |
+
+verify.company 证明 company_pair。verify.blueprint 证明 internal_origin、group_authority、report_ready、pair_balance、cash_day、stress_inputs、tax_basis、report_balanced、cash_step 和 cash_gap。删除对方授权判断的变异违反后置条件。数据库、解码、时点、凭证分类和报表组装另以源码摘要与行为测试覆盖。报告只覆盖当前年度账套，年初从该账套零余额起算，权益为本年净损益。跨年结转、多币种集团折算、未标记的往来识别、独立税务核验与外部申报无证据。
+
+## #49 经营例会与改进
+
+收入 1000 已经达标，退款 120 却超过 5%。如果仅凭会议结论或工单完工就推广，第一次试验的 150 退款也会被误判为成功。参考 [PDSA](https://deming.org/explore/pdsa/) 分开执行和学习，按 [DORA](https://dora.dev/guides/dora-metrics/) 的多指标建议同时核对收入与退款，沿 [Dive Deep](https://www.aboutamazon.com/about-us/leadership-principles) 的做法下钻到唯一事件。金额、阈值和业务判断均来自公司的版本和本次输入。
+
+```text
+年度 improve 授权 + 当前公司成员
+  | 管理员有 Handle 和 annual_plan 读取权
+  v
+周会、月会或季会 --> #44 当前目标版、负责人、来源、币种和样本
+  +-- 样本缺失或未成熟 --> 显示待核，不建单
+  +-- 收入不足或退款超限 --> 原因、假设、策略、到期日
+       | 同次提交写入 #39 议题和固定版本流程
+       +-- 未完成到期 --> #35 定时器按原议题升级一次
+       +-- correct 决策 + #42 按对象授权 --> #36 服务端派单
+            +-- 回执未知、无授权或记录不符 --> 保持待核
+            +-- 已证实失败 --> 保留原工单，可改假设另开新单
+            +-- 已证实完成 --> 独立 Review 复测，记录后续会议和学习
+                 +-- 缺新样本 --> 不得判定
+                 +-- 未达标、超限或退款率变坏 --> 只允许重开
+                 +-- 通过 --> 明确选择采纳、撤回或继续试验
+```
+
+入口为 `?organization={uuid}&improvement=1`。NyxID 的 getOrbitImprovement 读取 GET blueprint/improvement?year=2027，previewOrbitImprovement 重算 POST blueprint/improvement/preview，commitOrbitImprovement 以同一公司 POST blueprint/improvement 和 Idempotency-Key 提交。两种 POST 均传 year、edition、expectedRevision、action。重算不产生派发，写入时再核对。在未知结果时按同一主体、原键与原输入恢复，重新签发本次请求的代理身份。全部状态随原蓝图同一文档做多数写入和版本比较。原有文档默认为空数组，普通蓝图快照不附带样本。
+
+* launch 选年度计划中的正值收入目标，单位如 USD minor，目标值用于约定时长的观察窗口。固定原来源、基点上限、最小唯一事件数和时延。窗口按 UTC 秒计，含首不含尾。以来源与事件键去重，同键异值拒绝，封存后的来源提取编号和事件不可跨轮再用。退款合计为分子、退款前收入合计为分母。按交叉乘积比较，不截断比例。每条样本收入为正，退款在零及该笔收入之间。数据由经办人和复核人按来源提交，系统未独立验证外部提取的完整性。
+* order 使用已发布的手动流程，brief 传入试验策略，金额 0，经 correct 决策到 Guild 节点。经营者在权责页依原授权处理 `meeting-{议题键}` 和同一 run。派发保留原单键，只有对应的授权和服务端回执能作为执行证据。会议周期描述本次决议，未自动发出周期会议邀请。到期升级沿用 #39，未新增调度器。
+* study 绑定本轮议题。个人 improve 年度 Review 与经办链、目标负责人分离。复测用执行之后的等长窗口和新原件。通过后选 adopt、withdraw 或 continue，失败仅允许 reopen。结果同时核销该次已完成的会议执行任务，已有跟进记录原样保留。执行核销不代表效果达标。revise 引用上一轮并更换议题、会议、假设及策略，沿用上一份已核实测量。采纳时间为 adopt 结果的 outcome.stamp.at，策略为同轮 order.strategy。保留原计划及历史各轮，不反写财务或市场记录。
+
+| 验收 | 使用的技能 | 本树原始行为 |
+| --- | --- | --- |
+| 1 | prd-development、app-frameworks、openchrono:architect | no_order_on_partial_stale_or_duplicate_metrics 验证两笔唯一事件 600 和 400，重复一笔仍为 1000，改值、窗口终点、过早与样本不足均拒绝。收入 10001、退款 501 超过 500 基点 |
+| 2 | openchrono:interrogate、implement | 收入 1000、退款 120 触发纠偏，责任人取自目标，截止 280。缺样本仅返回 pending。流程或期限不合格时无残留议题和运行实例 |
+| 3 | openchrono:implement、verify | blueprint_improvement_two_rounds_across_channels 从计划 v5、流程 v7 到 #15。第一轮重开，第二轮采纳。两轮服务端合成回执不同，复测各有新来源原件，第二轮读回第一轮同值 |
+| 4 | openchrono:interrogate、verify | 到期前不升级，到期升级一次。minutes_are_not_evidence_and_worse_refunds_prevent_adoption 验证已有纪要、缺逐单授权、错误工单、撤销、同源旧样本、早于执行及限内变坏均不能采纳。已核失败可修订，未知不重派 |
+| 5 | openchrono:deploy-local、ship-change | 合成浏览器会话与代理发现三操作，拒绝未登录、令牌失效、无权、跨组织、重复改值及伪造工单。同键竞争回执相同。Chrome 回放拒采纳、重开和历史。真实 NyxID、外部 Guild、联合副本重启与生产仍待证 |
+
+verify.blueprint 在实际生产根证明 metric_window、metric_event、metric_known、refund_within、refund_stable、improvement_due、improvement_pass、trial_order、trial_execution、trial_reviewer、trial_revision、trial_decision、trial_clearance、trial_goal、trial_input、trial_dispatch。去掉退款率不恶化条件的变异未通过。时间、授权与工作流记录提取、来源索引、序列化及数据库提交依赖源码摘要和行为测试。

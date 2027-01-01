@@ -1,5 +1,6 @@
 use super::*;
 use crate::blueprint::governance_tests::{document, R as REVIEWER};
+use crate::blueprint::reporting_tests::TWO;
 use crate::blueprint::settlement_tests::CHECK;
 use crate::blueprint::tests::{graph, scenario};
 use axum::extract::Path;
@@ -15,11 +16,23 @@ fn proxy() -> HeaderMap {
 }
 
 fn proxy_until(expires: u64) -> HeaderMap {
+    proxy_as(ACCOUNT, expires)
+}
+fn scoped_delegation(subject: &str) -> String {
+    static ISSUED: std::sync::LazyLock<u64> = std::sync::LazyLock::new(now);
+    let issued = if subject == REVIEWER { *ISSUED } else { now() };
+    signed(&json!({
+        "iss":ISSUER,"aud":ISSUER,"sub":subject,"exp":issued+60,"iat":issued,
+        "token_type":"access","delegated":true,"delegation_origin":"service",
+        "act":{"sub":"studio"},"scope":"account:read"
+    }))
+}
+fn proxy_as(subject: &str, expires: u64) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(
         "x-nyxid-identity-token",
         signed(&json!({
-            "iss":ISSUER,"aud":ORIGIN,"sub":ACCOUNT,"exp":expires,"iat":expires-60,
+            "iss":ISSUER,"aud":ORIGIN,"sub":subject,"exp":expires,"iat":expires-60,
             "jti":ObjectId::new().to_hex(),"nyx_service_id":SERVICE
         }))
         .parse()
@@ -27,13 +40,7 @@ fn proxy_until(expires: u64) -> HeaderMap {
     );
     headers.insert(
         "x-nyxid-delegation-token",
-        signed(&json!({
-            "iss":ISSUER,"aud":ISSUER,"sub":ACCOUNT,"exp":now()+60,"iat":now(),
-            "token_type":"access","delegated":true,"delegation_origin":"service",
-            "act":{"sub":"studio"},"scope":"account:read"
-        }))
-        .parse()
-        .unwrap(),
+        scoped_delegation(subject).parse().unwrap(),
     );
     headers
 }
@@ -69,8 +76,10 @@ async fn bound(
             let checker=h.get("authorization").is_some_and(|v|v==checker_header.as_str());
             async move {Json(json!({"sub":if reviewer{REVIEWER}else if checker{CHECK}else{ACCOUNT}}))}
         }))
-        .route("/api/v1/users/me", get(|| async {
-            Json(json!({"id":ACCOUNT,"user_type":"person","is_active":true,
+        .route("/api/v1/users/me", get(|h:HeaderMap| async move {
+            let delegate=format!("Bearer {}",scoped_delegation(REVIEWER));
+            let subject=if h.get("authorization").is_some_and(|v|v==delegate.as_str()){REVIEWER}else{ACCOUNT};
+            Json(json!({"id":subject,"user_type":"person","is_active":true,
                 "email":"synthetic@example.test","email_verified":true,"mfa_enabled":true,"has_password":false,
                 "is_admin":false,"is_operator":false,"role":"user","created_at":"then","updated_at":"now",
                 "capabilities":{"billing_available":false,"create_feature_flags":false,"enabled_features":[],
@@ -90,10 +99,10 @@ async fn bound(
                     } else { *current }
                 };
                 async move {
-                    if org != ORG || (subject != ACCOUNT && subject != REVIEWER && subject != CHECK) {
+                    if (org != ORG && org!=TWO) || (org==TWO && role=="peer-revoked") || (subject != ACCOUNT && subject != REVIEWER && subject != CHECK) {
                         return StatusCode::NOT_FOUND.into_response();
                     }
-                    Json(json!({"membership_id":"m","user_id":subject,"role":if subject!=ACCOUNT{"member"}else{role},"revoked_at":null,
+                    Json(json!({"membership_id":"m","user_id":subject,"role":if subject!=ACCOUNT || role=="peer-revoked" {"member"}else{role},"revoked_at":null,
                         "scope_source":"role","allowed_service_ids":null,"effective_allowed_service_ids":[],
                         "created_at":"then"})).into_response()
                 }
@@ -1859,8 +1868,11 @@ async fn blueprint_controls_across_sessions_and_personal_delegations() {
 }
 
 async fn annual_foundation(app: &App, draft: Value) {
-    let gov = format!("/api/v1/companies/{ORG}/blueprint/governance");
-    app.store.durable_collection("companyOpenings").insert_one(doc!{"issuer":ISSUER,"subject":ACCOUNT,"organizationId":ORG,"state":"created","requestId":OTHER}).await.unwrap();
+    foundation_for(app, ORG, draft).await;
+}
+async fn foundation_for(app: &App, org: &str, draft: Value) {
+    let gov = format!("/api/v1/companies/{org}/blueprint/governance");
+    app.store.durable_collection("companyOpenings").insert_one(doc!{"issuer":ISSUER,"subject":ACCOUNT,"organizationId":org,"state":"created","requestId":if org==ORG{OTHER}else{TWO}}).await.unwrap();
     for (i,(h,action)) in [
    (browser(app,ACCOUNT,Some("g".into())),json!({"kind":"convene","base":null,"opens":0,"closes":now()+600,"written":true,"proposal":{"kind":"charter","document":draft,"effectiveAt":0}})),
    (proxy(),json!({"kind":"vote","motion":1,"principal":ACCOUNT,"choice":"yes"})),
@@ -2830,4 +2842,653 @@ async fn blueprint_market_cannot_deliver_after_a_cross_channel_withdrawal() {
         .await;
     }
     app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_group_reports_authenticate_once_check_both_and_never_release_detail() {
+    use crate::blueprint::{
+        accounting_tests::{decide, prepare, source},
+        reporting_tests::{command, origin, rules},
+        settlement_tests::chart,
+    };
+    let (app, _provider, role, calls, writes, _) =
+        bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let review = || browser(&app, REVIEWER, Some("review".into()));
+    let path = annual_path(
+        &app,
+        "getOrbitReports",
+        "publishOrbitReport",
+        Some("previewOrbitReport"),
+    )
+    .await;
+    let doc = expect(
+        &app,
+        M::GET,
+        "/api/nyxid/openapi.json",
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    let group = doc["paths"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, v)| v["get"]["operationId"] == "getOrbitConsolidation")
+        .unwrap()
+        .0
+        .replace("{organization}", ORG);
+    let combined = format!("{group}?year=2027&month=1&counterparty={TWO}");
+    for other in [
+        TWO,
+        OTHER,
+        ORG,
+        "NOT-AN-ID",
+        "80000000-0000-4000-8000-0000000000AA",
+    ] {
+        for h in [web(), proxy()] {
+            let err = expect(
+                &app,
+                M::GET,
+                &combined.replace(TWO, other),
+                &h,
+                Value::Null,
+                404,
+            )
+            .await;
+            assert_eq!(err, json!({"error":"not_found"}))
+        }
+    }
+    expect(
+        &app,
+        M::PUT,
+        &format!("/api/v1/companies/{TWO}/bindings/{OTHER}"),
+        &web(),
+        json!({"issuer":ISSUER,"subject":ACCOUNT,"name":"Private company"}),
+        200,
+    )
+    .await;
+    let make = |r: i64, a: Value| json!({"year":2027,"edition":4,"expectedRevision":r,"action":a});
+    for (org, peer, inbound) in [(ORG, TWO, true), (TWO, ORG, false)] {
+        foundation_for(&app, org, rules(peer)).await;
+        let reports = path.replace(ORG, org);
+        let root = reports.trim_end_matches("/reporting");
+        let journal = format!("{root}/accounting");
+        let mut instance = Value::Null;
+        for (i, change) in source("USD", 100).into_iter().enumerate() {
+            instance = expect(
+                &app,
+                M::POST,
+                root,
+                &keyed(proxy(), &format!("input-{i}")),
+                json!({"expectedRevision":4+i,"change":change}),
+                200,
+            )
+            .await["instance"]
+                .clone();
+        }
+        let id = instance.as_str().unwrap();
+        for (r, h, action) in [
+            (7, review(), chart()),
+            (8, web(), origin(id, peer, inbound, 100)),
+            (9, review(), decide(9)),
+        ] {
+            expect(
+                &app,
+                M::POST,
+                &journal,
+                &keyed(h, &format!("journal-{r}")),
+                make(r, action),
+                200,
+            )
+            .await;
+        }
+        if inbound {
+            let bad = expect(
+                &app,
+                M::POST,
+                &format!("{reports}/preview"),
+                &review(),
+                command(10),
+                200,
+            )
+            .await;
+            assert_eq!(bad["blocked"], json!(["delivery_period"]));
+            expect(
+                &app,
+                M::POST,
+                &reports,
+                &keyed(review(), "early"),
+                command(10),
+                409,
+            )
+            .await;
+            expect(
+                &app,
+                M::POST,
+                &journal,
+                &keyed(web(), "fulfil"),
+                make(
+                    10,
+                    prepare(id, "delivery", 1, json!({"kind":"deliver","sale":9})),
+                ),
+                200,
+            )
+            .await;
+            expect(
+                &app,
+                M::POST,
+                &journal,
+                &keyed(review(), "fulfil-checked"),
+                make(11, decide(11)),
+                200,
+            )
+            .await;
+        }
+        let rev = if inbound { 12 } else { 10 };
+        let good = command(rev);
+        let preview = expect(
+            &app,
+            M::POST,
+            &format!("{reports}/preview"),
+            &review(),
+            good.clone(),
+            200,
+        )
+        .await;
+        assert_eq!(preview["blocked"], json!([]));
+        assert_eq!(preview["closeRevision"], Value::Null);
+        let via_proxy = expect(
+            &app,
+            M::POST,
+            &format!("{reports}/preview"),
+            &proxy_as(REVIEWER, now() + 60),
+            good.clone(),
+            200,
+        )
+        .await;
+        assert_eq!(preview["stress"], via_proxy["stress"]);
+        assert_eq!(preview["trace"], via_proxy["trace"]);
+        for invalid in [HeaderMap::new(), proxy_until(now() - 180)] {
+            expect(
+                &app,
+                M::GET,
+                &format!("{reports}?year=2027"),
+                &invalid,
+                Value::Null,
+                401,
+            )
+            .await;
+            expect(
+                &app,
+                M::POST,
+                &format!("{reports}/preview"),
+                &invalid,
+                good.clone(),
+                401,
+            )
+            .await;
+            expect(
+                &app,
+                M::POST,
+                &reports,
+                &keyed(invalid, "expired"),
+                good.clone(),
+                401,
+            )
+            .await;
+        }
+        for h in [web(), proxy()] {
+            expect(
+                &app,
+                M::POST,
+                &reports,
+                &keyed(h, "unauthorized"),
+                good.clone(),
+                403,
+            )
+            .await;
+        }
+        let result = expect(
+            &app,
+            M::POST,
+            &reports,
+            &keyed(proxy_as(REVIEWER, now() + 60), "release"),
+            good.clone(),
+            200,
+        )
+        .await;
+        assert_eq!(
+            result,
+            expect(
+                &app,
+                M::POST,
+                &reports,
+                &keyed(review(), "release"),
+                good.clone(),
+                200
+            )
+            .await
+        );
+        expect(
+            &app,
+            M::POST,
+            &reports,
+            &keyed(review(), "again"),
+            command(rev + 1),
+            409,
+        )
+        .await;
+        let url = format!("{reports}?year=2027");
+        let view = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
+        assert_eq!(
+            view,
+            expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await
+        );
+        assert_eq!(view["reports"][0]["closeRevision"], rev + 1);
+        assert_eq!(view["reports"][0]["trace"], preview["trace"]);
+        println!("reporting channels {view}");
+        if inbound {
+            expect(&app, M::GET, &combined, &proxy(), Value::Null, 404).await;
+        }
+    }
+    let requests = calls.lock().unwrap().len();
+    let before = writes.lock().unwrap().len();
+    let report = expect(&app, M::GET, &combined, &proxy(), Value::Null, 200).await;
+    {
+        let lock = calls.lock().unwrap();
+        let actions = &lock[requests..];
+        assert_eq!(
+            actions
+                .iter()
+                .filter(|(_, p)| p.ends_with("/users/me"))
+                .count(),
+            1
+        );
+        for org in [ORG, TWO] {
+            assert_eq!(
+                actions
+                    .iter()
+                    .filter(|(_, p)| p.contains(org) && p.ends_with("/authorization"))
+                    .count(),
+                1
+            )
+        }
+    }
+    assert_eq!(
+        report,
+        expect(&app, M::GET, &combined, &web(), Value::Null, 200).await
+    );
+    assert_eq!(report["eliminated"], 100);
+    assert_eq!(report["combined"]["receivable"], 0);
+    assert_eq!(report["combined"]["payable"], 0);
+    let text = report.to_string();
+    for sensitive in [
+        "private",
+        "source",
+        "journal",
+        "trace",
+        "voucher",
+        "supplier",
+        "Private company",
+        "pair-private",
+        "checklist",
+        "instance",
+    ] {
+        assert!(!text.contains(sensitive))
+    }
+    println!("reporting consolidation {report}");
+    expect(&app, M::GET, &combined, &review(), Value::Null, 404).await;
+    expect(
+        &app,
+        M::GET,
+        &combined,
+        &proxy_until(now() - 180),
+        Value::Null,
+        401,
+    )
+    .await;
+    expect(&app, M::GET, &combined, &HeaderMap::new(), Value::Null, 401).await;
+    *role.lock().unwrap() = "peer-revoked";
+    for h in [web(), proxy()] {
+        expect(&app, M::GET, &combined, &h, Value::Null, 404).await;
+    }
+    assert_eq!(before, writes.lock().unwrap().len());
+    app.store.db.drop().await.unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_improvement_two_rounds_across_channels() {
+    use crate::blueprint::{
+        improvement_tests::{
+            control_cmd, correction_flow, launch_cmd, mandates, order, revenue_plan, study_cmd,
+        },
+        pending_dispatches, record_dispatch, DispatchReport, DispatchState,
+    };
+    use crate::companies::{authorize, CompanyAction};
+    let (app, _provider, role, _, _, _) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let path = annual_path(
+        &app,
+        "getOrbitImprovement",
+        "commitOrbitImprovement",
+        Some("previewOrbitImprovement"),
+    )
+    .await;
+    let url = format!("{path}?year=2027");
+    let preview = format!("{path}/preview");
+    let root = path.trim_end_matches("/improvement");
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let reviewer = || browser(&app, REVIEWER, Some("review".into()));
+    let peer = || proxy_as(REVIEWER, now() + 60);
+    for h in [&web as &dyn Fn() -> HeaderMap, &proxy] {
+        expect(&app, M::GET, &url, &h(), Value::Null, 403).await;
+    }
+    annual_foundation(&app, mandates()).await;
+    expect(
+        &app,
+        M::POST,
+        &format!("{root}/strategy"),
+        &keyed(proxy(), "revenue"),
+        revenue_plan(),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        root,
+        &keyed(web(), "pilot"),
+        flow_change(5, json!({"kind":"save","graph":correction_flow()})),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        root,
+        &keyed(proxy(), "live"),
+        flow_change(6, json!({"kind":"publish","draft":6})),
+        200,
+    )
+    .await;
+    let first = launch_cmd(now());
+    let mut insufficient = first.clone();
+    insufficient["action"]["before"]["events"] = json!([]);
+    for h in [&web as &dyn Fn() -> HeaderMap, &proxy] {
+        let x = expect(&app, M::POST, &preview, &h(), insufficient.clone(), 200).await;
+        assert_eq!(x["known"], false);
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(h(), "missing"),
+            insufficient.clone(),
+            409,
+        )
+        .await;
+    }
+    let before = expect(&app, M::POST, &preview, &web(), first.clone(), 200).await;
+    assert_eq!(
+        before,
+        expect(&app, M::POST, &preview, &proxy(), first.clone(), 200).await
+    );
+    assert_eq!(
+        (before["revenue"].as_u64(), before["refund"].as_u64()),
+        (Some(1000), Some(120))
+    );
+    assert_eq!(before["within"], false);
+    assert_eq!(before["duplicates"], 1);
+    let mut cmd = first.clone();
+    let mut revision = 7;
+    let mut saved = None;
+    let m = authorize(&app, &web(), &M::GET, ORG, CompanyAction::Manage)
+        .await
+        .unwrap();
+    for (key, amount, decision) in [("fix_one", 150, "reopen"), ("fix_two", 30, "adopt")] {
+        let (maker, other) = if saved.is_none() {
+            (web(), proxy())
+        } else {
+            (proxy(), web())
+        };
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(peer(), "deny"),
+            cmd.clone(),
+            403,
+        )
+        .await;
+        let receipt = expect(&app, M::POST, &path, &keyed(maker, key), cmd.clone(), 200).await;
+        let replay = expect(&app, M::POST, &path, &keyed(other, key), cmd.clone(), 200).await;
+        assert_eq!(receipt, replay);
+        let run = receipt["instance"].as_str().unwrap();
+        revision += 1;
+        assert_eq!(receipt["revision"], revision);
+        assert!(pending_dispatches(&app, &m).await.unwrap().is_empty());
+        let mut injected = study_cmd(key, revision, now() - 10, 10, "adopt");
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(reviewer(), "early"),
+            injected.clone(),
+            409,
+        )
+        .await;
+        injected["action"]["ticket"] = json!("client");
+        expect(&app, M::POST, &path, &keyed(peer(), "spoof"), injected, 422).await;
+        expect(
+            &app,
+            M::POST,
+            &format!("{root}/controls"),
+            &keyed(web(), &format!("allow-{key}")),
+            control_cmd(revision, key, run),
+            200,
+        )
+        .await;
+        revision += 1;
+        let jobs = pending_dispatches(&app, &m).await.unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].run, run);
+        assert_eq!(jobs[0].values["brief"], cmd["action"]["order"]["strategy"]);
+        let report = DispatchReport {
+            key: jobs[0].key.clone(),
+            state: DispatchState::Completed,
+            ticket: format!("synthetic-{key}"),
+            evidence: format!("server-evidence-{key}"),
+        };
+        let ack = record_dispatch(&app, &m, report.clone()).await.unwrap();
+        assert_eq!(ack, record_dispatch(&app, &m, report).await.unwrap());
+        revision += 1;
+        assert_eq!(ack.revision, revision);
+        let unreviewed = expect(&app, M::GET, &url, &reviewer(), Value::Null, 200).await;
+        assert!(unreviewed["jobs"].as_array().unwrap().last().unwrap()["executedAt"].is_number());
+        println!("improvement pending {key} {unreviewed}");
+        // The first admissible one-second cohort starts after the server timestamp.
+        // One native deadline per observation. No status query or retry.
+        let start = now() + 1;
+        let study = study_cmd(key, revision, start, amount, decision);
+        let mature = std::time::UNIX_EPOCH + std::time::Duration::from_secs(start + 2);
+        tokio::time::sleep_until(
+            tokio::time::Instant::now()
+                + mature
+                    .duration_since(std::time::SystemTime::now())
+                    .unwrap_or_default(),
+        )
+        .await;
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(proxy(), "self"),
+            study.clone(),
+            403,
+        )
+        .await;
+        let result = expect(&app, M::POST, &preview, &peer(), study.clone(), 200).await;
+        assert_eq!(
+            result,
+            expect(&app, M::POST, &preview, &reviewer(), study.clone(), 200).await
+        );
+        assert_eq!(result["stable"], decision == "adopt");
+        assert_eq!(
+            result["verdict"],
+            if decision == "adopt" {
+                "pass"
+            } else {
+                "reopen"
+            }
+        );
+        println!(
+            "improvement review {key} {view}",
+            view = json!({"command":study,"measure":result})
+        );
+        if decision == "reopen" {
+            let mut promote = study.clone();
+            promote["action"]["decision"] = json!("adopt");
+            for h in [peer(), reviewer()] {
+                expect(
+                    &app,
+                    M::POST,
+                    &path,
+                    &keyed(h, "early-adopt"),
+                    promote.clone(),
+                    409,
+                )
+                .await;
+            }
+        }
+        let token = format!("review-{key}");
+        let (a, b) = tokio::join!(
+            async {
+                expect(
+                    &app,
+                    M::POST,
+                    &path,
+                    &keyed(peer(), &token),
+                    study.clone(),
+                    200,
+                )
+                .await
+            },
+            async {
+                expect(
+                    &app,
+                    M::POST,
+                    &path,
+                    &keyed(reviewer(), &token),
+                    study.clone(),
+                    200,
+                )
+                .await
+            }
+        );
+        assert_eq!(a, b);
+        revision += 1;
+        let view = expect(&app, M::GET, &url, &reviewer(), Value::Null, 200).await;
+        assert_eq!(
+            view,
+            expect(&app, M::GET, &url, &peer(), Value::Null, 200).await
+        );
+        assert_eq!(view["targets"], json!([]));
+        assert_eq!(view["revision"], revision);
+        let rounds = view["cases"][0]["rounds"].as_array().unwrap();
+        let last = &rounds.last().unwrap()["outcome"];
+        assert_eq!(last["decision"], decision);
+        assert_eq!(last["ticket"], format!("synthetic-{key}"));
+        let desk = expect(
+            &app,
+            M::GET,
+            &format!("{root}/desk"),
+            &web(),
+            Value::Null,
+            200,
+        )
+        .await;
+        let follow = &desk["admin"]["agenda"].as_array().unwrap().last().unwrap()["followUp"];
+        assert_eq!(follow["ticket"], last["ticket"]);
+        assert_eq!(follow["meeting"], last["meeting"]);
+        println!("improvement followed {key} {follow}");
+        println!("improvement reviewed {key} {view}");
+        assert!(last["stamp"]["at"].as_u64().unwrap() >= start + 2);
+        if let Some(ref original) = saved {
+            assert_eq!(original, &rounds[0]);
+            assert_eq!(rounds.len(), 2)
+        }
+        saved = Some(rounds[0].clone());
+        cmd = json!({"year":2027,"edition":4,"expectedRevision":revision,"action":{"kind":"revise","previous":key,"order":order("fix_two",now())}});
+    }
+    let view = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
+    assert_eq!(
+        view,
+        expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await
+    );
+    assert_eq!(view["cases"][0]["baseline"], before);
+    assert_eq!(view["jobs"].as_array().unwrap().len(), 2);
+    println!("improvement channels {view}");
+    for h in [&web as &dyn Fn() -> HeaderMap, &proxy] {
+        expect(
+            &app,
+            M::GET,
+            &url.replace(ORG, OTHER),
+            &h(),
+            Value::Null,
+            404,
+        )
+        .await;
+        expect(
+            &app,
+            M::GET,
+            &url.replace("2027", "2028"),
+            &h(),
+            Value::Null,
+            403,
+        )
+        .await;
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(h(), "fix_one"),
+            cmd.clone(),
+            409,
+        )
+        .await;
+    }
+    for h in [&HeaderMap::new as &dyn Fn() -> HeaderMap, &|| {
+        proxy_until(now() - 120)
+    }] {
+        expect(&app, M::GET, &url, &h(), Value::Null, 401).await;
+        expect(&app, M::POST, &preview, &h(), first.clone(), 401).await;
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(h(), "fix_one"),
+            first.clone(),
+            401,
+        )
+        .await;
+    }
+    *role.lock().unwrap() = "member";
+    for h in [&web as &dyn Fn() -> HeaderMap, &proxy] {
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(h(), "fix_one"),
+            first.clone(),
+            403,
+        )
+        .await;
+    }
+    *role.lock().unwrap() = "viewer";
+    for h in [&web as &dyn Fn() -> HeaderMap, &proxy] {
+        expect(&app, M::GET, &url, &h(), Value::Null, 403).await;
+    }
+    app.store.db.drop().await.unwrap()
 }

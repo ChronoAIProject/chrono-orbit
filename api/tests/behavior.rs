@@ -360,6 +360,7 @@ async fn nyxid_discovery_describes_proxy_calls() {
     .await;
     for api in [&doc, &full] {
         let schemas = &api["components"]["schemas"];
+        assert!(schemas["WorkObservation"]["properties"]["interruptionSequence"].is_object());
         for (action, field, count) in [
             ("BackendAction", "runtimeId", 1),
             ("BackendAction", "witnessId", 1),

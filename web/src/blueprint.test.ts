@@ -517,3 +517,81 @@ test('capture preserves missing campaign and separation requires another custome
   f.set('target','new')
   assert.deepEqual(marketAction(f),{...fields,kind:'separate',target:'new',due:1798761600})
 })
+test('consolidation requires both identities and the exact peer and period, with no retry on denial',async()=>{
+  const record={issuer:'test',subject:'me',organizationId:'a',counterparty:'b',year:2027,month:1,eliminated:100}
+  let response=record,reads=0
+  const client=blueprintClient('me','a',new AbortController().signal,async(path,init)=>{
+    assert.equal(path,'/api/v1/companies/a/blueprint/reporting/consolidation?year=2027&month=1&counterparty=b')
+    assert.equal(init.method,'GET')
+    assert.equal(new Headers(init.headers).get('X-Orbit-Subject'),'me')
+    reads++
+    return response?Response.json(response):Response.json({error:'not_found'},{status:404})
+  },false)
+  assert.equal((await client.consolidate(2027,1,'b')).eliminated,100)
+  for(const key of ['issuer','subject','organizationId','counterparty','year','month']){
+    response={...record,[key]:key==='month'?2:''}
+    await assert.rejects(client.consolidate(2027,1,'b'),/account_changed/)
+  }
+  response=null
+  await assert.rejects(client.consolidate(2027,1,'b'),/not_found/)
+  assert.equal(reads,8)
+})
+test('publishing freezes the preview input, recovering with the exact closing key',async()=>{
+  let posts=0
+  const command={year:2027,month:1,edition:4,expectedRevision:11,checklist:{cutoff:'original'},scenarios:[]}
+  const client=blueprintClient('me','a',new AbortController().signal,async(path,init)=>{
+    const key=new Headers(init.headers).get('Idempotency-Key')
+    assert.deepEqual(JSON.parse(init.body),command)
+    if(path.endsWith('/reporting/preview')){
+      assert.equal(key,null)
+      return Response.json({blocked:['delivery_period']})
+    }
+    assert.ok(path.endsWith('/reporting'))
+    assert.equal(key,'close1')
+    if(++posts===1)throw Error('lost')
+    return Response.json({revision:12,version:12,instance:null})
+  },false)
+  assert.deepEqual((await client.previewReport(command)).blocked,['delivery_period'])
+  await assert.rejects(client.publishReport('close1',command),/lost/)
+  assert.equal((await client.publishReport('close1',command)).revision,12)
+})
+
+test('operating reviews bind the organization, year and person before showing measured outcomes',async()=>{
+  const identity={issuer:'local',year:2027,subject:'me',organizationId:'acme'}
+  let response={...identity}
+  const client=blueprintClient('me','acme',new AbortController().signal,async(path,init)=>{
+    assert.equal(path,'/api/v1/companies/acme/blueprint/improvement?year=2027')
+    assert.equal(new Headers(init.headers).get('X-Orbit-Subject'),'me')
+    assert.equal(init.method,'GET')
+    return Response.json(response)
+  },false)
+  assert.deepEqual(await client.improvement(2027),identity)
+  for(const k of Object.keys(identity)){
+    response={...identity,[k]:k==='year'?2028:''}
+    await assert.rejects(client.improvement(2027),/account_changed/)
+  }
+})
+
+test('a retest submits only the observation and decision and recovers a lost receipt with the same key',async()=>{
+  const input={year:2027,edition:4,expectedRevision:10,action:{kind:'study',key:'fix_one',meeting:'Retest',
+    lesson:'Refunds rose',decision:'reopen',after:{start:105,end:106,evidence:'export',events:[{event:'x',at:105,revenue:100,refund:30}]}}}
+  let writes=0
+  const client=blueprintClient('me','acme',new AbortController().signal,async(path,init)=>{
+    const key=new Headers(init.headers).get('Idempotency-Key')
+    assert.equal(init.method,'POST')
+    assert.deepEqual(JSON.parse(init.body),input)
+    if(path.endsWith('/improvement/preview')){
+      assert.equal(key,null)
+      return Response.json({verdict:'reopen',refund:30,revenue:100})
+    }
+    assert.ok(path.endsWith('/improvement'))
+    assert.equal(key,'study-key')
+    if(++writes===1)throw Error('lost')
+    return Response.json({revision:11,version:11,instance:'run'})
+  },false)
+  assert.equal((await client.measure(input)).verdict,'reopen')
+  assert.equal(writes,0)
+  await assert.rejects(client.improve('study-key',input),/lost/)
+  assert.equal((await client.improve('study-key',input)).revision,11)
+  assert.equal(writes,2)
+})
