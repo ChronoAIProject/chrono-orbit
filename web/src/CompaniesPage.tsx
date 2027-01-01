@@ -1,4 +1,3 @@
-import { OperationsPanel } from './OperationsPanel'
 import { BudgetPanel } from './BudgetPanel'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Building2, ChevronRight, Plus, RefreshCw } from 'lucide-react'
@@ -10,8 +9,6 @@ import { pageHref } from './locale'
 import { messages } from './messages'
 import { validClaimValue } from './permissions'
 import { LaunchPanel } from './LaunchPanel'
-import { ProcurementPanel } from './ProcurementPanel'
-import { CapacityPanel } from './CapacityPanel'
 import { StaffingPanel } from './StaffingPanel'
 import { DepartmentsPanel } from './DepartmentsPanel'
 import { DispatchPanel } from './DispatchPanel'
@@ -370,10 +367,6 @@ function CompanyView({ locale, subject, t, id, bind, recheck }: Context & { id: 
         {company.role === 'admin' && <DepartmentsPanel company={company} t={t} reload={reload} />}
         {company.role === 'admin' && <DispatchPanel company={company} t={t} reload={reload} />}
         {company.role === 'admin' && <StaffingPanel company={company} t={t} reload={reload} />}
-        {company.role === 'admin' && <CapacityPanel key={JSON.stringify([company.issuer, company.organizationId, company.subject])} company={company} t={t} reload={reload} />}
-        {company.role === 'admin' && <ProcurementPanel company={company} t={t} reload={reload}
-          blueprint={pageHref(locale, 'blueprint') + '?organization=' + company.organizationId} />}
-        {company.role === 'admin' && <OperationsPanel key={JSON.stringify([company.issuer, company.organizationId, company.subject])} company={company} t={t} reload={reload} />}
         <ServiceCheck company={company} t={t} reload={reload} /></>
       : !directory ? <p role="status">{t.loading}</p>
       : !id ? <Directory directory={directory} locale={locale} t={t} reload={reload} />

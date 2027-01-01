@@ -1,9 +1,61 @@
 import {useEffect,useRef,useState} from 'react'
 import type {FormEvent} from 'react'
-import {useAnnual} from './Strategy'
-import type {YearProps} from './Strategy'
 import {blueprintClient,lifecycleInput,lifecycleMotion} from './client'
 import type {LifecycleCommand,Inheritance} from './client'
+import {BlueprintError} from './client'
+import type {AnnualView,Receipt} from './client'
+type Copy=Record<string,string>
+type YearProps={subject:string;org:string;hosted:boolean;t:Copy}
+type Client=ReturnType<typeof blueprintClient>
+type Write<C>={key:string;command:C}
+function useAnnual<V extends AnnualView,C>(props:YearProps,read:(c:Client,y:number)=>Promise<V>,write:(c:Client,k:string,b:C)=>Promise<Receipt>){
+ const {subject,org,hosted,t}=props
+ const [view,show]=useState<V>()
+ const [pending,remember]=useState<Write<C>>()
+ const [busy,lock]=useState(false)
+ const [message,tell]=useState('')
+ const active=useRef<AbortController|undefined>(undefined)
+ async function load(year:number,op?:Write<C>){
+   active.current?.abort()
+   const a=new AbortController()
+   active.current=a
+   const client=blueprintClient(subject,org,a.signal,fetch,hosted)
+   lock(true);tell('')
+   let saved=false
+   try{
+     if(op){
+       const receipt=await write(client,op.key,op.command)
+       if(a.signal.aborted)return
+       saved=true;remember(undefined);tell(t.committed+' #'+receipt.revision)
+     }
+     const next=await read(client,year)
+     if(!a.signal.aborted)show(next)
+   }catch(error){
+     if(a.signal.aborted)return
+     const x=error instanceof BlueprintError?error:null
+     if(!view||saved||!x||[401,403,404,503].includes(x.status)||x.message==='account_changed'||view.year!==year)show(undefined)
+     remember(op&&!saved&&(!x||x.status>=500)?op:undefined)
+     const detail=x?.problems.length?x.problems.map(p=>p.path+' '+(t[p.code]??p.code)).join(' · '):
+       x?.status===403?t.annualDenied:t[x?.message??'network']??x?.message??t.network
+     tell((saved?t.committed+' · ':'')+detail)
+   }finally{if(!a.signal.aborted)lock(false)}
+ }
+ const year=useRef(new Date().getUTCFullYear())
+ useEffect(()=>{void load(year.current);return()=>active.current?.abort()},[subject,org,hosted])
+ const disabled=busy||!!pending
+ const toolbar=<>
+   <form className="bp-toolbar" onSubmit={e=>{e.preventDefault();year.current=Number(new FormData(e.currentTarget).get('year'));void load(year.current)}}>
+     <label>{t.annualYear} <input name="year" type="number" required min="1000" max="9999" defaultValue={year.current} disabled={disabled}/></label>
+     <button disabled={disabled}>{t.reload}</button>
+     <a href={'?organization='+encodeURIComponent(org)+'&governance=1'}>{t.governance}</a>
+   </form>
+   <p>{org} · {subject} {view&&' · '+view.year+' · Orbit #'+view.revision+' · '+t.governance+' v'+view.edition}</p>
+   {busy&&<progress/>}{message&&<p role="status">{message}</p>}
+   {pending&&<div className="bp-job">{t.unresolved} <code>{pending.key}</code>
+     <button disabled={busy} onClick={()=>void load(year.current,pending)}>{t.retry}</button></div>}
+ </>
+ return {view,disabled,toolbar,commit:(cmd:C)=>{if(view&&!disabled)void load(view.year,{command:cmd,key:crypto.randomUUID()})}}
+}
 
 const stamp=(s:number)=>new Date(1000*s).toLocaleString()
 const categories=['orders','refunds','taxes','receivables','debts','access','assets','retention']
