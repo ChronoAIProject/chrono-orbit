@@ -545,7 +545,9 @@ test('backend registration stays scoped and an unconfirmed move does not render 
   const source = { agentId:employee.agentId,runtimeId:'rtm_01j00000000000000000000001',externalId:'lasting',revision:1,access:'owner' }
   const registration = { command, source, state:'ready',work:[],scopes:['work_perform','agents_manage'],blockers:[],
     capabilities:Object.fromEntries(capabilities.map(k=>[k,'unknown'])), evidenceWorkId:'wrk_01j00000000000000000000000' }
-  const result = { ...employee,revision:1,registration,moves:[],registrations:[command],pending:null }
+  const unavailable = Object.fromEntries(['managed','self','nyxBot','cma','heca'].map(k =>
+    [k, { blocker:'protocol', requirements:[], contractRevision:null }]))
+  const result = { ...employee,revision:1,registration,moves:[],registrations:[command],pending:null, unavailable }
   const current=await employeeBackend(employee,signal,request,async(url,init)=>{
     assert.equal(url,'/api/v1/companies/'+a+'/workspaces/'+employee.workspaceId+'/agents/'+employee.agentId+'/backend')
     assert.deepEqual(JSON.parse(init.body),command)
@@ -556,7 +558,9 @@ test('backend registration stays scoped and an unconfirmed move does not render 
   await assert.rejects(employeeBackend(employee,signal,move,async()=>Response.json(result)),/backend_unconfirmed/)
   const pending={...result,revision:2,pending:{...move,issuer,subject}}
   assert.deepEqual(await employeeBackend(employee,signal,move,async()=>Response.json(pending)),pending)
-  for(const mismatch of [{agentId:a},{subject:b},{organizationId:b},{workspaceId:b},{registration:{...registration,capabilities:{}}}]){
+  for(const mismatch of [{agentId:a},{subject:b},{organizationId:b},{workspaceId:b},{registration:{...registration,capabilities:{}}},
+    {unavailable:{}},{unavailable:{...unavailable,cma:{blocker:'workspaceShare',requirements:[],contractRevision:'resp_session'}}},
+    {registration:{...registration,command:{...command,change:{...command.change,protocol:'nyxBot'}}}}]){
     await assert.rejects(employeeBackend(employee,signal,undefined,async()=>Response.json({...result,...mismatch})),/backend_unconfirmed/)
   }
 })

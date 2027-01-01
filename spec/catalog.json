@@ -174,7 +174,7 @@
     {
       "id": "orbit/employee-backend",
       "title": "Review and move a native Guild binding",
-      "behavior": "getEmployeeBackend returns the local journal. updateEmployeeBackend requires a current company and Guild administrator in person. A registration does not change the worker.",
+      "behavior": "getEmployeeBackend returns the local journal and unavailable protocols. Contract revisions describe the references reviewed, without asserting a deployed version or a live grant. Native spend cannot establish adapter cost. updateEmployeeBackend requires a current company and Guild administrator in person. A registration does not change the worker.",
       "acceptance": [
         "Register an existing public target through an independent connected employee and a matching submitted run with completed work. Require agents_manage and work_perform with no added scope. A witnessed spend needs a source. Other optional model, prompt, skill, tool, memory, streaming, cancellation, destination and recovery capabilities remain unknown and block requirements.",
         "A native change uses the same lasting external ID and published profile, after checking source revision, worker, connection, workload and authorization again. Do not migrate self-calling workers, active runs, claimed open work or unsupported data. No adapter or third-party sharing is inferred from a native run.",

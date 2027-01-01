@@ -67,8 +67,8 @@ pub fn safe_work(
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
- ok == (provided && attributable && 0 <= amount <= 9007199254740991)
+ ok == (native && provided && attributable && 0 <= amount <= 9007199254740991)
 ))]
-pub fn cost(provided: bool, attributable: bool, amount: i64) -> bool {
-    provided && attributable && (0..=9_007_199_254_740_991).contains(&amount)
+pub fn cost(native: bool, provided: bool, attributable: bool, amount: i64) -> bool {
+    native && provided && attributable && (0..=9_007_199_254_740_991).contains(&amount)
 }
