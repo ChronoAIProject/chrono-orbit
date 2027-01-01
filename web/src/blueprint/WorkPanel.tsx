@@ -4,6 +4,7 @@ import { chartHistory, compareStructure, organizationChart } from '../chart'
 import type { Chart, ChartView, StructureItem } from '../chart'
 import type { CompanyDetail } from '../companies'
 import { CompanyError } from '../companies'
+import { department, departmentRoster } from '../departments'
 import { readDelivery, submissionCost, submissionTokens } from '../dispatch'
 import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useRef, useState } from 'react'
@@ -617,8 +618,103 @@ export function workPath(last: FlowRun, views: StudioView[], subject: string) {
   return path.reverse()
 }
 
-function TeamMap({ chart, company, node, select, chartCopy, t, accessFailed }: {
+// Walk the published input dependencies backwards. An ambiguous predecessor
+// cannot join two steps, even if the labels or the output types happen to match.
+export function businessRoutes(views: StudioView[], newest: FlowRun[], subject: string) {
+  const steps = views.flatMap(view => view.actions.map(action => ({view,...action})))
+  type Step = typeof steps[number]
+  const parent = new Map<Step,Step>()
+  for (const step of steps) {
+    const candidates = steps.filter(s=>s.spec.workflow===step.spec.fromWorkflow && s.spec.output===step.view.object.key)
+    if (candidates.length===1) parent.set(step,candidates[0])
+  }
+  function fits(step: Step, run: FlowRun) {
+    const w = run.work, spec = step.spec
+    return w && run.author===subject && run.flow===spec.workflow && step.workflow===run.version &&
+      w.request.workflow===run.version && w.request.version===step.view.version && w.request.output===spec.output &&
+      w.request.view===spec.view && w.request.skill===spec.skill && w.request.skillVersion===spec.skillVersion &&
+      !changedPaths(w.request.fields,spec.fields).length &&
+      (!w.artifact || (run.result===true && w.artifact.approval && w.artifact.holder!==w.artifact.reviewer))
+  }
+  const upstream = new Set(parent.values())
+  const linked = new Set<Step>()
+  const routes: Step[][] = []
+  for (const end of steps.filter(step=>!upstream.has(step))) {
+    const route: Step[] = []
+    let step: Step | undefined = end
+    while (step && !route.includes(step)) {
+      route.unshift(step)
+      step=parent.get(step)
+    }
+    if (step) continue
+    routes.push(route)
+    route.forEach(s=>linked.add(s))
+  }
+  for (const step of steps) if (!linked.has(step)) routes.push([step])
+  return routes.map(route=>{
+    // Use one real chain, never one independent latest work item per column.
+    let actual: FlowRun[] = []
+    for (const run of newest) {
+      const i = route.findIndex(step=>fits(step,run))
+      if (i<0 || route[0].spec.fromWorkflow) continue
+      const chain = workPath(run,views,subject)
+      const source = chain.length && inputRow(chain[0],views)
+      if (!source || source.row.origin || !source.row.values || chain.length!==i+1 ||
+          !chain.every((r,j)=>fits(route[j],r) && steps.filter(s=>fits(s,r)).length===1 &&
+            newest.filter(item=>item.id===r.id).length===1)) continue
+      actual = chain
+      break
+    }
+    return route.map((step,i)=>({...step,run:actual.at(i)}))
+  })
+}
+
+function useRoster(chart: ChartView | null | undefined, company: CompanyDetail | null | undefined,
+  queue: Queue | null | undefined, data: Workspace, enabled: boolean) {
+  const [checked, setChecked] = useState<{chart:ChartView;queue:Queue;company:CompanyDetail;
+    people:Map<string,Map<string,string>>; unavailable:string[]}>()
+  useEffect(()=>{
+    setChecked(undefined)
+    if (!enabled || !chart?.active || company?.role!=='admin' || !queue || chart.subject!==company.subject ||
+        chart.issuer!==company.issuer || chart.organizationId!==company.organizationId) return
+    const controller = new AbortController()
+    const candidates = new Map<string,Queue['tickets']>()
+    for (const run of data.workflows.runs) {
+      const ticket = studioTicket(run,queue,company)
+      if (!ticket || ticket.chartVersion!==chart.version) continue
+      const graph = data.workflows.versions.find(v=>v.revision===run.work?.request.workflow)?.graph
+      const role = graph?.nodes.find(n=>n.key===graph.entry)?.action.role
+      if (typeof role!=='string' || !chart.active.nodes.some(n=>n.id===role)) continue
+      const entries = candidates.get(role) ?? []
+      if (!entries.some(e=>e.workspaceId===ticket.workspaceId && e.departmentId===ticket.departmentId)) entries.push(ticket)
+      candidates.set(role,entries)
+    }
+    async function read() {
+      const people = new Map<string,Map<string,string>>(), unavailable: string[] = []
+      for (const [role,tickets] of candidates) {
+        if (controller.signal.aborted) return
+        if (tickets.length!==1) continue
+        const ticket = tickets[0]
+        try {
+          const snapshot = await department(company!,ticket.workspaceId,role,controller.signal)
+          const members = departmentRoster(chart!,ticket,role,snapshot)
+          if (members) {
+            people.set(role,members)
+            if (!snapshot.ready) unavailable.push(role)
+          }
+        } catch { /* Keep chart relationships separate from an unconfirmed department. */ }
+      }
+      if (!controller.signal.aborted) setChecked({company:company!,chart:chart!,queue:queue!,people,unavailable})
+    }
+    if (candidates.size) void read()
+    return ()=>controller.abort()
+  },[chart,company,queue,data,enabled])
+  return enabled && checked && checked.company===company && checked.chart===chart && checked.queue===queue ? checked : undefined
+}
+
+function TeamMap({ chart, company, node, select, chartCopy, t, accessFailed, roles, roster }: {
   chart: ChartView; company: CompanyDetail; node: string; select: (id:string) => void
+  roles: string[]; roster: Map<string, Map<string,string>>
   chartCopy: Record<string,string>; t: Record<string,string>; accessFailed?: (error:unknown) => void
 }) {
   const history = chartHistory(chart)
@@ -661,7 +757,7 @@ function TeamMap({ chart, company, node, select, chartCopy, t, accessFailed }: {
       <span role="status">{previous === null ? t.deskHistoryError :
         !prior ? t.loading : changes.length ? t.deskChanges + ' · ' + changes.length : t.deskUnchanged}</span>
     </div>}
-    <ChartMap chart={current} t={chartCopy} selected={node} select={select} changes={changes}/>
+    <ChartMap chart={current} t={chartCopy} selected={node} select={select} changes={changes} roles={roles} roster={roster}/>
     {prior && oldNames && !!changes.length && <section className="desk-delta">
       <h3><GitCompareArrows size={16}/>{t.deskChanges}</h3>
       <div className="desk-diff-row"><small>v{version} · {new Date(at!*1000).toLocaleString()}</small>
@@ -759,6 +855,11 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   const home = page === 'home'
   const team = page === 'team'
   const jobs = page === 'jobs'
+  const roles = published?.definition.roles ?? []
+  const roster = useRoster(chart,company,queue,data, (team || home) && company?.subject===subject && !refreshing && !recordsUnavailable)
+  const routes = home ? businessRoutes(views,mine,subject) : []
+  const [routeIndex, chooseRoute] = useState(0)
+  const route = routes[routeIndex] ?? routes[0]
   const titleOf = (r: FlowRun) => data.versions.find(v => v.revision === r.work?.request.version)
     ?.definition.objects.find(o => o.key === r.work?.request.output)?.label ?? r.flow
   const stats = [
@@ -862,6 +963,49 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         {settings && <details><summary><Settings2 size={16}/>{t.deskOptions}<ChevronDown size={14}/></summary><div>{settings}</div></details>}
       </div>
     </header>
+    {home && route && <section className="desk-business">
+      <header>
+        <h2><Route size={18}/>{t.deskBusiness}</h2>
+        {routes.length>1 && <select aria-label={t.deskBusiness} value={routes.indexOf(route)} onChange={e=>chooseRoute(Number(e.target.value))}>
+          {routes.map((p,i)=><option key={i} value={i}>{p.map(s=>s.spec.label).join(' → ')}</option>)}
+        </select>}
+        <button type="button" onClick={()=>openPage('team')}><Users size={15}/>{t.deskDuties}<ArrowUpRight size={15}/></button>
+      </header>
+      <div className="desk-process">
+        <div className="desk-material">
+          <Layers3 size={21}/>
+          <small>{t.deskProcessInput}</small>
+          <button type="button" onClick={()=>select(route[0].view.key)}>{route[0].view.object.label}<ArrowUpRight size={14}/></button>
+          <small>{t.deskRecords} · {route[0].view.rows.length}</small>
+        </div>
+        {route.map(({spec,run,task,output,workflow},i)=>{
+          const a = run?.work?.artifact
+          const target = views.find(v=>v.object.key===spec.output && v.rows.some(r=>r.origin===run && r.id===a?.id))
+          return <div className="desk-step" key={i}>
+            <ArrowRight size={18}/>
+            <div>
+              <header><h3><b>{i+1}</b>{spec.label}</h3>{roleLink(spec.role)}</header>
+              <p>{task && workflow ? String(task.goal) : t.studioUnbound}</p>
+              <div className="desk-output"><FileText size={14}/>{t.deskProduces} · {output?.label ?? spec.output}
+                {a && target && recordLink(target,a.id,t.deskRead,true)}
+              </div>
+              {run ? <div className="desk-actors">
+                {a ? <>
+                  <button type="button" onClick={()=>{openPage('team');highlight(a.holder)}}><Portrait label={name(a.holder)}/>{name(a.holder)}<small>{t.deskOwner}</small></button>
+                  <ArrowRight size={14}/>
+                  <button type="button" onClick={()=>{openPage('team');highlight(a.reviewer)}}><Portrait label={name(a.reviewer)}/>{name(a.reviewer)}<small>{t.deskReview}</small></button>
+                </> : <span>{run.result==null ? t.workPending : t.workStopped}</span>}
+                <button type="button" onClick={()=>{setDestination(run.id);openPage('jobs');setJump(run.id)}}>{t.deskOpen}<ChevronRight size={14}/></button>
+              </div> : <small>{t.deskNoRun}</small>}
+            </div>
+          </div>
+        })}
+      </div>
+      {route[0].run && <footer><Clock3 size={14}/>{t.deskRunNote}
+        {route[0].run.trace[0] && <time>{new Date(route[0].run.trace[0].at*1000).toLocaleString()}</time>}
+        {recordLink(route[0].view,route[0].run.work!.request.source,t.deskSource,true)}
+      </footer>}
+    </section>}
     {home && <div className="desk-stats">
       {stats.map(({key,label,icon:Icon}) => <button className={'desk-stat is-'+key} key={key} onClick={() => openPage('jobs',key)}>
         <span><Icon size={17}/>{label}</span><strong>{taskCount(key)}</strong><ArrowUpRight size={16}/>
@@ -940,12 +1084,17 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         <summary><Network size={17}/>{chartCopy.chartMap}{chart?.version && <small>v{chart.version}</small>}<ChevronDown size={16}/></summary>
         {chart && current ? <>
           {team && company ? <TeamMap key={chart.revision + '-' + chart.at} chart={chart} company={company}
+            roles={roles} roster={roster?.people ?? new Map()}
             t={t} node={node} select={id=>highlight(node === id ? '' : id)} chartCopy={chartCopy} accessFailed={accessFailed}/> :
-          <ChartMap chart={current} t={chartCopy} selected={node} select={id=>{
+          <ChartMap chart={current} roles={roles} roster={roster?.people} t={chartCopy} selected={node} select={id=>{
             if (home) openPage('team')
             highlight(node === id ? '' : id)
           }} />}
-          {node && <button onClick={()=>highlight('')}>{t.deskClear}</button>}
+          {node && <div className="desk-row-count">
+            <strong>{name(node)} · {t.deskOwner} {mine.filter(r=>r.work?.artifact?.holder===node).length} · {t.deskReview} {mine.filter(r=>r.work?.artifact?.reviewer===node).length}</strong>
+            <button onClick={()=>highlight('')}>{t.deskClear}</button>
+          </div>}
+          {roster?.unavailable.map(role=><p key={role}>{name(role)} · {t.deskUnavailable}</p>)}
           <small>{chartCopy.chartActive} · {new Date(chart.at * 1000).toLocaleString()} · {t.studioMapHint}</small>
         </> : <section className="desk-placeholder">
           <Network size={38} aria-hidden="true" />

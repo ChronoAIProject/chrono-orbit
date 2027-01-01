@@ -158,6 +158,35 @@
 .desk-tools .bp-tabs { gap:5px; border:0; margin:0; }
 .desk-tools .bp-tabs button[aria-pressed=true] { background:var(--wash); }
 .desk-stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:16px; }
+.desk-business { grid-column:1/-1; padding:18px 20px; border:1px solid #dbd6f4; border-radius:12px; background:linear-gradient(110deg,#f4f2ff,#fbfbff 54%,#f1faf8); }
+.desk-business > header { margin-bottom:14px; }
+.desk-business h2 svg { color:var(--accent); }
+.desk-business select { max-width:100%; padding:7px; border:1px solid var(--line); color:var(--fg); background:white; border-radius:7px; }
+.desk-business button:not(.primary-button) { padding:2px; background:none; border:0; color:var(--text-accent); font-size:13px; text-align:left; }
+.desk-process,.desk-step,.desk-material,.desk-actors,.desk-business footer,.desk-output { display:flex; align-items:center; }
+.desk-process { align-items:stretch; overflow:auto; padding:4px; }
+.desk-material { flex-direction:column; justify-content:center; align-items:start; flex:0 0 16%; gap:7px; }
+.desk-material > svg,.desk-step > svg { color:var(--accent); }
+.desk-business .desk-material button:not(.primary-button) { font-size:17px; font-weight:630; padding:0; color:var(--fg); }
+.desk-step { flex:1 0 302px; }
+.desk-step > svg { flex-basis:40px; }
+.desk-step > div { background:var(--panel); flex:1; align-self:stretch; display:flex; flex-direction:column; padding:14px 16px; border-radius:10px; border:1px solid var(--line); }
+.desk-step h3 b { display:inline-grid; place-items:center; width:22px; height:22px; color:#5b38ba; background:#ede9ff; font-size:12px; border-radius:50%; }
+.desk-step p { margin:10px 0; font-size:13px; line-height:1.6; color:#4e5362; }
+.desk-output { gap:6px; font-size:13px; margin-top:auto; flex-wrap:wrap; }
+.desk-output > a,.desk-actors > button:last-child { margin-left:auto; }
+.desk-actors { gap:8px; flex-wrap:wrap; padding-top:10px; margin-top:10px; border-top:1px solid var(--line); }
+.desk-actors > button:not(.primary-button):not(:last-child) { color:var(--fg); font-weight:600; gap:5px; }
+.desk-actors .desk-face { width:25px; height:25px; font-size:12px; }
+.desk-business footer { gap:7px; flex-wrap:wrap; font-size:12px; color:var(--muted); margin:10px 4px 0; }
+@media(max-width:1030px) {
+  .desk-process { flex-direction:column; }
+  .desk-step { flex:0 0 auto; flex-direction:column; }
+  .desk-step > svg { transform:rotate(90deg); flex-basis:29px; }
+  .desk-material { flex-direction:row; gap:8px; flex-wrap:wrap; align-items:center; justify-content:start; flex:auto; }
+  .desk-business { padding:13px; }
+  .desk-step > div { padding:12px; }
+}
 .is-all { --tone:#6645de; --tint:#efedff; }
 .is-active { --tone:#b26613; --tint:#fff3df; }
 .is-completed { --tone:#067962; --tint:#e4f6ef; }

@@ -9,7 +9,7 @@ import { handover, inventory, scheduleSummary } from './duty.ts'
 import zhCompanies from './messages/zh/companies.json' with { type: 'json' }
 import enCompanies from './messages/en/companies.json' with { type: 'json' }
 import { staffing, staffingRoute, parseSamples, parsePairs } from './staffing.ts'
-import { department, assignments } from './departments.ts'
+import { department, assignments, departmentRoster } from './departments.ts'
 import { dispatches, readDelivery, testChannel } from './dispatch.ts'
 import { changeKey, employeeKey, keyRequest, parseAccess, pendingEmployeeKey } from './employeeKeys.ts'
 import { profileChange, profileHistory, profileReceipt } from './employeeProfile.ts'
@@ -378,6 +378,26 @@ test('launch reads the same fixed plan after a lost confirmation without sending
     await assert.rejects(launch(data, signal, 'draft', launchInput, async () => Response.json({ ...frozen, ...change })), /launch_unconfirmed/)
   }
   await assert.rejects(launch({ ...data, subject: b }, signal, 'cancel', launchInput), /account_changed/)
+})
+
+test('team chart separates roster membership from intake eligibility and general collaboration', () => {
+  const context = {issuer:'issuer',subject:'reader',organizationId:'org',version:7}
+  const chart = {...context,active:{nodes:[{id:'unit',label:'Lab'}],edges:[
+    {source:'check',target:'unit',kind:'approve'},{source:'plan',target:'unit',kind:'write'},
+    {source:'other',target:'unit',kind:'support'}]}}
+  const ticket = {departmentId:'dept',workspaceId:'workspace',chartVersion:7}
+  const leader = {id:'agt_1',type:'agent'}
+  const members = [{id:'agt_2',type:'agent'}]
+  const record = {...context,...ticket,mappedVersion:7,node:'unit',state:'matched',ready:true,differences:[],
+    name:'Lab',leader,members,routing:'open',mapping:{leaderRelation:'approve',memberRelation:'write',routing:'open',
+      parties:[{node:'check',id:'agt_1'},{node:'plan',id:'agt_2'}]}}
+  const read = (changes={}) => departmentRoster(chart as any,ticket,'unit',{...record,...changes} as any)
+  const expected = new Map([['check','approve'],['plan','write']])
+  assert.deepEqual(read(),expected)
+  assert.deepEqual(read({members:[leader,...members]}),expected)
+  assert.deepEqual(read({state:'diverged',ready:false,differences:['eligibility']}),expected)
+  for (const patch of [{subject:'other'},{state:'pending'},{differences:['chart']},{members:[]},{members:[...members,...members]},
+    {state:'diverged',ready:false,differences:['eligibility','revision']},{mappedVersion:6},{routing:'leader'}]) assert.equal(read(patch),null)
 })
 
 test('a department update fixes the publication, roster, actor and Guild revision', async () => {

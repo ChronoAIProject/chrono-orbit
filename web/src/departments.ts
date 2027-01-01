@@ -1,6 +1,6 @@
 import { companyCall, CompanyError, companyPath } from './companies.ts'
 import type { CompanyDetail } from './companies.ts'
-import type { Chart } from './chart.ts'
+import type { Chart, ChartView } from './chart.ts'
 import { validServiceAccountSubject as uuid } from './permissions.ts'
 
 export type Mapping = {
@@ -20,6 +20,34 @@ export type Department = {
 
 export function assignments(edges: Chart['edges'], node: string, leader: string, member: string) {
   return [...new Set(edges.filter(e => e.target === node && (e.kind === leader || e.kind === member)).map(e => e.source))]
+}
+
+// A dispatch identifies the department to look up, not the people currently in it.
+export function departmentRoster(chart: ChartView, ticket: {workspaceId:string;departmentId:string;chartVersion:number},
+  node: string, department: Department) {
+  const {mapping, members, leader} = department
+  const aligned = department.state === 'matched' && department.differences.length === 0
+  const ineligible = department.state === 'diverged' && !department.ready &&
+    department.differences.length === 1 && department.differences[0] === 'eligibility'
+  if (!mapping || !chart.active || !leader || (!aligned && !ineligible) || department.routing !== mapping.routing ||
+      chart.subject !== department.subject || chart.organizationId !== department.organizationId || chart.issuer !== department.issuer ||
+      chart.version !== ticket.chartVersion || chart.version !== department.version || chart.version !== department.mappedVersion ||
+      ticket.workspaceId !== department.workspaceId || !ticket.departmentId || ticket.departmentId !== department.departmentId ||
+      node !== department.node || department.name !== chart.active.nodes.find(n => n.id === node)?.label) return null
+  const expected = assignments(chart.active.edges,node,mapping.leaderRelation,mapping.memberRelation)
+  const heads = chart.active.edges.filter(e=>e.target===node && e.kind===mapping.leaderRelation)
+  const ids = new Set(members.map(p=>p.id))
+  if (heads.length!==1 || ids.size!==members.length || leader.type!=='agent') return null
+  ids.add(leader.id)
+  const result = new Map<string,string>()
+  for (const person of mapping.parties) {
+    const head = heads[0].source===person.node
+    if (!expected.includes(person.node) || !ids.delete(person.id) || result.has(person.node) ||
+      head !== (person.id===leader.id) || !/^(agt|mem)_/.test(person.id) ||
+      members.some(m=>m.id===person.id && m.type!==(person.id.startsWith('agt_')?'agent':'member'))) return null
+    result.set(person.node,head ? mapping.leaderRelation : mapping.memberRelation)
+  }
+  return !ids.size && expected.length===result.size ? result : null
 }
 
 export async function department(company: CompanyDetail, workspace: string, node: string, signal: AbortSignal,

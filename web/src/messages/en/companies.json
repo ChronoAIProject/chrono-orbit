@@ -52,6 +52,8 @@
   "noService": "Ownership and access could not be verified for this organization.",
   "employeeKeys": "AI employees · Profiles, skills and service access",
   "chartMap": "Organization map",
+  "chartDepartment": "Department",
+  "chartDutyUnknown": "Responsibilities not specified",
   "chartSelection": "View relationships",
   "profileTitle": "Employee profile",
   "profileIntro": "Personal, position and task instructions are saved separately. Use only {{topic}} in the task. Work assignment requires a separate access check.",

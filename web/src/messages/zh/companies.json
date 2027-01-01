@@ -52,6 +52,8 @@
   "noService": "无法核实该服务属于本组织且当前可用。",
   "employeeKeys": "AI 员工 · 职责、技能与服务授权",
   "chartMap": "组织关系图",
+  "chartDepartment": "部门",
+  "chartDutyUnknown": "职责待补充",
   "chartSelection": "查看组织关系",
   "profileTitle": "员工档案",
   "profileIntro": "个人档案、岗位和任务分别保存。任务只能使用 {{topic}} 变量。保存本次输入后，分配工作时仍需核对权限。",
