@@ -9,7 +9,7 @@ d=$(mktemp -d "$PWD/.chrono-harness/state/brief/test.XXXXXXXX")
 trap 'rm -rf "$d"' EXIT
 cd "$d"
 mkdir bin
-export ORBIT_BRIEF_DIR=$d PATH="$d/bin:$PATH" ORBIT_HEADER_FILE=never-pass
+export ORBIT_BRIEF_DIR="$d" PATH="$d/bin:$PATH" ORBIT_HEADER_FILE=never-pass
 cat > bin/codex <<'MOCK'
 #!/bin/sh
 set -eu
@@ -48,7 +48,7 @@ send() {
 reject() {
     jq "$2" "$1" > bad
     if send bad > out 2> err; then exit 1; fi
-    ! grep -q '"result"' out
+    if grep -q '"result"' out; then exit 1; fi
 }
 reject first '.ask={"body":{"kind":"review"}}'
 reject first '.work_item.workspace_id="wsp_01j00000000000000000000001"'
@@ -81,7 +81,7 @@ for problem in interrupt unexpected; do
     if send first > out 2> err; then exit 1; fi
     rm "$problem"
     if send first > out 2> err; then exit 1; fi
-    ! grep -q '"result"' out
+    if grep -q '"result"' out; then exit 1; fi
 done
 test "$(wc -l < calls)" -eq 4
 echo 'brief executor mock passed'
@@ -113,6 +113,11 @@ case "$1 $2" in
     'agent logs')
         [ "$*" = 'agent logs child' ] || exit 11
         echo logs >> "$root/heca-calls"
+        if [ -e log-limited ]; then
+            rm log-limited
+            echo 'error: rate limited: logs unavailable' >&2
+            exit 1
+        fi
         cat "$root/logs"
         ;;
     *) exit 12;;
@@ -190,6 +195,57 @@ jq 'del(.events[0])' baseline >logs
 bad_turn no-event turn
 test "$(wc -l <heca-calls)" -eq 27
 echo 'HECA interrupted wait requires original completion event'
+
+# A busy native gateway can reject the wait and the attempt to obtain
+# its event log. Only the matching completion notice may resume collection.
+cp baseline logs
+notice(){
+    ORBIT_WORK_SYNTHETIC=1 sh "$turn" "$d/$1" --finished "$2" <"$3"
+}
+refuse_notice(){
+    if notice "$@" >wrong 2>diagnostic; then exit 1; fi
+    test ! -s wrong
+}
+interrupt_both(){
+    : >limited
+    : >log-limited
+    bad_turn "$1" turn
+    test ! -f "$1/result.json"
+}
+: >heca-calls
+interrupt_both busy
+bad_turn busy turn
+refuse_notice busy foreign turn
+refuse_notice busy child other
+test "$(wc -l <heca-calls)" -eq 3
+notice busy child turn >restored
+cmp valid restored
+try_turn busy turn >copy
+cmp copy restored
+test "$(cat heca-calls)" = "$(printf 'create\nwait\nlogs\nlogs\nwait\n')"
+refuse_notice absent child turn
+refuse_notice stalled child turn
+refuse_notice no-event child turn
+test ! -d absent
+test "$(wc -l <heca-calls)" -eq 5
+for change in 'del(.events[0])' '.events[0].agent_id="foreign"' '.events[3].body.text="wrong"'; do
+    : >heca-calls
+    case_dir="bad-$(printf '%s' "$change" | tr -cd '[:lower:]')"
+    interrupt_both "$case_dir"
+    jq "$change" baseline >logs
+    refuse_notice "$case_dir" child turn
+    test ! -f "$case_dir/result.json"
+    test "$(grep -c '^create$' heca-calls)" -eq 1
+    cp baseline logs
+done
+: >heca-calls
+: >log-limited
+bad_turn log-only turn
+notice log-only child turn >copy
+cmp valid copy
+test "$(cat heca-calls)" = "$(printf 'create\nwait\nlogs\nlogs\n')"
+grep -q 'rate limited:' log-only/log.err
+echo 'HECA native wait and log throttled together: original child only'
 
 # Preserve the submitted spelling of the integer version. jq alone accepts
 # both 2e0 and 2.0 as the same number, unlike the original source contract.

@@ -8,7 +8,7 @@ umask 077
 unset ORBIT_WORK_SYNTHETIC ORBIT_HEADER_FILE ORBIT_BRIEF_DIR
 case "${1:-}" in /*) slot=$1 ;; *) exit 2;; esac
 stage=$(mktemp -d "${slot%/*}/.turn.XXXXXXXX")
-trap 'rm -f "$stage/input" "$stage/receipt"; rmdir "$stage"' EXIT
+trap 'rm -f "$stage/input" "$stage/receipt" "$stage/log"; rmdir "$stage"' EXIT
 cat >"$stage/input"
 jq -ne --stream --rawfile raw "$stage/input" '
     def clean: type=="string" and test("\\S") and (index("\u0000")==null);
@@ -48,46 +48,75 @@ check() {
            usage:{input_tokens:$f.total_input_tokens,output_tokens:$f.total_output_tokens},
            hostCents:$f.total_cost_usd_cents}' >"$stage/receipt"
 }
-if ! mkdir "$slot" 2>/dev/null; then
-    # If we may already have invoked a model, never start a replacement.
-    [ ! -L "$slot" ] && [ -s "$slot/finish.json" ] && [ -s "$slot/events.json" ] || exit 2
-    cmp -s "$stage/input" "$slot/input.json" || exit 2
-    check
-    if [ -f "$slot/result.json" ]; then
-        cmp -s "$stage/receipt" "$slot/result.json" || exit 2
-    else
-        # A completed native wait and the full original event sequence survived.
-        mv "$stage/receipt" "$slot/result.json"
-    fi
-    cat "$slot/result.json"
-    exit
-fi
-cp "$stage/input" "$slot/input.json"
-heca run --json --provider codex --worktree-id "$(get tree)" --name "$(get name)" \
-    --mode read-only --prompt "$(get prompt)" >"$slot/spawn.json"
-child=$(jq -ser 'select(length==1)|.[0].agent_id | select(type=="string" and test("^[a-zA-Z0-9_-]+$"))' "$slot/spawn.json")
-# Read the original transcript once. Never issue a second run. If the native
-# waiter is rate limited, a recorded terminal event permits collecting usage.
 events() {
-    heca agent logs "$child" >"$slot/log"
-    jq -se 'select(length==1)|.[0]|{total_count,events:(.events|sort_by(.seq)|map(if .body.kind=="System" then .body={kind:"System"} else . end))}' "$slot/log" >"$slot/events.json"
-    rm "$slot/log"
+    if ! heca agent logs "$child" >"$stage/log" 2>"$slot/${1:-log}.err"; then
+        cat "$slot/${1:-log}.err" >&2
+        if [ "$#" = 0 ] && grep -q 'rate limited:' "$slot/log.err" && [ ! -s "$stage/log" ]; then
+            printf '%s\n' "$child" >"$slot/throttled"
+        fi
+        exit 2
+    fi
+    jq -se 'select(length==1)|.[0]|{total_count,events:(.events|sort_by(.seq)|map(if .body.kind=="System" then .body={kind:"System"} else . end))}' "$stage/log" >"$slot/events.json"
+}
+terminal() {
+    jq -e --arg child "$child" '.events[-1]|select(.agent_id==$child and .kind=="state_change" and .body=={from:"running",to:"idle"})' "$slot/events.json" >/dev/null
 }
 finish_turn() {
     heca agent wait "$child" --state idle --timeout-ms 180000 >"$slot/wait"
 }
-if ! finish_turn 2>"$slot/wait.err"; then
-    cat "$slot/wait.err" >&2
-    grep -q 'rate limited:' "$slot/wait.err" || exit 2
-    events
-    jq -e --arg child "$child" '.events[-1]|select(.agent_id==$child and .kind=="state_change" and .body=={from:"running",to:"idle"})' "$slot/events.json" >/dev/null
-    finish_turn
+record_finish() {
+    jq -se 'select(length==1)|.[0]|select(.timed_out==false)|.agent|{id,worktree_id,provider_session_id,mode,provider,
+        metadata:(.metadata|{name,model,"heca.workspace_id"}),total_input_tokens,total_output_tokens,
+        total_cost_usd_cents,created_at,updated_at,state,busy}' "$slot/wait" >"$slot/finish.json"
+    rm "$slot/wait"
+}
+original_child() {
+    jq -ser --slurpfile job "$stage/input" '
+        select(length==1)|.[0]|select(.project_id==$job[0].project and .workspace_id==$job[0].workspace
+            and .worktree_id==$job[0].tree and .mode=="read-only")
+        | .agent_id | select(type=="string" and test("^[a-zA-Z0-9_-]+$"))' "$slot/spawn.json"
+}
+# A notification only authorizes looking up the exact original child. The
+# terminal event and native usage still have to agree with the stored request.
+if [ "$#" = 3 ] && [ "$2" = --finished ]; then
+    [ ! -L "$slot" ] && [ -s "$slot/throttled" ] || exit 2
+    cmp -s "$stage/input" "$slot/input.json" || exit 2
+    child=$(original_child)
+    [ "$3" = "$child" ] && [ "$child" = "$(cat "$slot/throttled")" ] || exit 2
+    [ ! -e "$slot/events.json" ] && [ ! -e "$slot/result.json" ] || exit 2
+    # Claim this collection once. Never poll or race another collector.
+    mkdir "$slot/collect" || exit 2
+    events collection
+    terminal
+    if [ ! -s "$slot/finish.json" ]; then
+        finish_turn
+        record_finish
+    fi
+elif [ "$#" != 1 ]; then
+    exit 2
+elif ! mkdir "$slot" 2>/dev/null; then
+    # If we may already have invoked a model, never start a replacement.
+    [ ! -L "$slot" ] && [ -s "$slot/finish.json" ] && [ -s "$slot/events.json" ] || exit 2
+    cmp -s "$stage/input" "$slot/input.json" || exit 2
+else
+    cp "$stage/input" "$slot/input.json"
+    heca run --json --provider codex --worktree-id "$(get tree)" --name "$(get name)" \
+        --mode read-only --prompt "$(get prompt)" >"$slot/spawn.json"
+    child=$(original_child)
+    if ! finish_turn 2>"$slot/wait.err"; then
+        cat "$slot/wait.err" >&2
+        grep -q 'rate limited:' "$slot/wait.err" && [ ! -s "$slot/wait" ] || exit 2
+        events
+        terminal
+        finish_turn
+    fi
+    record_finish
+    [ -s "$slot/events.json" ] || events
 fi
-jq -se 'select(length==1)|.[0]|select(.timed_out==false)|.agent|{id,worktree_id,provider_session_id,mode,provider,
-    metadata:(.metadata|{name,model,"heca.workspace_id"}),total_input_tokens,total_output_tokens,
-    total_cost_usd_cents,created_at,updated_at,state,busy}' "$slot/wait" >"$slot/finish.json"
-rm "$slot/wait"
-[ -s "$slot/events.json" ] || events
 check
-mv "$stage/receipt" "$slot/result.json"
+if [ -f "$slot/result.json" ]; then
+    cmp -s "$stage/receipt" "$slot/result.json" || exit 2
+else
+    mv "$stage/receipt" "$slot/result.json"
+fi
 cat "$slot/result.json"
