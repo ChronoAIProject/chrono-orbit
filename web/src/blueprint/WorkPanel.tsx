@@ -1,5 +1,5 @@
 import { createParser, isElementNode } from '@openuidev/lang-core'
-import { ChartMap } from '../ChartMap'
+import { ChartMap, ChartMode } from '../ChartMap'
 import { chartHistory, compareStructure, organizationChart } from '../chart'
 import type { Chart, ChartView, StructureItem } from '../chart'
 import type { CompanyDetail } from '../companies'
@@ -686,9 +686,9 @@ export function executionFor(p: Staff, runs: FlowRun[], roster: Roster) {
       ticket.chartVersion===e.version) return e
 }
 
-function AccessRows({person,roster,t}: {person:Staff;roster:Roster;t:Record<string,string>}) {
+function AccessRows({person,roster,t,detailed}: {person:Staff;roster:Roster;t:Record<string,string>;detailed:boolean}) {
   const details = roster.details.get(person.node)
-  const [,expire] = useState(0)
+  const [clock,expire] = useState(0)
   const observed = person.readback
   const now = Date.now()/1000
   const saved = details?.key && serviceSummary(details.key,roster.directory?.services ?? [],now)
@@ -697,10 +697,21 @@ function AccessRows({person,roster,t}: {person:Staff;roster:Roster;t:Record<stri
     if (!Number.isFinite(next)) return
     const timer = window.setTimeout(()=>expire(Date.now()),Math.min(2147483647,Math.max(1,next*1000-Date.now()+1)))
     return ()=>window.clearTimeout(timer)
-  },[next])
+  },[next,clock])
   const services = (saved?.services ?? []).map(s=>({service:s,state:saved!.state,at:0,until:saved!.until}))
   if (observed && observed.at<=now) services.push({service:observed.service,
     state:observed.until>now ? 'observed' : 'expired',at:observed.at,until:observed.until})
+  if (!detailed) return services.length ? <>{services.map(({service,state,at})=>
+    <span className="staff-service staff-brief" key={service.id+'-'+at} title={t['staffStatus_'+state]}>
+      <span><Blocks size={14}/>{service.label}</span>
+      <small data-state={state}>
+        {state==='verified' || state==='observed' ? <CircleCheck size={13}/> : <Clock3 size={13}/>}
+        {state==='observed' ? t.staffPast : state==='verified' ? t.staffBound : state==='unused' ? t.staffPending : t['staffStatus_'+state]}
+        {' · '}{service.operations.map(op=>op.label).join(' / ')}
+      </small>
+    </span>)}</> : <span className="staff-service staff-brief">
+      <span><Blocks size={14}/>{details ? t['staffStatus_'+(saved?.state ?? 'unconfirmed')] : t.loading}</span>
+    </span>
   if (!services.length) return <span className="staff-service">
     <span><Blocks size={14}/>{t.staffService}</span>
     <b>{details ? t['staffStatus_'+(saved?.state ?? 'unconfirmed')] : t.loading}</b>
@@ -722,30 +733,29 @@ function shortDate(at:number) {
   return new Date(at*1000).toLocaleString(undefined,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
 }
 
-function DepartmentCards({roster,selected,select,t,runs,name}: {
+function DepartmentCards({roster,selected,select,t,runs,name,detailed,home}: {
+  detailed:boolean;home:boolean
   roster:Roster;selected:string;select:(id:string)=>void;t:Record<string,string>;runs:FlowRun[];name:(id:string)=>string
 }) {
-  return <section className="staff-tree" aria-label={t.deskDuties}>
+  return <section className="staff-tree" data-mode={detailed?'detail':'simple'} aria-label={t.deskDuties}>
     <div className="staff-root">
       <Building2 size={18}/><strong>{roster.company.company.name}</strong>
       <span>{roster.groups.length} {t.staffDepts}</span>
     </div>
-    {roster.directory?.purpose && <p>{roster.directory.purpose}</p>}
+    {!home && detailed && roster.directory?.purpose && <p>{roster.directory.purpose}</p>}
     <div className="staff-branches">
       {roster.groups.map((g,i)=><section key={i} className="staff-unit">
         <header>
           <Network size={19}/><h2>{g.name}</h2>
           <span><Users size={14}/>{g.staff.length}</span>
         </header>
-        {g.mission && <p>{g.mission}</p>}
+        {detailed && g.mission && <p>{g.mission}</p>}
         <div className="staff-people">
           {g.staff.map(p=>{
             const execution = executionFor(p,runs,roster)
             const snapshot = roster.details.get(p.node)?.snapshot
             const backend = execution?.backend || snapshot?.backend || (p.self ? t.staffSelf : t.staffUnknown)
             const model = execution?.model || snapshot?.model || t.staffUnknown
-            const owned = runs.filter(r=>r.work?.artifact?.holder===p.agentId)
-            const reviewed = runs.filter(r=>r.work?.artifact?.reviewer===p.agentId)
             const person = name(p.node)
             return <button key={p.node} type="button" className="staff-card" aria-pressed={p.node===selected}
               onClick={()=>select(p.node)} aria-label={person+' · '+p.position+' · '+t.deskJobs}>
@@ -753,17 +763,19 @@ function DepartmentCards({roster,selected,select,t,runs,name}: {
                 {p.assigned?.leader && <em>{t.staffLead}</em>}<ArrowUpRight size={15}/>
               </span>
               <b className="staff-position">{p.position}</b>
-              <span className="staff-duty">{p.duty}</span>
-              <span className="staff-engine">
+              {detailed && <span className="staff-duty">{p.duty}</span>}
+              {detailed ? <span className="staff-engine">
                 <span><Bot size={15}/>{t.staffBackend}<b>{backend}</b></span>
                 <span><Cpu size={14}/>{t.staffModel}<b>{model}</b></span>
                 <small>{execution ? t.staffRun+' · '+shortDate(execution.at) : snapshot ? t.staffSnapshot : t.staffNoRun}</small>
-              </span>
-              <AccessRows roster={roster} person={p} t={t}/>
-              <span className="staff-foot">
-                <span>{t.deskOwner} <b>{owned.length}</b>　{t.deskReview} <b>{reviewed.length}</b></span>
+              </span> : <span className="staff-engine" title={execution ? t.staffRun+' · '+shortDate(execution.at) : snapshot ? t.staffSnapshot : t.staffNoRun}>
+                <span><Bot size={15}/>{backend} · {execution || snapshot ? model : t.staffMissing}</span>
+              </span>}
+              <AccessRows roster={roster} person={p} t={t} detailed={detailed}/>
+              {detailed && <span className="staff-foot">
+                <span>{t.deskOwner} <b>{runs.filter(r=>r.work?.artifact?.holder===p.agentId).length}</b>　{t.deskReview} <b>{runs.filter(r=>r.work?.artifact?.reviewer===p.agentId).length}</b></span>
                 {p.assigned ? <span>{t.staffOnList}</span> : <span>{t.staffPlan}</span>}
-              </span>
+              </span>}
             </button>
           })}
         </div>
@@ -854,7 +866,8 @@ function useRoster(chart: ChartView | null | undefined, company: CompanyDetail |
     checked.data===data ? checked : undefined
 }
 
-function TeamMap({ chart, company, node, select, chartCopy, t, accessFailed, roles, roster }: {
+function TeamMap({ chart, company, node, select, chartCopy, t, accessFailed, roles, roster, detailed }: {
+  detailed:boolean
   chart: ChartView; company: CompanyDetail; node: string; select: (id:string) => void
   roles: string[]; roster: Map<string, Map<string,string>>
   chartCopy: Record<string,string>; t: Record<string,string>; accessFailed?: (error:unknown) => void
@@ -899,7 +912,7 @@ function TeamMap({ chart, company, node, select, chartCopy, t, accessFailed, rol
       <span role="status">{previous === null ? t.deskHistoryError :
         !prior ? t.loading : changes.length ? t.deskChanges + ' · ' + changes.length : t.deskUnchanged}</span>
     </div>}
-    <ChartMap chart={current} t={chartCopy} selected={node} select={select} changes={changes} roles={roles} roster={roster}/>
+    <ChartMap chart={current} t={chartCopy} selected={node} select={select} changes={changes} roles={roles} roster={roster} detailed={detailed}/>
     {prior && oldNames && !!changes.length && <section className="desk-delta">
       <h3><GitCompareArrows size={16}/>{t.deskChanges}</h3>
       <div className="desk-diff-row"><small>v{version} · {new Date(at!*1000).toLocaleString()}</small>
@@ -941,6 +954,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     if (!hash) window.scrollTo(0,0)
   }
   const [node, highlight] = useState('')
+  const [detailed,setDetailed] = useState(false)
   const map = useRef<HTMLDetailsElement>(null)
   const views = studioViews(data, subject)
   const exact = selection.hash.startsWith('#record-')
@@ -1105,6 +1119,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         <h1>{home ? companyName : jobs ? t.deskJobs : team ? t.deskTeam : view?.object.label ?? t.studioViews}</h1>
       </div>
       <div className="desk-tools">
+        {team && current && <ChartMode t={chartCopy} detailed={detailed} change={setDetailed}/>}
         {refresh && <button type="button" title={t.reload} disabled={refreshing} onClick={refresh}><RotateCw size={15}/>{t.deskRefresh}</button>}
         {settings && <details><summary><Settings2 size={16}/>{t.deskOptions}<ChevronDown size={14}/></summary><div>{settings}</div></details>}
       </div>
@@ -1225,7 +1240,10 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         })}
       </div>
     </section>}
-    {!!roster?.groups.length && <DepartmentCards roster={roster} selected={node} name={name} runs={mine} t={t}
+    {home && current && <header className="staff-toolbar">
+      <h2><Network size={17}/>{t.deskTeam}</h2><ChartMode t={chartCopy} detailed={detailed} change={setDetailed}/>
+    </header>}
+    {!!roster?.groups.length && <DepartmentCards roster={roster} selected={node} name={name} runs={mine} t={t} detailed={detailed} home={home}
       select={id=>{
         if (home) openPage('team')
         highlight(node===id ? '' : id)
@@ -1241,9 +1259,9 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         <summary><Network size={17}/>{staff.length ? t.staffRelations : chartCopy.chartMap}{chart?.version && <small>v{chart.version}</small>}<ChevronDown size={16}/></summary>
         {chart && current ? <>
           {team && company ? <TeamMap key={chart.revision + '-' + chart.at} chart={chart} company={company}
-            roles={roles} roster={roster?.people ?? new Map()}
+            roles={roles} roster={roster?.people ?? new Map()} detailed={detailed}
             t={t} node={node} select={id=>highlight(node === id ? '' : id)} chartCopy={chartCopy} accessFailed={accessFailed}/> :
-          <ChartMap chart={current} roles={roles} roster={roster?.people} t={chartCopy} selected={node} select={id=>{
+          <ChartMap chart={current} roles={roles} roster={roster?.people} detailed={detailed} t={chartCopy} selected={node} select={id=>{
             if (home) openPage('team')
             highlight(node === id ? '' : id)
           }} />}

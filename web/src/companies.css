@@ -188,6 +188,10 @@ main.companies[tabindex="-1"]:focus { outline: none; }
 .dispatch-delivery section > p { white-space: pre-wrap; line-height: 1.65; }
 
 .org-map { min-width: 0; margin-block: 18px; color: var(--text-accent); display:flex; flex-direction:column; }
+.org-mode { display:inline-flex; gap:2px; background:#f2f3f8; border-radius:9px; padding:3px; }
+.org-map > .org-mode { align-self:flex-end; margin-bottom:10px; order:-2; }
+.orbit-site .org-mode[role=group] button:not(.primary-button) { background:none; display:inline-flex; cursor:pointer; align-items:center; gap:6px; padding:6px 12px; border-radius:6px; border:0; color:#585d6c; font:500 13px/1.4 var(--font); }
+.orbit-site .org-mode[role=group] button[aria-pressed=true]:not(.primary-button) { color:var(--text-accent); background:white; box-shadow:0 1px 4px #1c1a3f1f; font-weight:650; }
 .org-scroll { overflow: auto; max-height: 540px; border-radius: 14px; border: 1px solid var(--line); background: radial-gradient(var(--line) 1px, transparent 1px) center/16px 16px; padding: 18px 4px; }
 .org-stage { position: relative; margin: auto; }
 .org-stage > svg { position: absolute; inset: 0; }

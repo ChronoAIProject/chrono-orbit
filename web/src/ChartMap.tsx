@@ -1,12 +1,25 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { chartLevels } from './chart'
 import type { Chart, StructureChange } from './chart'
+import { Network, ListTree } from 'lucide-react'
 
-export function ChartMap({ chart, t, selected, select, changes, roles, roster }: {
+export function ChartMode({t,detailed,change}: {
+  t:Record<string,string>; detailed:boolean; change:(on:boolean)=>void
+}) {
+  return <div className="org-mode" role="group" aria-label={t.chartMap}>
+    <button type="button" aria-pressed={!detailed} onClick={()=>change(false)}><Network size={15}/>{t.chartSimple}</button>
+    <button type="button" aria-pressed={detailed} onClick={()=>change(true)}><ListTree size={15}/>{t.chartDetail}</button>
+  </div>
+}
+
+export function ChartMap({ chart, t, selected, select, changes, roles, roster, detailed }: {
+  detailed?: boolean
   changes?: StructureChange[]; roles?: string[]; roster?: Map<string, Map<string,string>>
   chart: Chart; t: Record<string, string>; selected?: string; select?: (id: string) => void
 }) {
   const marker = useId()
+  const [localDetail, setLocalDetail] = useState(false)
+  const showDetails = detailed ?? localDetail
   const viewport = useRef<HTMLDivElement>(null)
   const [available, resize] = useState(0)
   useLayoutEffect(() => {
@@ -53,7 +66,7 @@ export function ChartMap({ chart, t, selected, select, changes, roles, roster }:
   const width = columns * cell
   let height = 0
   const points = new Map(levels.flatMap((row,i) => {
-    const half = row.some(key=>primary(key)) ? 64 : 34
+    const half = row.some(key=>primary(key)) ? (showDetails ? 64 : 46) : 34
     const y = height + half + 14
     height = y + half + 40
     return row.map((key,j)=>[key,{x:(j+.5)*width/row.length,y,half,i}] as const)
@@ -70,6 +83,7 @@ export function ChartMap({ chart, t, selected, select, changes, roles, roster }:
     'source' in c.after ? [c.after.source] : [c.after.id]))
   const connections = chart.edges.filter(e => e.source === id || e.target === id)
   return <section className="org-map" aria-label={t.chartMap}>
+    {detailed===undefined && <ChartMode t={t} detailed={localDetail} change={setLocalDetail}/>}
     <div className="org-scroll" ref={viewport} tabIndex={0} aria-label={t.chartSelection}>
       <div className="org-stage" style={{ width, height: height - 26 }}>
         <svg aria-hidden="true" width={width} height="100%">
@@ -111,7 +125,7 @@ export function ChartMap({ chart, t, selected, select, changes, roles, roster }:
             {duty ? <>
               <small className="org-role">{role}{total>1 && ' +'+(total-1)}</small>
               <span className="org-group" data-assigned={assigned || undefined}>{group}</span>
-              <span className="org-duty">{duty.scope || t.chartDutyUnknown}</span>
+              {showDetails && <span className="org-duty">{duty.scope || t.chartDutyUnknown}</span>}
             </> : <small>{n.kind}{total>1 && ' · '+t.chartEdges+' '+total}</small>}
           </button>
         })}

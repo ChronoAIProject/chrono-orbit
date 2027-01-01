@@ -52,6 +52,8 @@
   "noService": "无法核实该服务属于本组织且当前可用。",
   "employeeKeys": "AI 员工 · 职责、技能与服务授权",
   "chartMap": "组织关系图",
+  "chartSimple": "简单",
+  "chartDetail": "详细",
   "chartDepartment": "部门",
   "chartDutyUnknown": "职责待补充",
   "chartSelection": "查看组织关系",

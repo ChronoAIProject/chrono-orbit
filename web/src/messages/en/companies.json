@@ -52,6 +52,8 @@
   "noService": "Ownership and access could not be verified for this organization.",
   "employeeKeys": "AI employees · Profiles, skills and service access",
   "chartMap": "Organization map",
+  "chartSimple": "Simple",
+  "chartDetail": "Detailed",
   "chartDepartment": "Department",
   "chartDutyUnknown": "Responsibilities not specified",
   "chartSelection": "View relationships",

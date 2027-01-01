@@ -529,7 +529,9 @@
 
 /* Reporting lines follow the number of departments. Each group adapts to its own width. */
 .desk-purpose { grid-column:1/-1; margin:-10px 0 0; font-size:15px; }
-.staff-tree { grid-column:1/-1; container-type:inline-size; }
+.staff-tree { grid-column:1/-1; container:tree / inline-size; }
+.staff-toolbar { grid-column:1/-1; }
+.staff-toolbar h2 svg { color:var(--accent); }
 .staff-root,.staff-unit header span,.staff-name,.staff-engine > span,.staff-service > span,.staff-service small,.staff-foot { display:flex; gap:7px; align-items:center; }
 .staff-root { margin:auto; width:fit-content; max-width:100%; padding:9px 15px; border:1px solid #cbc6ed; border-radius:10px; background:#f7f6ff; }
 .staff-root strong { font-size:17px; }
@@ -539,17 +541,17 @@
 .staff-branches { --wire:#b5b2d7; display:flex; flex-wrap:wrap; position:relative; gap:16px; padding-top:32px; }
 .staff-branches:before,.staff-unit:before,.staff-unit:after { content:""; position:absolute; }
 .staff-branches:before { height:17px; width:1px; background:var(--wire); top:0; left:50%; }
-.staff-unit { --ink:#5b49bd; --tint:#f2f0ff; position:relative; flex:1 1 460px; container-type:inline-size;
+.staff-unit { --ink:#5b49bd; --tint:#f2f0ff; position:relative; flex:1 1 460px; container:unit / inline-size;
   padding:14px; border-radius:14px; background:var(--tint); border:1px solid color-mix(in srgb,var(--ink) 19%,white); }
 .staff-unit:nth-child(even) { --ink:#12766c; --tint:#ecf8f5; }
 .staff-unit:before { height:16px; width:1px; background:var(--wire); top:-17px; left:50%; }
-.staff-unit:not(:only-child):after { height:1px; width:calc(100% + 18px); background:var(--wire); top:-17px; left:-9px; }
+.staff-unit:where(:not(:only-child)):after { height:1px; width:calc(100% + 18px); background:var(--wire); top:-17px; left:-9px; }
 .staff-unit:first-child:after { width:calc(50% + 9px); left:50%; }
 .staff-unit:last-child:after { width:calc(50% + 9px); }
 .staff-unit > header { color:var(--ink); justify-content:flex-start; gap:9px; padding:0 3px; }
 .staff-unit > header > span { margin-left:auto; font-size:13px; font-weight:600; }
 .bp-studio .staff-unit > p { margin:5px 3px 0; color:#525768; font-size:13px; line-height:1.55; }
-.staff-people { margin-top:12px; display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(min(100%,218px),1fr)); }
+.staff-people { margin-top:12px; display:grid; gap:10px; grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr)); }
 .bp-studio .staff-card:not(.primary-button) {
   min-width:0; width:100%; display:flex; flex-direction:column; align-items:stretch; justify-content:flex-start; gap:0;
   border:1px solid #0001; background:white; color:var(--fg); padding:15px; border-radius:10px; box-shadow:0 2px 4px #28254406;
@@ -563,7 +565,7 @@
 .staff-name strong { font-size:17px; font-weight:650; }
 .staff-name em,.staff-scopes em { padding:2px 6px; border-radius:5px; background:var(--tint); color:var(--ink); font:550 12px/1.4 var(--font); }
 .staff-position { margin-top:10px; font-size:14px; color:var(--ink); }
-.staff-duty { margin-top:4px; color:#565c6c; flex:1; }
+.staff-duty { margin-top:4px; color:#565c6c; flex:1; min-height:6em; }
 .staff-engine,.staff-service { display:grid; gap:5px; margin-top:12px; padding-top:12px; border-top:1px solid var(--line); color:var(--muted); }
 .staff-engine b,.staff-service b,.staff-foot b { color:var(--fg); font-weight:600; }
 .staff-engine b { margin-left:auto; text-align:right; }
@@ -576,11 +578,19 @@
 .staff-foot b { font-variant-numeric:tabular-nums; }
 .staff-foot span:last-child { color:var(--ink); }
 .bp-studio .desk-person { margin:0 0 12px; }
-@container (max-width:935px) {
+.staff-tree[data-mode=simple] .staff-position { margin-top:6px; }
+.staff-tree[data-mode=simple] .staff-engine { margin-top:10px; padding-top:9px; color:#36384a; font-weight:550; }
+.staff-brief { margin-top:5px; padding-top:0; border:none; gap:4px; color:#52576a; }
+.staff-brief small { font-size:12px; font-weight:500; }
+@container tree (max-width:935px) {
   .staff-branches { padding-top:16px; }
   .staff-unit:not(:only-child):after { display:none; }
 }
-@container (max-width:465px) {
+@container unit (max-width:409px) {
   .staff-people { grid-template-columns:minmax(0,1fr); }
-  .bp-studio .staff-card:not(.primary-button) { padding:13px; }
+  .staff-duty { min-height:0; }
+}
+@container unit (max-width:510px) {
+  .bp-studio .staff-card:not(.primary-button) { padding:12px; }
+  .staff-name { gap:5px; }
 }
