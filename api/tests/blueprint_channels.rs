@@ -5175,6 +5175,168 @@ async fn blueprint_incident_three_impacts_verify_independent_correction() {
     }
 }
 
+async fn lifecycle_vote(app: &App, org: &str, text: String) -> i64 {
+    let gov = format!("/api/v1/companies/{org}/blueprint/governance");
+    let h = browser(app, ACCOUNT, Some("g".into()));
+    let r = expect(app, M::GET, &gov, &h, Value::Null, 200).await["revision"]
+        .as_i64()
+        .unwrap();
+    let motion = r + 1;
+    for (n, action) in [
+        json!({"kind":"convene","base":4,"opens":0,"closes":now()+600,"written":true,"proposal":{"kind":"mandate","action":"lifecycle","executor":CHECK,"text":text}}),
+        json!({"kind":"vote","motion":motion,"principal":ACCOUNT,"choice":"yes"}),
+        json!({"kind":"conclude","motion":motion})
+    ].into_iter().enumerate() {
+        expect(app,M::POST,&gov,&keyed(proxy(),&format!("vote-{motion}-{n}")),json!({"expectedRevision":r+n as i64,"action":action}),200).await;
+    }
+    motion
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_budget_ordinary_server_preserves_monthly_cas() {
+    first_budget_pause(std::env::var("TEST_MONGODB_URI").unwrap(), false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn blueprint_budget_first_pause_conflicts_with_inflight_reserve() {
+    first_budget_pause(
+        std::env::var("TEST_MONGODB_STREAM_URI")
+            .or_else(|_| std::env::var("TEST_MONGODB_URI"))
+            .unwrap(),
+        true,
+    )
+    .await;
+}
+
+async fn first_budget_pause(uri: String, require_replica: bool) {
+    let (app, _provider, ..) = bound(uri).await;
+    let hello = app.store.db.run_command(doc! {"hello":1}).await.unwrap();
+    let replica = hello.get_str("setName").is_ok();
+    assert!(!require_replica || replica);
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let path = format!("/api/v1/companies/{ORG}/blueprint/lifecycle");
+    let url = format!("{path}?year=2027");
+    let b = format!("/api/v1/companies/{ORG}/budget");
+    let month = format!("{b}?period=202701");
+    let money = |key: &str, command: Value| json!({"issuer":ISSUER,"subject":ACCOUNT,"entry":{"period":202701,"key":key,"command":command}});
+    let reserve = |key: &str| {
+        money(
+            key,
+            json!({"kind":"reserve","scope":{"root":"root","department":"ops","project":"orders","employee":"alpha"},"amount":10}),
+        )
+    };
+    let lifecycle = app.store.durable_collection("orbitLifecycle");
+    expect(&app,M::POST,&b,&web(),money("caps",json!({"kind":"open","currency":"USD","limits":{"company":100,"project":100,"department":100,"employee":100,"root":100}})),200).await;
+    let original = expect(&app, M::POST, &b, &proxy(), reserve("old"), 200).await;
+    assert_eq!(lifecycle.count_documents(doc! {}).await.unwrap(), 0);
+    assert_eq!(
+        app.store
+            .durable_collection("orbitBlueprints")
+            .count_documents(doc! {})
+            .await
+            .unwrap(),
+        0
+    );
+    annual_foundation(&app, crate::blueprint::lifecycle_tests::mandates(TWO)).await;
+    let motion = lifecycle_vote(&app, ORG, "2027 0 Pause".into()).await;
+    let cmd = json!({"year":2027,"edition":4,"expectedRevision":0,"action":{"kind":"decide","motion":motion,"directive":"pause"}});
+    let execute = || {
+        call(
+            &app,
+            M::POST,
+            &path,
+            keyed(browser(&app, CHECK, Some("check".into())), "first-stop"),
+            cmd.clone(),
+        )
+    };
+    if !replica {
+        let failed = execute().await;
+        assert_eq!(failed.0, StatusCode::SERVICE_UNAVAILABLE);
+        let view = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
+        assert_eq!(view["revision"], 0);
+        assert_eq!(view["history"], json!([]));
+        assert_eq!(lifecycle.count_documents(doc! {}).await.unwrap(), 0);
+        println!(
+            "standalone budget r2, pause HTTP {} {}, no decision recorded",
+            failed.0, failed.2
+        );
+    } else {
+        // With no prior decision a read of the missing record cannot order a
+        // concurrent insert. Hold the real fence until the first pause loses.
+        let admin = crate::companies::authorize(
+            &app,
+            &web(),
+            &M::POST,
+            ORG,
+            crate::companies::CompanyAction::Manage,
+        )
+        .await
+        .unwrap();
+        let mut txn = app.store.db.client().start_session().await.unwrap();
+        txn.start_transaction().await.unwrap();
+        crate::blueprint::guard_operating(&app, &admin, &mut txn)
+            .await
+            .unwrap();
+        let conflict = execute().await;
+        assert!(
+            matches!(
+                conflict.0,
+                StatusCode::SERVICE_UNAVAILABLE | StatusCode::CONFLICT
+            ),
+            "{}",
+            conflict.2
+        );
+        txn.commit_transaction().await.unwrap();
+        assert_eq!(lifecycle.count_documents(doc! {}).await.unwrap(), 0);
+        println!(
+            "first pause during guard HTTP {} {}, no empty state committed",
+            conflict.0, conflict.2
+        );
+        let race = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+        let late = crate::budget::BEFORE_GUARD.scope(
+            race.clone(),
+            call(&app, M::POST, &b, web(), reserve("stale-txn")),
+        );
+        let stop = async {
+            race.0.notified().await;
+            assert_eq!(lifecycle.count_documents(doc! {}).await.unwrap(), 0);
+            let r = execute().await;
+            assert_eq!(r.0, StatusCode::OK, "{}", r.2);
+            assert_eq!(r.2["revision"], 1);
+            let check = expect(&app, M::GET, &month, &proxy(), Value::Null, 200).await;
+            assert_eq!(check["revision"], 2);
+            race.1.notify_one();
+        };
+        let (rejected, ()) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            tokio::join!(late, stop)
+        })
+        .await
+        .unwrap();
+        assert_eq!(rejected.0, StatusCode::CONFLICT, "{}", rejected.2);
+        let view = expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await;
+        assert_eq!(view["revision"], 1);
+        assert_eq!(view["mode"], "paused");
+        assert_eq!(view["history"].as_array().unwrap().len(), 1);
+        assert!(view["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["reason"] == "reservation"));
+        println!("replica first pause r1, previously staged uncommitted reserve HTTP {} {}, initial hold blocks exit",rejected.0,rejected.2);
+    }
+    assert_eq!(
+        original,
+        expect(&app, M::POST, &b, &web(), reserve("old"), 200).await
+    );
+    assert_eq!(
+        expect(&app, M::GET, &month, &proxy(), Value::Null, 200).await["revision"],
+        2
+    );
+    app.store.db.drop().await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn blueprint_subscription_usage_without_signed_period_is_blocked() {
@@ -5352,22 +5514,7 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
     .await;
     foundation_for(&app, TWO, mandates(ORG)).await;
     let root = path.trim_end_matches("/lifecycle");
-    let pass = |org: &'static str, text: String| {
-        let app = &app;
-        async move {
-            let gov = format!("/api/v1/companies/{org}/blueprint/governance");
-            let r = expect(app, M::GET, &gov, &web(), Value::Null, 200).await["revision"]
-                .as_i64()
-                .unwrap();
-            let motion = r + 1;
-            for (n,a) in [
- json!({"kind":"convene","base":4,"opens":0,"closes":now()+600,"written":true,"proposal":{"kind":"mandate","action":"lifecycle","executor":CHECK,"text":text}}),
- json!({"kind":"vote","motion":motion,"principal":ACCOUNT,"choice":"yes"}),
- json!({"kind":"conclude","motion":motion})].into_iter().enumerate(){
- expect(app,M::POST,&gov,&keyed(proxy(),&format!("vote-{motion}-{n}")),json!({"expectedRevision":r+n as i64,"action":a}),200).await;}
-            motion
-        }
-    };
+    let pass = |org: &'static str, text: String| lifecycle_vote(&app, org, text);
     let save = |rev: i64, action: Value, h: HeaderMap, status: u16| {
         let c = cmd(rev, action);
         let path = &path;
@@ -5443,7 +5590,41 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
     let first = expect(&app, M::POST, &b, &web(), reserve("old"), 200).await;
     let pause = pass(ORG, "2027 3 Pause".into()).await;
     let decision = |motion: i64, d: &str| json!({"kind":"decide","motion":motion,"directive":d});
-    let r = save(3, decision(pause, "pause"), executor(), 200).await;
+    let month = format!("{b}?period=202701");
+    let race = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    let late = crate::budget::BEFORE_POST.scope(
+        race.clone(),
+        call(&app, M::POST, &b, proxy(), reserve("late")),
+    );
+    let stop = async {
+        race.0.notified().await;
+        let r = save(3, decision(pause, "pause"), executor(), 200).await;
+        let paused = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
+        assert_eq!(paused["mode"], "paused");
+        let before = expect(&app, M::GET, &month, &proxy(), Value::Null, 200).await;
+        assert_eq!(before["revision"], 2);
+        assert_eq!(before["receipts"][1], first);
+        println!(
+            "before release pause={r} mode={} budget={} held={}",
+            paused["mode"], before["revision"], before["receipts"][1]["balance"]["held"]
+        );
+        race.1.notify_one();
+        r
+    };
+    let (late, r) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        tokio::join!(late, stop)
+    })
+    .await
+    .unwrap();
+    let after = expect(&app, M::GET, &month, &web(), Value::Null, 200).await;
+    println!(
+        "after release late reserve HTTP {} {}. Monthly readback {after}",
+        late.0, late.2
+    );
+    assert_eq!(late.0, StatusCode::CONFLICT);
+    assert_eq!(late.2["error"], "company_paused");
+    assert_eq!(after["revision"], 2);
+    assert_eq!(after["receipts"][1], first);
     assert_eq!(r, save(3, decision(pause, "pause"), executor(), 200).await);
     let blocked = crate::blueprint::admit_new(&app, ISSUER, ORG, None)
         .await
@@ -5476,6 +5657,14 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
     for h in [web(), proxy()] {
         expect(&app, M::POST, &b, &h, reserve("new"), 409).await;
     }
+    for h in [web(), proxy()] {
+        let mut altered = reserve("old");
+        altered["entry"]["command"]["amount"] = json!(11);
+        assert_eq!(
+            expect(&app, M::POST, &b, &h, altered, 409).await["error"],
+            "budget_conflict"
+        );
+    }
     assert_eq!(
         first,
         expect(&app, M::POST, &b, &proxy(), reserve("old"), 200).await
@@ -5495,8 +5684,67 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
     crate::blueprint::admit_new(&app, ISSUER, ORG, Some(at + 1))
         .await
         .unwrap();
+    let raw = app.store.durable_collection("orbitLifecycle");
+    let tenant = doc! {"_id":{"issuer":ISSUER,"organization":ORG,"year":0_i64}};
+    let previous = raw.find_one(tenant.clone()).await.unwrap().unwrap();
+    let resumed = expect(&app, M::POST, &b, &proxy(), reserve("resumed"), 200).await;
+    assert_eq!(
+        previous,
+        raw.find_one(tenant.clone()).await.unwrap().unwrap()
+    );
     let wind = pass(ORG, "2027 5 WindDown".into()).await;
-    save(5, decision(wind, "windDown"), executor(), 200).await;
+    let race = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    let inflight = crate::budget::BEFORE_GUARD.scope(
+        race.clone(),
+        call(&app, M::POST, &b, web(), reserve("late-exit")),
+    );
+    let stop = async {
+        race.0.notified().await;
+        save(5, decision(wind, "windDown"), executor(), 200).await;
+        let check = expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await;
+        assert_eq!(check["mode"], "windingDown");
+        assert!(check["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["reason"] == "reservation"));
+        race.1.notify_one();
+    };
+    let (rejected, ()) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        tokio::join!(inflight, stop)
+    })
+    .await
+    .unwrap();
+    assert_eq!(rejected.0, StatusCode::CONFLICT, "{}", rejected.2);
+    let after_exit = expect(&app, M::GET, &month, &proxy(), Value::Null, 200).await;
+    assert_eq!(after_exit["revision"], 3);
+    assert_eq!(after_exit["receipts"][2], resumed);
+    println!(
+        "wind-down r6, staged reserve HTTP {} {}, month r3 held 20",
+        rejected.0, rejected.2
+    );
+    let invoice = money(
+        "bill",
+        json!({"kind":"settle","reservation":"resumed","amount":8}),
+    );
+    let paid = expect(&app, M::POST, &b, &web(), invoice.clone(), 200).await;
+    assert_eq!(
+        paid,
+        expect(&app, M::POST, &b, &proxy(), invoice, 200).await
+    );
+    let credit = money(
+        "credit",
+        json!({"kind":"refund","invoice":"bill","amount":8}),
+    );
+    let refunded = expect(&app, M::POST, &b, &proxy(), credit.clone(), 200).await;
+    assert_eq!(
+        refunded["balance"],
+        json!({"held":10,"spent":0,"available":90})
+    );
+    assert_eq!(
+        refunded,
+        expect(&app, M::POST, &b, &web(), credit, 200).await
+    );
     let staffing = app.store.durable_collection("companyStaffing");
     let identity = doc! {"issuer":ISSUER,"organizationId":ORG,"workspaceId":"staffing-synthetic"};
     staffing.insert_one(doc!{"_id":&identity,"appointments":[{"agentId":"synthetic"}],"duty":{"departed":[],"cases":[{"items":[{"owner":null,"evidence":null}]}]}}).await.unwrap();
@@ -5549,7 +5797,27 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
         200,
     )
     .await;
-    save(rev, decision(close, "archive"), executor(), 200).await;
+    let archive = save(rev, decision(close, "archive"), executor(), 200).await;
+    assert_eq!(
+        archive,
+        save(rev, decision(close, "archive"), executor(), 200).await
+    );
+    assert_eq!(
+        first,
+        expect(&app, M::POST, &b, &proxy(), reserve("old"), 200).await
+    );
+    expect(&app, M::POST, &b, &web(), reserve("after-archive"), 409).await;
+    let final_book = expect(&app, M::GET, &month, &proxy(), Value::Null, 200).await;
+    assert_eq!(
+        final_book,
+        expect(&app, M::GET, &month, &web(), Value::Null, 200).await
+    );
+    assert_eq!(final_book["revision"], 6);
+    assert_eq!(
+        final_book["receipts"][5]["balance"],
+        json!({"held":0,"spent":0,"available":100})
+    );
+    println!("archived {archive}, original receipt visible, refunded and released {final_book}");
     let view = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
     assert_eq!(
         view,

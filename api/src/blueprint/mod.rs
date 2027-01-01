@@ -155,8 +155,9 @@ mod integrity;
 mod lifecycle;
 mod privacy;
 mod private;
-pub(crate) use lifecycle::admit_new;
 use lifecycle::*;
+pub(crate) use lifecycle::{admit_new, guard_operating};
+pub(crate) use policy::revision_guard;
 #[cfg(test)]
 #[path = "../../tests/blueprint_lifecycle.rs"]
 pub(crate) mod lifecycle_tests;

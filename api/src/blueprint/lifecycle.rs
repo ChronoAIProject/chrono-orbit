@@ -195,12 +195,16 @@ const CATEGORIES: [ExitClass; 8] = [
     Retention,
 ];
 const PAUSED: crate::ApiError = crate::ApiError(axum::http::StatusCode::CONFLICT, "company_paused");
+const UNKNOWN: crate::ApiError = crate::ApiError(
+    axum::http::StatusCode::SERVICE_UNAVAILABLE,
+    "lifecycle_unknown",
+);
 #[derive(Deserialize)]
 struct Gate {
     mode: OperatingMode,
     resumed: u64,
 }
-// verus-boundary f431de587207d637e37b68707369201f7acfed19ebff7a12c490d92636812cb1 One majority projection of the exact organization-wide state. A missing record predates lifecycle decisions. Missing state on an existing record fails closed.
+// verus-boundary 0f8ab45cfd27f9f2c997013ed48a33f2240a6ed6119d5d80b3a994618f79768a One majority projection of the exact organization-wide state. A missing record predates lifecycle decisions. Missing state on an existing record fails closed.
 async fn allows(
     store: &Store,
     issuer: &str,
@@ -213,23 +217,76 @@ async fn allows(
         .projection(doc! {"records.mode":1,"records.resumed":1})
         .await?;
     let Some(row) = row else { return Ok(true) };
-    let gate: Gate = bson::deserialize_from_document(
-        row.get_document("records")
-            .map_err(|_| crate::MISSING)?
-            .clone(),
-    )
-    .map_err(|_| {
-        crate::ApiError(
-            axum::http::StatusCode::SERVICE_UNAVAILABLE,
-            "lifecycle_unknown",
-        )
-    })?;
+    gate_allows(&row, scheduled_at)
+}
+
+// verus-boundary 9e5ce4f7341df6e966072eff0b353a5e765535f99759a3753aa650c6a7ca120e Decodes the minimal BSON projection and calls company_operating for the live or scheduled request.
+fn gate_allows(row: &bson::Document, scheduled_at: Option<u64>) -> crate::Result<bool> {
+    let gate: Gate =
+        bson::deserialize_from_document(row.get_document("records").map_err(|_| UNKNOWN)?.clone())
+            .map_err(|_| UNKNOWN)?;
     Ok(policy::company_operating(
         gate.mode == Active,
         scheduled_at.is_some(),
         scheduled_at.unwrap_or_default(),
         gate.resumed,
     ))
+}
+
+/// Only inside the caller's transaction. Abort on any error. The first decision
+/// inserts this same primary key, so absence also needs a conflicting write.
+// verus-boundary dff94a79fc3e015dc09a32f28874650067e46e9588b940c00c1c542306822d28 Acquires a real write conflict in the caller's MongoDB transaction. Checks company_operating, next_revision, revision_guard and temporary_key_removed before returning.
+pub(crate) async fn guard_operating(
+    app: &App,
+    member: &CompanyMember,
+    session: &mut mongodb::ClientSession,
+) -> crate::Result<()> {
+    let rows = app.store.db.collection::<bson::Document>(COLLECTION);
+    let id = register(app, member).id();
+    let before = rows
+        .find_one_and_update(doc! {"_id": &id}, doc! {"$inc":{"revision":1_i64}})
+        .projection(doc! {"revision":1,"records.mode":1,"records.resumed":1})
+        .upsert(true)
+        .session(&mut *session)
+        .await
+        .map_err(guard_error)?;
+    if let Some(row) = before {
+        if !gate_allows(&row, None)? {
+            return Err(PAUSED);
+        }
+        let rev = row.get_i64("revision").map_err(|_| UNKNOWN)?;
+        let bumped = policy::next_revision(rev, rev).ok_or(UNKNOWN)?;
+        let restored = rows
+            .update_one(
+                doc! {"_id":id,"revision":bumped},
+                doc! {"$inc":{"revision":-1_i64}},
+            )
+            .session(session)
+            .await?;
+        if !policy::revision_guard(restored.matched_count, restored.modified_count) {
+            return Err(UNKNOWN);
+        }
+    } else {
+        // No records, mode, motion or operations. Remove only our transient
+        // key in the same transaction, leaving the first decision at r0.
+        let removed = rows
+            .delete_one(doc! {"_id":id,"revision":1_i64,"records":{"$exists":false},"operations":{"$exists":false}})
+            .session(session)
+            .await?;
+        if !policy::temporary_key_removed(removed.deleted_count) {
+            return Err(UNKNOWN);
+        }
+    }
+    Ok(())
+}
+
+// verus-boundary 9d3f2de869b4e236837fecd74b7ee2953ecd5a10caaab749a1a524f115342763 Maps MongoDB duplicate keys and transaction conflicts separately from unknown storage errors.
+fn guard_error(error: mongodb::error::Error) -> crate::ApiError {
+    if crate::store::duplicate_key(&error) || error.contains_label("TransientTransactionError") {
+        crate::ApiError(axum::http::StatusCode::CONFLICT, "lifecycle_changed")
+    } else {
+        UNKNOWN
+    }
 }
 // verus-boundary 82c66a490f892fba00ca6edc38caab8bafaa80df23c9ac5f8f79c7a83704505a Shared preflight for fresh dispatch, reservation and timer actions. Existing receipt lookups are performed by each owner first.
 pub(crate) async fn admit_new(
@@ -895,7 +952,7 @@ pub(super) async fn lifecycle_read(
 #[utoipa::path(post,path="/api/v1/companies/{organization}/blueprint/lifecycle",operation_id="commitOrbitLifecycle",
  params(("organization"=String,Path),("Idempotency-Key"=String,Header)),request_body=LifecycleCommand,security(("NyxIDProxy"=[]),("BrowserSession"=[])),
  responses((status=200,body=Receipt),(status=401,description="Sign in"),(status=403,description="Missing personal mandate"),(status=404,description="Not a member"),(status=409,description="Unresolved dependency or stale command"),(status=422,description="Invalid input"),(status=503,description="Unconfirmed")))]
-// verus-boundary 9facec5623c1ad072092fd5e6abd7093aa420d2690863ecccfc926dddb46b8ca Authenticates the original request once and submits a private CAS with fresh typed authorization on replay.
+// verus-boundary 56f1416b9c29b8a7aa64c7daf117a3845a62ea8a5e6bcb67043936aa641b059d Authenticates the original request once and submits a private CAS with fresh typed authorization on replay.
 pub(super) async fn lifecycle_write(
     State(a): State<App>,
     Path(org): Path<String>,
@@ -923,6 +980,12 @@ pub(super) async fn lifecycle_write(
             at: now(),
         }
         .authorize(Approve, cmd.edition)?;
+        // A caller may have guessed a future revision. Never carry an inventory
+        // read while still active into a later wind-down and archive.
+        let observed = cabinet.load::<LifecycleBook>().await?;
+        if !policy::inventory_observed(observed.revision, cmd.expected_revision) {
+            return Err(Failure::Conflict("revision_conflict"));
+        }
         checks = remaining(&a, &member, now()).await?;
     }
     cabinet

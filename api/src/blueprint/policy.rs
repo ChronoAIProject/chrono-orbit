@@ -2456,6 +2456,18 @@ pub fn service_access(current: bool, blocked: bool, paid: bool, at: u64, window:
 pub fn company_operating(open: bool, timed: bool, slot: u64, resumed: u64) -> bool {
     open && (!timed || slot > resumed)
 }
+
+/// A later revision may still need to return an original archive receipt.
+/// A future revision must never reuse a pre-wind-down inventory.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (expected >= 0 && expected <= observed)))]
+pub fn inventory_observed(observed: i64, expected: i64) -> bool {
+    expected >= 0 && expected <= observed
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (count == 1)))]
+pub fn temporary_key_removed(count: u64) -> bool {
+    count == 1
+}
 #[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (selected && same && passed && active && executor && unused && scope)))]
 pub fn exit_mandate(
     selected: bool,

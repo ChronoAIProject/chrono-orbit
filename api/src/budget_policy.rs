@@ -1,6 +1,13 @@
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
+#[cfg_attr(verus_keep_ghost, verus_spec(required => ensures
+    !required == (writable && !clustered),
+))]
+pub fn reserve_transaction(writable: bool, clustered: bool) -> bool {
+    !writable || clustered
+}
+
 /// One posting, expressed in integer minor units. A final invoice can exceed
 /// the quote. Keep the resulting debt visible instead of dropping the invoice.
 #[cfg_attr(verus_keep_ghost, verus_spec(result => ensures

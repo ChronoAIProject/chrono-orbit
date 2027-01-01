@@ -46,6 +46,14 @@ fn append(book: &mut BudgetBook, entry: BudgetEntry) -> BudgetBalance {
 }
 
 #[test]
+fn budget_only_confirmed_standalone_allows_a_plain_reservation() {
+    assert!(!policy::reserve_transaction(true, false));
+    assert!(policy::reserve_transaction(true, true));
+    assert!(policy::reserve_transaction(false, false));
+    assert!(policy::reserve_transaction(false, true));
+}
+
+#[test]
 fn budget_all_five_limits_apply_to_sibling_orders() {
     for i in 0..5 {
         let mut caps = [500; 5];
@@ -155,13 +163,13 @@ async fn budget_two_replicas_share_one_journal_and_recover_lost_receipts() {
     let first = a.durable_collection("companyBudgets");
     let second = b.durable_collection("companyBudgets");
     let id = key("issuer", "a", 202701).unwrap();
-    apply(&first, &id, "manager", &opening([100; 5]))
+    apply(&first, &id, "manager", &opening([100; 5]), None)
         .await
         .unwrap();
     let (x, y) = (reserve("x", 70), reserve("y", 70));
     let (rx, ry) = tokio::join!(
-        apply(&first, &id, "manager", &x),
-        apply(&second, &id, "manager", &y)
+        apply(&first, &id, "manager", &x, None),
+        apply(&second, &id, "manager", &y, None)
     );
     let (accepted, other) = match (rx, ry) {
         (Ok(v), Err(e)) | (Err(e), Ok(v)) => (v, e),
@@ -176,7 +184,7 @@ async fn budget_two_replicas_share_one_journal_and_recover_lost_receipts() {
             amount: 45,
         },
     );
-    let bill = apply(&second, &id, "manager", &settle).await.unwrap();
+    let bill = apply(&second, &id, "manager", &settle, None).await.unwrap();
     assert_eq!(
         bill.balance,
         BudgetBalance {
@@ -185,9 +193,12 @@ async fn budget_two_replicas_share_one_journal_and_recover_lost_receipts() {
             available: 55
         }
     );
-    assert_eq!(apply(&first, &id, "manager", &settle).await.unwrap(), bill);
     assert_eq!(
-        apply(&first, &id, "manager", &accepted.entry)
+        apply(&first, &id, "manager", &settle, None).await.unwrap(),
+        bill
+    );
+    assert_eq!(
+        apply(&first, &id, "manager", &accepted.entry, None)
             .await
             .unwrap(),
         accepted
@@ -197,7 +208,10 @@ async fn budget_two_replicas_share_one_journal_and_recover_lost_receipts() {
         ("other", accepted.entry.clone()),
     ] {
         assert_eq!(
-            apply(&second, &id, actor, &same_key).await.unwrap_err().0,
+            apply(&second, &id, actor, &same_key, None)
+                .await
+                .unwrap_err()
+                .0,
             StatusCode::CONFLICT
         );
     }

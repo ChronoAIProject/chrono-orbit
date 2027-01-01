@@ -581,7 +581,7 @@ impl PurchaseBook {
         }
         Ok(receipt)
     }
-    // verus-boundary c0024191329fe74e0ff31e32c45cc0a10d6e386e5a05a2b4d24802b1a94492b2 Protect the approved financial exposure. Every budget change and its source command commit or abort together. The actor and original period are fixed by the buyer's application.
+    // verus-boundary 2bfaad1f6e7436aa6650de7c2a540b14e7f17bac414ca9d15d34d67bdf6297e3 Protect the approved financial exposure. Every budget change and its source command commit or abort together. The actor and original period are fixed by the buyer's application.
     async fn fund(
         &mut self,
         app: &App,
@@ -604,6 +604,10 @@ impl PurchaseBook {
             .ok_or(STALE)?;
         if o.held_minor == r.held_minor {
             return Ok(());
+        }
+        // Decreasing a hold creates a replacement entry but cannot commit new spending.
+        if r.held_minor > o.held_minor {
+            blueprint::guard_operating(app, m, session).await?;
         }
         let key = &r.input.request_id;
         let scope = BudgetScope {
@@ -749,7 +753,7 @@ async fn read(
 #[utoipa::path(post,path="/api/v1/companies/{organization}/procurement",operation_id="updateCompanyProcurement",
  params(("organization"=String,Path)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),request_body=PurchaseCommand,
  responses((status=200,body=PurchaseReceipt),(status=401,description="Sign in"),(status=403,description="Not authorized"),(status=404,description="Unavailable"),(status=409,description="Conflict or insufficient funds"),(status=413,description="Journal full"),(status=422,description="Invalid evidence"),(status=503,description="Read original key")))]
-// verus-boundary 736ccf818ccc61a4bf1e2a2dfcf4918ae8d5b5b83aacc4a5d715c75f01a86485 Consume one verified identity, check current access, then recover unknown or conflicting writes only from the original company and exact command.
+// verus-boundary 309d970893d0811cd83ecafbabc969e5885f42766db7a45872f030a212b508b3 Consume one verified identity, check current access, then recover unknown or conflicting writes only from the original company and exact command.
 async fn update(
     State(app): State<App>,
     Path(org): Path<String>,
@@ -787,6 +791,11 @@ async fn update(
         blueprint::admit_new(&app, &m.issuer, &m.organization_id, None).await?;
     }
     let r = b.apply(&app, &m, cmd.clone()).await?;
+    #[cfg(test)]
+    if let Ok(gate) = BEFORE_PURCHASE.try_with(std::sync::Arc::clone) {
+        gate.0.notify_one();
+        gate.1.notified().await;
+    }
     match commit(&app, &m, &account, b, r).await {
         Ok(r) => Ok(Json(r)),
         Err(e) if !e.0.is_server_error() && e.0 != StatusCode::CONFLICT => Err(e),
@@ -804,4 +813,9 @@ async fn update(
             Err(e)
         }
     }
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static BEFORE_PURCHASE: std::sync::Arc<(tokio::sync::Notify, tokio::sync::Notify)>;
 }

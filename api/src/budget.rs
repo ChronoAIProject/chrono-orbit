@@ -94,6 +94,11 @@ pub(crate) async fn purchase_in_session(
     }
     Ok(posted)
 }
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static BEFORE_POST: Arc<(tokio::sync::Notify, tokio::sync::Notify)>;
+    pub(crate) static BEFORE_GUARD: Arc<(tokio::sync::Notify, tokio::sync::Notify)>;
+}
 
 const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "budget_conflict");
 const FULL: ApiError = ApiError(StatusCode::CONFLICT, "budget_capacity");
@@ -396,12 +401,13 @@ async fn load(collection: &Collection<Document>, id: &Document) -> Result<Budget
         .unwrap_or_default())
 }
 
-// verus-boundary 9ec8967fe156330e7b2627117b8036d99556d3eb47a4f03129a77f7db3063338 Appends with an expected MongoDB revision and converts replay and write results to HTTP errors.
+// verus-boundary a258a98718118689fbba00daddffa0c581fd4eae9648863c2fd1cc372ec6308f Appends with an expected MongoDB revision and converts replay and write results to HTTP errors.
 async fn apply(
     collection: &Collection<Document>,
     id: &Document,
     subject: &str,
     entry: &BudgetEntry,
+    reservation: Option<(&App, &companies::CompanyMember)>,
 ) -> Result<BudgetReceipt> {
     if !label(&entry.key) {
         return Err(BAD);
@@ -421,21 +427,93 @@ async fn apply(
         // The predicate must participate in the write itself, even after a fresh read.
         filter.insert("protectedEffects", doc! {"$ne":reservation});
     }
-    let written = collection
-        .update_one(filter, update)
-        .upsert(book.revision == 0)
-        .await;
-    match written {
-        Ok(w) if w.modified_count == 1 || w.upserted_id.is_some() => return Ok(next),
-        Err(e) if !store::duplicate_key(&e) => return Err(UNKNOWN),
-        _ => {}
+    #[cfg(test)]
+    if let Ok(gate) = BEFORE_POST.try_with(Arc::clone) {
+        gate.0.notify_one();
+        gate.1.notified().await;
     }
+    let changed = ApiError(StatusCode::CONFLICT, "budget_changed");
+    let failure = match reservation {
+        Some((app, member)) if transactional(&app.store.db).await? => {
+            match reserve_in_transaction(app, member, filter, update).await {
+                Ok(()) => return Ok(next),
+                Err(e) => e,
+            }
+        }
+        _ => match collection
+            .update_one(filter, update)
+            .upsert(book.revision == 0)
+            .await
+        {
+            Ok(w) if w.modified_count == 1 || w.upserted_id.is_some() => return Ok(next),
+            Err(e) if !store::duplicate_key(&e) => UNKNOWN,
+            _ => changed,
+        },
+    };
     let current = load(collection, id).await?;
     match current.find(&entry.key) {
         Some(r) if policy::replay(r.subject == subject, r.entry == *entry) => Ok(r.clone()),
         Some(_) => Err(CONFLICT),
-        None => Err(ApiError(StatusCode::CONFLICT, "budget_changed")),
+        None => Err(failure),
     }
+}
+
+// A standalone server cannot commit #75 decisions. Never infer standalone
+// from a missing lifecycle row, a URI parameter or a failed transaction.
+// verus-boundary 4424668965a9d472a757360e5fd0a25e420ec8712c07914baf67ad77fc28345d Reads the actual server hello for reserve_transaction. Failure is never a reason to revert to a plain write.
+async fn transactional(db: &mongodb::Database) -> Result<bool> {
+    let hello = db.run_command(doc! {"hello":1}).await?;
+    let primary = hello.get_bool("isWritablePrimary").map_err(|_| UNKNOWN)?;
+    let clustered = ["setName", "isreplicaset", "msg", "serviceId"]
+        .iter()
+        .any(|k| hello.contains_key(*k));
+    Ok(policy::reserve_transaction(primary, clustered))
+}
+
+// verus-boundary b471a6027615bfba0ebe209424fb25a3349e1467776e646f24be784613383aa8 Stages the monthly CAS, verifies revision_guard and acquires guard_operating in one journaled majority transaction or aborts.
+async fn reserve_in_transaction(
+    app: &App,
+    member: &companies::CompanyMember,
+    filter: Document,
+    update: Document,
+) -> Result<()> {
+    use mongodb::options::{Acknowledgment, WriteConcern};
+    let db = &app.store.db;
+    let mut session = db.client().start_session().await?;
+    let concern = WriteConcern::builder()
+        .w(Acknowledgment::Majority)
+        .journal(true)
+        .build();
+    session.start_transaction().write_concern(concern).await?;
+    let result = async {
+        let posted = db
+            .collection::<Document>("companyBudgets")
+            .update_one(filter, update)
+            .session(&mut session)
+            .await
+            .map_err(|e| {
+                if e.contains_label("TransientTransactionError") {
+                    CONFLICT
+                } else {
+                    UNKNOWN
+                }
+            })?;
+        if !crate::blueprint::revision_guard(posted.matched_count, posted.modified_count) {
+            return Err(CONFLICT);
+        }
+        #[cfg(test)]
+        if let Ok(gate) = BEFORE_GUARD.try_with(Arc::clone) {
+            gate.0.notify_one();
+            gate.1.notified().await;
+        }
+        crate::blueprint::guard_operating(app, member, &mut session).await
+    }
+    .await;
+    if let Err(e) = result {
+        let _ = session.abort_transaction().await;
+        return Err(e);
+    }
+    session.commit_transaction().await.map_err(|_| UNKNOWN)
 }
 
 /// Read an accounting month. Requires personal administrator access and current account:read delegation on the proxy.
@@ -499,14 +577,14 @@ async fn write(
     apply_entry(&app, &member, &input.entry).await.map(Json)
 }
 
-// verus-boundary 8b22dbcbfe309226b2b36388cc03b32e062bcc620e079aa9f32b6ab87e6f76cc Routes both the interactive budget request and authorized workflow to the same receipt and CAS, without a second ledger.
+// verus-boundary 498e1bff61a97413ad81392d56313039ce68f767ca7497b8420c35544a88dbc1 Routes both the interactive budget request and authorized workflow to the same receipt and CAS, without a second ledger.
 pub(crate) async fn apply_entry(
     app: &App,
     member: &companies::CompanyMember,
     entry: &BudgetEntry,
 ) -> Result<BudgetReceipt> {
     let id = book_key(member, entry.period)?;
-    if matches!(entry.command, BudgetCommand::Reserve { .. }) {
+    let reservation = if matches!(entry.command, BudgetCommand::Reserve { .. }) {
         if let Err(e) =
             crate::blueprint::admit_new(app, &member.issuer, &member.organization_id, None).await
         {
@@ -517,12 +595,16 @@ pub(crate) async fn apply_entry(
             }
             return Ok(original.clone());
         }
-    }
+        Some((app, member))
+    } else {
+        None
+    };
     apply(
         &app.store.durable_collection("companyBudgets"),
         &id,
         &member.subject,
         entry,
+        reservation,
     )
     .await
 }

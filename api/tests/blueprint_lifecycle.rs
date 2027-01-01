@@ -24,6 +24,17 @@ pub(crate) fn mandates(peer: &str) -> Value {
 }
 
 #[test]
+fn lifecycle_inventory_cannot_predate_the_expected_decision() {
+    assert!(!policy::inventory_observed(2, 3));
+    assert!(!policy::inventory_observed(2, -1));
+    assert!(policy::inventory_observed(3, 3));
+    assert!(policy::inventory_observed(4, 3));
+    assert!(!policy::temporary_key_removed(0));
+    assert!(policy::temporary_key_removed(1));
+    assert!(!policy::temporary_key_removed(2));
+}
+
+#[test]
 fn lifecycle_resume_consumes_old_slots_without_starting_work() {
     let mut w = Workspace::default();
     w.workflows.schedules.push(serde_json::from_value(json!({"version":1,"flow":"daily","author":OWNER,"calendar":{"zone":"UTC","first":"2027-01-01","days":1,"hour":0,"minute":0},"slots":[200,300],"consumed":0,"paused":false,"input":{"amountMinor":10,"values":{}}})).unwrap());

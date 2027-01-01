@@ -788,6 +788,23 @@ Handle 报告信号 --> 去重并按动作停发 --> 提议交班 --> 已授权�
 | 4 | interrogate、implement 由 exit_entry、exit_clear、departure_pending、exit_complete 检查八类清单、责任人、账龄、独立核实和保留期。核对 #23 交接、未查证外部权限、未结订单、占用、凭证、税务和保全。合成测试先以缺项和未结预算阻断，再结清并归档。原绑定仍可读，另一公司仍营业 |
 | 5 | deploy-local、ship-change 见 blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work、lifecycle_resume_consumes_old_slots_without_starting_work、前端主体错配及 Chrome 合成撤权回放。匿名缺参最初返回 400，改为先鉴权后原发现测试通过 |
 
-柜内决议与治理版本受事务保护。外部发送与最后读数、跨集合清点与新占用之间仍有并发窗口。其他服务须在受理新动作前调用 admit_new 并独立维护原键回查。未知外部撤权与申报保留未决，人工清单不能证明所有外部事实。没有实际迁移资料、解散法人、删除资源或验证生产退出。
+### 暂停、清点和新增预算占用（#75 第 3、4 项及 #45）
+
+在 165ff09 上，代理的占用通过预检后尚未写月账。独立执行人提交暂停，网页已读到 paused r4，代理仍读到月账 r2 和占用 10。放行原写后却返回 200，月账变为 r3 和占用 20。复现用 Rust 任务局部通知停在真实写入前。仅收到驱动的命令事件不能证明先后。
+
+```text
+已核权的 #45 新占用 --> 月账按原修订暂写 --> 同一事务核对本公司 orbitLifecycle 主键
+  +-- 暂停或清算先提交 --> 状态已停或旧快照写冲突 --> 回滚月账，核对原键
+  +-- 占用先提交 --> 暂停可重试 --> 未结占用进入清单，结清前拒绝归档
+原键原文、查证、结算、退款 --> 仍要求原权限和原凭证，不增加占用
+```
+
+公司范围由签发方和组织共同确定。guard_operating 必须使用调用方已启动的事务，失败须整笔中止。已有决议时临时增加修订再还原。没有决议时只在同一事务内占用主键并移除，不写 records、动议或权限。首次决议仍从 r0 开始。清点前拒绝未来修订，旧回执仍按原键和现场授权核对。PurchaseBook::fund 在同一采购事务里仅对预占净增加调用 guard_operating，缩额和解保继续按原采购合同处理。
+
+普通 TEST_MONGODB_URI 可为单机。只有 hello 确认是独立可写节点时才走原月账条件写，事务故障不能转走该路径。单机不能提交 #75 的决议事务，实测暂停 503 后仍为 r0，不能视为已停业。TEST_MONGODB_STREAM_URI 提供真实副本集，缺省时用支持事务的 TEST_MONGODB_URI。两个入口不增加部署要求。
+
+interrogate、implement、verify 对应 blueprint_budget_first_pause_conflicts_with_inflight_reserve、blueprint_budget_ordinary_server_preserves_monthly_cas 和 blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work。verify.budget 的 reserve_transaction 与 verify.blueprint 的 company_operating、next_revision、revision_guard、temporary_key_removed、inventory_observed 验证判断条件。驱动、事务写冲突和实际回滚由 MongoDB 行为核对。只验证本地单机和单节点副本集、合成身份的双端请求。procurement_pause_after_preflight_cannot_increase_reserved_funds 在采购通过预检后写入暂停状态，旧实现仍批准并预占 1000。修复后返回 409，月账和采购原件未变。复业后同键批准，暂停后原键仍可查，收货后取消余量，预占由 1000 降至 800。未验切主、在线改变拓扑、分片或生产。
+
+柜内决议与治理版本受事务保护。其他服务须在受理新动作前调用 admit_new 并独立维护原键回查。外部发送与最后读数之间仍有并发窗口。未知外部撤权与申报保留未决，人工清单不能证明所有外部事实。没有实际迁移资料、解散法人、删除资源或验证生产退出。
 
 联合验证补充（openchrono:implement、openchrono:verify）。暂停曾允许新开工并返回 r2。operations_paused_keeps_receipts_but_cannot_issue_or_reserve 复验同键仍返回原回执，新开批、预留和新采购批准均拒绝。采购申请与匹配、设备预约、移库、发运、复机也在受理前检查。blueprint_subscription_signed_daily_cycle_reconciles_across_clients 复验暂停后原签单回读仍为 r5，新派工、履约启动和新增用量返回 409 company_paused，期末退订仍可办理。新报价、签单和预约同样受限，暂停或终止合同的签署只根据该次条件写所读的原报价判定。上述入口不保证跨集合并发停业时的原子性。
