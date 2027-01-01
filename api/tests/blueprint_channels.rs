@@ -5154,3 +5154,105 @@ async fn blueprint_incident_three_impacts_verify_independent_correction() {
         expect(&app, M::GET, &url, &h, Value::Null, 403).await;
     }
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_subscription_usage_without_signed_period_is_blocked() {
+    let (app, _p, ..) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let url = format!("/api/v1/companies/{ORG}/blueprint/sales");
+    let cmd = json!({"expectedRevision":0,"action":{"kind":"subscription","order":7,"step":{"kind":"usage","event":"event01","occurred":now(),"units":5,"evidence":"meter"}}});
+    let (status, _, value) = call(&app, M::POST, &url, keyed(proxy(), "no-period"), cmd).await;
+    app.store.db.drop().await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_subscription_signed_daily_cycle_reconciles_across_clients() {
+    use crate::blueprint::decision_tests::{row, table_graph};
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let (app, _p, _r, seller, buyer) = signed_sales().await;
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let root = format!("/api/v1/companies/{ORG}/blueprint");
+    let url = format!("{root}/sales");
+    let mut graph = table_graph(json!([row("permit", "permit")]));
+    graph["nodes"][0]["action"]["table"]["action"] = json!("quote");
+    expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(web(), "draft"),
+        flow_change(0, json!({"kind":"save","graph":graph})),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(proxy(), "publish"),
+        flow_change(1, json!({"kind":"publish","draft":1})),
+        200,
+    )
+    .await;
+    let rate = |sku: &str, price| json!({"sku":sku,"unit":"day","price":price,"floor":0,"taxBps":0,"discountLimitBps":0});
+    let catalog = json!({"expectedRevision":2,"action":{"kind":"publish","source":"tariff","currency":"USD","rates":[rate("basic",10),rate("pro",20),rate("meter",3)]}});
+    expect(&app, M::POST, &url, &keyed(web(), "rates"), catalog, 200).await;
+    let line =
+        |sku: &str| json!({"sku":sku,"mode":"recurring","quantity":1,"periods":15,"discountBps":0});
+    let start = (now() / 86400 + 2) * 86400;
+    let terms = json!({"agreement":"metered","kind":"initial","catalog":3,"policy":2,"customer":"buyer","sellerSigner":"seller","buyerSigner":"buyer-sign","scope":"service","obligation":"monthly access","capacity":"licensed","delivery":start+31*86400,"expires":start-600,"lines":[line("basic"),line("pro")],"subscription":{"start":start,"trialDays":1,"graceDays":2,"meterSku":"meter","retentionDays":30,"autoRenew":true}});
+    let proposal = json!({"expectedRevision":3,"action":{"kind":"propose","terms":terms}});
+    let mut bad = proposal.clone();
+    bad["action"]["terms"]["lines"][1]["periods"] = json!(16);
+    expect(&app, M::POST, &url, &keyed(proxy(), "overflow"), bad, 409).await;
+    expect(
+        &app,
+        M::POST,
+        &url,
+        &keyed(proxy(), "proposal"),
+        proposal,
+        200,
+    )
+    .await;
+    let snapshot = expect(&app, M::GET, &root, &web(), Value::Null, 200).await;
+    assert_eq!(snapshot["subscriptions"], json!([]));
+    let text = snapshot["sales"]["quotes"][0]["payload"]
+        .as_str()
+        .unwrap()
+        .as_bytes();
+    let signed = json!({"expectedRevision":4,"action":{"kind":"execute","quote":4,"seller":STANDARD.encode(seller.sign(text).as_ref()),"buyer":STANDARD.encode(buyer.sign(text).as_ref())}});
+    expect(&app, M::POST, &url, &keyed(web(), "signed"), signed, 200).await;
+    let cycle = expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await;
+    let plan = &cycle["subscriptions"][0];
+    assert_eq!(plan["status"], "upcoming");
+    assert_eq!(plan["base"], 450);
+    assert_eq!(plan["renewalConsent"], true);
+    assert_eq!(plan["periods"][0]["until"], plan["periods"][1]["from"]);
+    let step = |op: Value| json!({"expectedRevision":5,"action":{"kind":"subscription","order":5,"step":op}});
+    let meter =
+        step(json!({"kind":"usage","event":"first","occurred":start,"units":6,"evidence":"meter"}));
+    expect(&app, M::POST, &url, &keyed(web(), "trial"), meter, 409).await;
+    let cancel = step(json!({"kind":"cancel","evidence":"signed instruction"}));
+    let reply = expect(
+        &app,
+        M::POST,
+        &url,
+        &keyed(web(), "cancel"),
+        cancel.clone(),
+        200,
+    )
+    .await;
+    assert_eq!(
+        reply,
+        expect(&app, M::POST, &url, &keyed(proxy(), "cancel"), cancel, 200).await
+    );
+    let v = expect(&app, M::GET, &root, &web(), Value::Null, 200).await;
+    assert_eq!(v["subscriptions"][0]["renewalConsent"], false);
+    assert_eq!(v["services"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        v,
+        expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await
+    );
+    app.store.db.drop().await.unwrap();
+}

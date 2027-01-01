@@ -765,3 +765,25 @@ test('incident handoff cannot forge receiver, effect outcome or authority',async
  })
  assert.equal((await c.commitIncident('shift',{year:2027,edition:4,expectedRevision:7,action})).revision,8)
 })
+
+test('subscriber forms bind daily terms and submit only metering facts without payment authority',()=>{
+  const f=new FormData()
+  for(const [k,v] of Object.entries({kind:'propose',type:'initial',agreement:'cycle',customer:'c',sellerSigner:'s',buyerSigner:'b',
+    policy:'2',catalog:'4',scope:'service',obligation:'daily',capacity:'5',delivery:'2028-02-04T00:00',expires:'2027-12-30T00:00',
+    subscription:'on',cycleStart:'2028-01-01',trialDays:'1',graceDays:'2',retentionDays:'30',meterSku:'call'})) f.set(k,v)
+  for(const id of ['basic','pro']) {
+    for(const [k,v] of Object.entries({sku:id,mode:'recurring',quantity:'1',discountBps:'0',periods:'15'})) f.append(k,v)
+  }
+  const result=salesAction(f)
+  if(result.kind!=='propose') throw Error()
+  assert.deepEqual(result.terms.subscription,{start:Date.UTC(2028,0,1)/1000,trialDays:1,graceDays:2,autoRenew:false,meterSku:'call',retentionDays:30})
+  f.set('milestones','on')
+  assert.throws(()=>salesAction(f),BlueprintError)
+  for(const [k,v] of Object.entries({kind:'subscription',order:'9',step:'usage',event:'evt',occurred:'2028-01-10T12:34:00',
+    units:'3',evidence:'meter ticket',paid:'true',amount:'500'})) f.set(k,v)
+  assert.deepEqual(salesAction(f),{kind:'subscription',order:9,step:{kind:'usage',event:'evt',occurred:Date.UTC(2028,0,10,12,34)/1000,units:3,evidence:'meter ticket'}})
+  f.set('step','seal')
+  assert.deepEqual(salesAction(f),{kind:'subscription',order:9,step:{kind:'seal'}})
+  f.set('step','charge')
+  assert.throws(()=>salesAction(f),BlueprintError)
+})

@@ -129,7 +129,20 @@ type DeliveryStep =
   | { kind:'inspect'; item:string; evidence:string }
   | { kind:'respond'; item:string; accepted:boolean; signature:string }
   | { kind:'handover'; serviceOwner:string; documentation:string }
+type CycleTerms = { start:number; trialDays:number; graceDays:number; autoRenew:boolean; meterSku:string|null; retentionDays:number }
+type ServiceStep =
+  | { kind:'usage'; event:string; occurred:number; units:number; evidence:string }
+  | { kind:'seal' }
+  | { kind:'dispute'|'resolve'|'cancel'; evidence:string }
+  | { kind:'archive'; export:string; retention:string }
+type ServiceStatus = {
+  order:number; periods:{sku:string; from:number; until:number; daily:number; amount:number}[]
+  status:string; currentSku:string|null; trialEnd:number; graceEnd:number; end:number; retentionEnd:number
+  base:number; meterRate:number|null; unbilled:number; sealed:number[]; canceled:boolean
+  disputed:boolean; archived:boolean; renewalConsent:boolean; obligation:string; paid:boolean; refunded:boolean
+}
 type QuoteTerms = {
+  subscription?: CycleTerms
   deliverables?: Milestone[]
   agreement: string; replaces: number | null; kind: 'initial' | 'amend' | 'pause' | 'terminate' | 'renew'
   catalog: number; policy: number; customer: string; sellerSigner: string; buyerSigner: string
@@ -151,6 +164,7 @@ export type SalesAction =
   | { kind: 'execute'; quote: number; seller: string; buyer: string }
   | { kind: 'assign'; order: number; workflow: number }
   | { kind: 'deliver'; order: number; step: DeliveryStep }
+  | { kind: 'subscription'; order: number; step: ServiceStep }
 
 export function salesAction(form: FormData): SalesAction {
   const fail = (): never => { throw new BlueprintError('offer_conflict', 422) }
@@ -167,6 +181,14 @@ export function salesAction(form: FormData): SalesAction {
   }
   const kind = read('kind')
   if(kind==='execute') return {kind, quote:integer('quote'), seller:read('seller'), buyer:read('buyer')}
+  if(kind==='subscription') {
+    const order=integer('order'), step=read('step')
+    if(step==='usage') return {kind,order,step:{kind:step,event:read('event'),occurred:instant('occurred'),units:integer('units'),evidence:read('evidence')}}
+    if(step==='seal') return {kind,order,step:{kind:step}}
+    if(step==='cancel'||step==='dispute'||step==='resolve') return {kind,order,step:{kind:step,evidence:read('evidence')}}
+    if(step==='archive') return {kind,order,step:{kind:step,export:read('export'),retention:read('retention')}}
+    return fail()
+  }
   if(kind==='deliver') {
     const order=integer('order')
     const step=read('step')
@@ -195,6 +217,7 @@ export function salesAction(form: FormData): SalesAction {
   if(kind!=='propose') return fail()
   const type = read('type')
   if(type!=='initial' && type!=='amend' && type!=='pause' && type!=='renew' && type!=='terminate') return fail()
+  if(form.has('subscription') && form.has('milestones')) return fail()
   const lines = rows.map((_,i): QuoteLine=>{
     const mode=read('mode',i)
     if(mode!=='metered' && mode!=='once' && mode!=='recurring') return fail()
@@ -205,6 +228,10 @@ export function salesAction(form: FormData): SalesAction {
     catalog:integer('catalog'), policy:integer('policy'), customer:read('customer'), sellerSigner:read('sellerSigner'),
     buyerSigner:read('buyerSigner'), scope:read('scope'), obligation:read('obligation'), capacity:read('capacity'),
     delivery:instant('delivery'), expires:instant('expires'), lines,
+    ...(form.has('subscription') ? {subscription:{
+      start:instant('cycleStart'), trialDays:integer('trialDays'), graceDays:integer('graceDays'),
+      autoRenew:form.has('autoRenew'), meterSku:String(form.get('meterSku') ?? '').trim() || null, retentionDays:integer('retentionDays'),
+    }} : {}),
     ...(form.has('milestones') ? { deliverables: rows.map((_,i)=>({
       milestone:read('milestone',i), item:read('item',i), standard:read('standard',i),
       prerequisite:String(form.getAll('prerequisite')[i] ?? '').trim() || null, due:instant('due',i),
@@ -215,6 +242,8 @@ export function salesAction(form: FormData): SalesAction {
 export type Workspace = {
   sales: SalesBook
   delivery: DeliveryBook
+  subscriptions: ServiceStatus[] | null
+  services: {order:number; revision:number; actor:string; at:number; step:ServiceStep; amount:number}[]
   market: MarketBook
   templates: TemplateBook
   workflows: FlowBook

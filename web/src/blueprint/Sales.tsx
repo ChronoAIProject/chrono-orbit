@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Subscription } from './Subscription'
 import { Delivery } from './Delivery'
 import { salesAction } from './client'
 import type { Change, Workspace } from './client'
@@ -18,6 +19,7 @@ export function Sales({ data, locked, t, write, report }: Props) {
   const [rates, setRates] = useState(1)
   const [lines, setLines] = useState(1)
   const [milestones, setMilestones] = useState(false)
+  const [subscription,setSubscription] = useState(false)
   const [agreement, setAgreement] = useState('')
   const [type, select] = useState('initial')
   const term = (name:string) => t['sl_'+name]
@@ -85,14 +87,32 @@ export function Sales({ data, locked, t, write, report }: Props) {
         </select></label>
         {!policies.length && <p role="status">{term('setup')}</p>}
         {type!=='pause' && type!=='terminate' && <>
-          <label><input type="checkbox" name="milestones" checked={milestones} onChange={e=>setMilestones(e.target.checked)}/>{t.dl_plan}</label>
+          <label><input type="checkbox" name="subscription" disabled={milestones} checked={subscription}
+            onChange={e=>setSubscription(e.target.checked)}/>{t.sub_plan}</label>
+          {subscription && <>
+            <p>{t.sub_hint}</p>
+            <label>{t.sub_cycleStart} · UTC<input name="cycleStart" type="date" required/></label>
+            {['trialDays','graceDays','retentionDays'].map(k=><label key={k}>{t['sub_'+k]}
+              <input type="number" name={k} step="1" min="0" required defaultValue="0"/></label>)}
+            <label>{t.sub_meterSku}<select name="meterSku"><option value="">—</option>
+              {card.rates.filter(r=>!r.taxBps).map(r=><option key={r.sku} value={r.sku}>{r.sku} · {r.price}</option>)}
+            </select></label>
+            <label><input type="checkbox" name="autoRenew"/>{t.sub_autoRenew}</label>
+          </>}
+          <label><input type="checkbox" name="milestones" disabled={subscription} checked={milestones} onChange={e=>setMilestones(e.target.checked)}/>{t.dl_plan}</label>
           {milestones && <p>{t.dl_terms}</p>}
           {Array.from({length:lines},(_,i)=><section key={i}>
             <label>SKU {i+1}<select name="sku" required>{card.rates.map(rate=>
               <option key={rate.sku} value={rate.sku}>{rate.sku} · {rate.price} / {rate.unit}</option>)}</select></label>
+            {subscription ? <>
+              <input name="mode" type="hidden" value="recurring"/>
+              <input name="quantity" type="hidden" value="1"/>
+              <input name="discountBps" type="hidden" value="0"/>
+              <label>{t.sub_days}<input required name="periods" type="number" min="1" step="1"/></label>
+            </> : <>
             <label>{term('mode')}<select name="mode">{['once','recurring','metered'].map(k=>
               <option key={k} value={k}>{term(k)}</option>)}</select></label>
-            {number('quantity',1,1)}{number('periods',1,1)}{number('discountBps',0,0,10000)}
+            {number('quantity',1,1)}{number('periods',1,1)}{number('discountBps',0,0,10000)}</>}
             {milestones && <>
               <label>{t.dl_milestone}<input {...code} required name="milestone"/></label>
               <label>{t.dl_item}<input {...code} required name="item"/></label>
@@ -128,6 +148,10 @@ export function Sales({ data, locked, t, write, report }: Props) {
           {a.replaces!==null && <p>{term('replaces')} #{a.replaces} · {term('basis')} {q.basis ?? '—'}</p>}
           {q.amounts.map((p,i)=><p key={i}>{a.lines[i].sku} · {term(a.lines[i].mode)} · {a.lines[i].quantity} × {a.lines[i].periods}
             <br/>{term('gross')} {p.gross} − {p.discount} = {p.net} + {term('tax')} {p.tax} = <b>{p.total}</b></p>)}
+          {a.subscription && <p>{t.sub_cycleStart} · {date(a.subscription.start)}<br/>
+            {t.sub_trialDays} · {a.subscription.trialDays} · {t.sub_graceDays} · {a.subscription.graceDays}<br/>
+            {t.sub_retentionDays} · {a.subscription.retentionDays} · {t.sub_meterSku} · {a.subscription.meterSku ?? '—'}<br/>
+            {a.subscription.autoRenew?t.sub_consent:t.sub_manual}</p>}
           {a.deliverables?.map((x,i)=><p key={x.item}>{x.milestone} / {x.item} · {q.amounts[i].total}<br/>
             {x.standard} · {date(x.due)}{x.prerequisite && ' · '+t.dl_requires+' '+x.prerequisite}</p>)}
           <p>{term('policy')} v{a.policy} · {run?.decisions.map(d=>d.status).join(' / ')} · {q.run}</p>
@@ -145,7 +169,8 @@ export function Sales({ data, locked, t, write, report }: Props) {
             <p>{term('affected')} · {[...order.affectedRuns,...order.affectedTickets].join(' · ')||'—'}</p>
             {a.deliverables?.length ? <Delivery data={data} order={order.revision} t={t} active={!!active}
               locked={locked} jobs={jobs} submit={submit} date={date}/> : assigned && <p>{term('work')} · {assigned}</p>}
-            {!a.deliverables?.length && active && !assigned && !['pause','terminate'].includes(a.kind) && jobs.length>0 && <form onSubmit={submit}>
+            {a.subscription && <Subscription data={data} order={order.revision} locked={locked} t={t} submit={submit} date={date}/>}
+            {!a.subscription && !a.deliverables?.length && active && !assigned && !['pause','terminate'].includes(a.kind) && jobs.length>0 && <form onSubmit={submit}>
               <input type="hidden" name="kind" value="assign"/><input type="hidden" name="order" value={order.revision}/>
               <label>{term('work')}<select required name="workflow">{jobs.map(v=>
                 <option key={v.revision} value={v.revision}>{v.graph.key} v{v.revision}</option>)}</select></label>

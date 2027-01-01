@@ -2415,3 +2415,39 @@ pub fn rehearsal_clear(
 pub fn response_stop(active: bool, affected: bool, original: bool) -> bool {
     active && affected && original
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (units>0 && !duplicate && start<=occurred && occurred<end && occurred<=now)))]
+pub fn usage_event(
+    occurred: u64,
+    now: u64,
+    start: u64,
+    end: u64,
+    units: u32,
+    duplicate: bool,
+) -> bool {
+    units > 0 && !duplicate && start <= occurred && occurred < end && occurred <= now
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(code=>ensures
+ code == (if !current {0u8} else if at>=window[3] {6} else if blocked {7} else if at<window[0] {1}
+ else if at<window[1] {2} else if paid {4} else if at<window[2] {3} else {5})
+))]
+pub fn service_access(current: bool, blocked: bool, paid: bool, at: u64, window: [u64; 4]) -> u8 {
+    if !current {
+        0
+    } else if at >= window[3] {
+        6
+    } else if blocked {
+        7
+    } else if at < window[0] {
+        1
+    } else if at < window[1] {
+        2
+    } else if paid {
+        4
+    } else if at < window[2] {
+        3
+    } else {
+        5
+    }
+}

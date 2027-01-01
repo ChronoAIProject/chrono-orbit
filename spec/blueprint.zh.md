@@ -647,6 +647,29 @@ verify.blueprint 的 rate_terms、price_round、priced_total、offer_chain、ord
 
 严格 verify.blueprint 验证 slot_overlap、milestone_ready、inspected、accepted_minor 和 handover_allowed。外部身份、签名库、工单与存储边界另按行为核对。
 
+## #53 日费套餐、用量和退出
+
+同一日不能同时落在两个套餐里。按 #51 签署一个周期，首日为 UTC 零时且不早于报价截止。terms.subscription 包含 start、trialDays、graceDays、retentionDays、autoRenew 及可选 meterSku。报价每行是一段连续日费，模式 recurring、数量 1，periods 是天数。该版本只支持零税率、无折扣。同一订单不能同时按里程碑交付。试用期后按行顺序连续切档，时段含开始不含结束。计划首尾不得超过签署交期。期内换档在原合同冻结，未预先约定的换档暂不自动重算。
+
+```text
+已签日费安排 --> 试用 --> 首个计费日
+    +-- 未核齐收款 --> 宽限 --> 暂停 --> 原账收款恢复后重新计算
+    +-- 已收款 --> 当前套餐 --> 争议或账务不符时复核
+    +-- 记录退订 --> 到期失权 --> 封存用量，导出，留存退出记录
+```
+
+#46 独立财务审批时，销售凭证 obligation 取 subscription-{订单修订号}，归属首计费日所在年、月。只接受签单后该期唯一已过账销售，币种、账面净额、零税和原价均与订单一致。每次读取按当前有效凭证及冲销重算，部分退款保留剩余权益，全额退款及坏账需复核。管理端仅显示是否核齐收款、是否有退款及权益，不返回凭证详情。履约和递延确认仍用 #46，外部到账、退款真实性和后续银行授权须单独核实。
+
+网页和 getOrbitBlueprint 读取 subscriptions 与 services。无法核算时 subscriptions 为空值。写入沿用 commitOrbitSales，action.kind 为 subscription，传 order 和 step。usage 记录本期事件号、发生秒、单位数和依据，同一订单事件号唯一。seal 期满后冻结本批，之后晚到用量单独封为调整，原批不变。用量来自授权管理人，未对接外部计量器，未直接转为应收。dispute 后另一人 resolve 才可解除。cancel 在期末退订，撤回续费同意，不提前取消本期服务。系统无自动扣款行为，即使允许续费也须另签新订单。期满导出单期权益与事件，再以 archive 记录交付和保留依据。归档后不再接收该期新事件，未处理差异应先核清。未自动删除或认证第三方副本。
+
+| 验收 | 技能 | 可复验范围 |
+| --- | --- | --- |
+| 1 | openchrono:verify | blueprint_subscription_signed_daily_cycle_reconciles_across_clients 用合成双方签名和实际 Mongo，前 15 天 10、后 15 天 20，换档点相同，合计 450 |
+| 2 | openchrono:verify | subscription_posts_only_exact_daily_terms_and_late_adjustments 用量 5 × 3 封账，原事件重投拒绝，迟到 2 × 3 另列 |
+| 3 | openchrono:implement | 同一控制时间样本走 #46 真实过账逻辑，试用、宽限、未付暂停、收款恢复、冲销失权、确认收入后部分退款 10，现金 440。未联调真实续费处理商 |
+| 4 | openchrono:interrogate、frontend-design、app-frameworks | 客户端无收费动作。双端同键退订回执同值，导出仅含本单状态和事件。退出保留依据为人工记录 |
+| 5 | openchrono:verify | verify.blueprint 的 service_access 与 usage_event 核对时间和事件边界，外部表计、切主和生产待验 |
+
 ## #71 风险控制、独立复测与保密分派
 
 最小反例是一次失败的抽检被原执行人自己改成成功，或管理者从公共快照还原举报人。参考 [COSO 内控框架](https://www.coso.org/internal-control) 的控制活动和持续监督、[FRC 治理准则](https://www.frc.org.uk/library/standards-codes-policy/corporate-governance/uk-corporate-governance-code/) 的独立审查和 [NIST AI RMF](https://www.nist.gov/itl/ai-risk-management-framework) 的风险处置。条款、适用期、证据与风险偏好由本公司提供，系统无法替监管者确认其真实性。
