@@ -477,7 +477,8 @@
   .desk-team .desk-heading h1 { font-size:20px; }
   .desk-team .desk-tools { gap:5px; }
   .orbit-site .desk-team .org-mode[role=group] button:not(.primary-button) { padding:7px 8px; }
-  .desk-team .desk-heading .desk-tools > button:not(.primary-button), .desk-team .desk-tools > details > summary {
+  .desk-team .desk-heading .desk-tools > button:not(.primary-button),
+  .bp-studio.desk-team .desk-heading .desk-tools > details > summary {
     padding:0; gap:0; width:36px; height:36px; justify-content:center; font-size:0;
   }
   .desk-team .desk-tools > details > summary svg:last-child { display:none; }
