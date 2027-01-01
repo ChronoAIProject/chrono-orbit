@@ -1162,15 +1162,23 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   const name = (id: string) => current?.nodes.find(n => n.id === id)?.label ??
     (chart === undefined ? '…' : '…' + id.slice(-6))
   const movement = (status: string) => status === 'failed' ? t.studioFailed : t['studioStatus_' + status] ?? status
+  function outputLink(id:string,label:string) {
+    if (!company || company.subject!==subject) return null
+    const query = new URLSearchParams({studio:'1',organization:company.organizationId,section:'outputs'})
+    return <a className="bp-record-link" title={'#output-'+id} href={'?'+query+'#output-'+id}
+      onClick={e=>{
+        if (e.button!==0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
+        e.preventDefault()
+        openPage('outputs','all',undefined,id)
+      }}>{label} <ArrowUpRight size={14}/></a>
+  }
   function recordLink(v: StudioView, id: string, label: string, short = false) {
     if (!company || company.subject !== subject || v.rows.filter(r => r.id === id).length !== 1 ||
         (queue && (queue.issuer !== company.issuer || queue.organizationId !== company.organizationId ||
           queue.subject !== subject))) return null
     if (v.version!==data.published) {
       const row = v.rows.find(r=>r.id===id)
-      if (row?.origin) return <a className="bp-record-link"
-        href={'?studio=1&organization='+encodeURIComponent(company.organizationId)+'&section=outputs#output-'+id}>
-        {label} · {v.object.label} v{v.version}<ArrowUpRight size={14}/></a>
+      if (row?.origin) return outputLink(id,label+' · '+v.object.label+' v'+v.version)
       return <span>{label} · {v.object.label} v{v.version} · {id.slice(-6)}</span>
     }
     const query = new URLSearchParams({studio:'1', organization:company.organizationId, view:v.key})
@@ -1279,12 +1287,12 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       [titleOf(r), r.flow, ...(a ? [actorName(r,'holder'),actorName(r,'reviewer')] : [])]
         .some(v => v.toLowerCase().includes(query.trim().toLowerCase()))
   })
-  function openPage(next: 'home'|'team'|'jobs'|'outputs', state: WorkFilter = 'all', target?:FlowRun) {
+  function openPage(next: 'home'|'team'|'jobs'|'outputs', state: WorkFilter = 'all', target?:FlowRun, output?:string) {
     const url = new URL(location.href)
     url.searchParams.delete('view')
     if (next === 'home') url.searchParams.delete('section')
     else url.searchParams.set('section', next)
-    url.hash = target ? '#work-'+target.id : ''
+    url.hash = output && next==='outputs' ? '#output-'+output : target ? '#work-'+target.id : ''
     history.replaceState(history.state, '', url)
     setSelection({key:'',hash:url.hash})
     showMenu(false)
@@ -1438,10 +1446,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     }
     const reference = citations.find(c=>c.view===v && c.row===row && c.field===field)
     const output = reference && outputs.find(o=>o.id===reference.id && o.view.version===v.version)
-    if (!output || !company) return
-    return <a className="bp-record-link" title={'#output-'+output.id}
-      href={'?studio=1&organization='+encodeURIComponent(company.organizationId)+'&section=outputs#output-'+output.id}>
-      {output.view.object.label} · {output.owner} <ArrowUpRight size={14}/></a>
+    if (output) return outputLink(output.id,output.view.object.label+' · '+output.owner)
   }
   const waitingForIndex = refreshing || company===undefined || (company?.role==='admin' && !!mine.length && queue===undefined)
   function pickOutput(id:string,category=kind) {
