@@ -564,9 +564,9 @@
 .staff-name > svg { margin-left:auto; color:var(--muted); }
 .staff-name strong { font-size:17px; font-weight:650; }
 .staff-name em,.staff-scopes em { padding:2px 6px; border-radius:5px; background:var(--tint); color:var(--ink); font:550 12px/1.4 var(--font); }
-.staff-position { margin-top:10px; font-size:14px; color:var(--ink); }
+.staff-position { margin-top:7px; font-size:14px; color:var(--ink); }
 .staff-duty { margin-top:4px; color:#565c6c; flex:1; min-height:6em; }
-.staff-engine,.staff-service { display:grid; gap:5px; margin-top:12px; padding-top:12px; border-top:1px solid var(--line); color:var(--muted); }
+.staff-engine,.staff-service { display:grid; gap:4px; margin-top:9px; padding-top:9px; border-top:1px solid var(--line); color:var(--muted); }
 .staff-engine b,.staff-service b,.staff-foot b { color:var(--fg); font-weight:600; }
 .staff-engine b { margin-left:auto; text-align:right; }
 .staff-service > b { font-size:14px; }

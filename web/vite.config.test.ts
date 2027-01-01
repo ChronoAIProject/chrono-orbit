@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
 import { createServer, get } from 'node:http'
 import test from 'node:test'
-import { apiProxy, deliveryReads } from './vite.config.ts'
+import { apiProxy, deliveryReads, teamDirectory } from './vite.config.ts'
+import { serviceSummary, staffGroups } from './src/team.ts'
 
 test('space local delivery reads across tabs without delaying a write or retaining a disconnected reader', t => {
   t.mock.timers.enable({apis: ['setTimeout']})
@@ -84,8 +85,30 @@ test('rotate per connection, skip a stopped replica, then use it after recovery'
   await assert.rejects(read(), { code: 'ECONNREFUSED' })
 })
 
-import { teamDirectory } from './vite.config.ts'
-import { serviceSummary, staffGroups } from './src/team.ts'
+test('employee details share admission with draft reads, without delaying other routes or edits', t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const pace=deliveryReads('700')
+  const seen:string[]=[]
+  const visit=(part:string,method='GET')=>{
+    const url='/api/v1/companies/org/workspaces/work/agents/person/'+part
+    const response=new EventEmitter()
+    pace({method,url},response,()=>seen.push(method+' '+part))
+    return response
+  }
+  visit('key')
+  visit('profile')
+  visit('key').emit('close')
+  visit('key','PUT')
+  visit('key/check','POST')
+  visit('profile/other')
+  pace({method:'GET',url:'/api/v1/companies/org/dispatches/doc/delivery'},new EventEmitter(),()=>seen.push('draft'))
+  t.mock.timers.tick(699)
+  assert.deepEqual(seen,['GET key','PUT key','POST key/check','GET profile/other'])
+  t.mock.timers.tick(1)
+  assert.equal(seen.at(-1),'GET profile')
+  t.mock.timers.tick(700)
+  assert.equal(seen.at(-1),'draft')
+})
 
 const org='12345678-1234-1234-1234-123456789abc'
 const identity={subject:'viewer',issuer:'issuer',organizationId:org,role:'admin'}

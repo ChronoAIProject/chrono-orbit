@@ -866,8 +866,8 @@ function useRoster(chart: ChartView | null | undefined, company: CompanyDetail |
     checked.data===data ? checked : undefined
 }
 
-function TeamMap({ chart, company, node, select, chartCopy, t, accessFailed, roles, roster, detailed }: {
-  detailed:boolean
+function TeamMap({ chart, company, node, select, chartCopy, t, accessFailed, roles, roster, detailed, compare }: {
+  detailed:boolean; compare:boolean
   chart: ChartView; company: CompanyDetail; node: string; select: (id:string) => void
   roles: string[]; roster: Map<string, Map<string,string>>
   chartCopy: Record<string,string>; t: Record<string,string>; accessFailed?: (error:unknown) => void
@@ -876,7 +876,7 @@ function TeamMap({ chart, company, node, select, chartCopy, t, accessFailed, rol
   const [version, choose] = useState(history[0]?.version)
   const point = history.find(p => p.version === version)
   const [previous, setPrevious] = useState<ChartView | null>()
-  const at = point?.at
+  const at = compare ? point?.at : undefined
   useEffect(() => {
     setPrevious(undefined)
     if (at === undefined) return
@@ -956,6 +956,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   const [node, highlight] = useState('')
   const [detailed,setDetailed] = useState(false)
   const map = useRef<HTMLDetailsElement>(null)
+  const [mapOpen,setMapOpen] = useState(false)
   const views = studioViews(data, subject)
   const exact = selection.hash.startsWith('#record-')
   const view = views.find(v => v.key === selection.key) ?? (exact ? undefined : views[0])
@@ -1255,11 +1256,14 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
               <span>{t.deskOwner} {mine.filter(r=>r.work?.artifact?.holder===activeId).length} · {t.deskReview} {mine.filter(r=>r.work?.artifact?.reviewer===activeId).length}</span>}
             <button onClick={()=>highlight('')}>{t.deskClear}</button>
           </div>}
-      <details className="bp-studio-chart" ref={map} open={(home || team) && !staff.length}>
+      <details className="bp-studio-chart" ref={map} open={(home || team) && !staff.length &&
+        (!current || company?.role!=='admin' || !!roster || !!recordsUnavailable)}
+        onToggle={e=>{if (e.target===e.currentTarget) setMapOpen(e.currentTarget.open)}}>
         <summary><Network size={17}/>{staff.length ? t.staffRelations : chartCopy.chartMap}{chart?.version && <small>v{chart.version}</small>}<ChevronDown size={16}/></summary>
         {chart && current ? <>
           {team && company ? <TeamMap key={chart.revision + '-' + chart.at} chart={chart} company={company}
             roles={roles} roster={roster?.people ?? new Map()} detailed={detailed}
+            compare={mapOpen}
             t={t} node={node} select={id=>highlight(node === id ? '' : id)} chartCopy={chartCopy} accessFailed={accessFailed}/> :
           <ChartMap chart={current} roles={roles} roster={roster?.people} detailed={detailed} t={chartCopy} selected={node} select={id=>{
             if (home) openPage('team')

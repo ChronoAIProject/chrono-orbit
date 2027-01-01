@@ -49,7 +49,7 @@ function authorize(id: string, subject: string, cookie: string, signal: AbortSig
     }, res=>{
       let body = ''
       res.setEncoding('utf8').on('data',part=>{body+=part}).on('error',reject).on('end',()=>{
-        if (res.statusCode!==200) return reject(new Error('not authorized'))
+        if (res.statusCode!==200) return reject(Object.assign(new Error('not authorized'),{status:res.statusCode}))
         try { resolve(JSON.parse(body)) } catch (error) { reject(error) }
       })
     }).on('error',reject)
@@ -72,7 +72,11 @@ export function teamDirectory(dir?: string, check = authorize, read = (file:stri
     res.once('close',()=>abort.abort())
     try {
       const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(6000)])
-      const company = await check(id,subject,req.headers.cookie,signal)
+      const company = await check(id,subject,req.headers.cookie,signal).catch(error=>{
+        deny([401,403,404].includes(error?.status) ? error.status : 503)
+        return null
+      })
+      if (!company) return
       if (company?.role!=='admin' || company.organizationId!==id || !company.issuer || company.subject!==subject) return deny(403)
       const data = JSON.parse(await read(dir+'/'+id+'.json'))
       if (!directoryFor(data,company,Number(version))) return deny(404)
@@ -98,8 +102,9 @@ export function deliveryReads(setting?: string): Connect.NextHandleFunction {
     else cooling = false
   }
   return (req, res, next) => {
-    if (req.method !== 'GET' ||
-        !/^\/api\/v1\/companies\/[^/?]+\/dispatches\/[^/?]+\/delivery(?:\?|$)/.test(req.url ?? '')) {
+    const staff = /^\/api\/v1\/companies\/[^/?]+\/workspaces\/[^/?]+\/agents\/[^/?]+\/(key|profile)(?:\?|$)/.test(req.url ?? '')
+    if (req.method !== 'GET' || (!staff &&
+        !/^\/api\/v1\/companies\/[^/?]+\/dispatches\/[^/?]+\/delivery(?:\?|$)/.test(req.url ?? ''))) {
       return next()
     }
     if (res.destroyed) return
@@ -116,7 +121,7 @@ export function deliveryReads(setting?: string): Connect.NextHandleFunction {
       res.statusCode = 429
       res.setHeader('Cache-Control', 'no-store')
       res.setHeader('Content-Type', 'application/json')
-      res.end(JSON.stringify({error: 'delivery_busy'}))
+      res.end(JSON.stringify({error:staff ? 'staff_busy' : 'delivery_busy'}))
       return
     }
     res.once('close', cancel)
