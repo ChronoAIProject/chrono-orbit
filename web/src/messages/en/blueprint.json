@@ -2,7 +2,7 @@
   "work": "Handoffs",
   "flow_work": "Single handoff",
   "workCreate": "Create work for dispatch",
-  "workNeed_model": "Publish a definition with an output object containing at least one field and no references or attachments.",
+  "workNeed_model": "Publish a definition with a view and an output object containing at least one field and no references or attachments.",
   "workNeed_records": "Add a record to the published version and define a view with available fields.",
   "workNeed_workflow": "In the workflow editor, choose Single handoff, fill in the role, goal and acceptance criteria, then save and publish. Keep the form empty and all exits direct.",
   "workInput": "Source record and view",
