@@ -14,7 +14,7 @@ import type { Device, ExamplePortal } from './examplePortalTools'
 import { Assistant } from './Assistant'
 import { Discussions } from './DiscussionsPage'
 import { BlueprintPage } from './blueprint/BlueprintPage'
-import { Workflow } from 'lucide-react'
+import { Orbit, Workflow } from 'lucide-react'
 import { DeveloperCenter } from './DeveloperCenter'
 import { configFile, isAppConfig, storedDraft } from './config'
 import type { AppConfig } from './config'
@@ -175,10 +175,11 @@ function Application() {
     },
     logout: account.logout,
   } : null
+  const desk = page === 'blueprint' && new URLSearchParams(location.search).get('studio') === '1'
   const theme = (page === 'studio' ? draft : base)?.theme ?? 'nyx'
   useLayoutEffect(() => { document.documentElement.dataset.theme = theme }, [theme])
 
-  return <div className="site" onClick={event => {
+  return <div className={desk ? 'site orbit-site' : 'site'} onClick={event => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     const link = event.target instanceof Element ? event.target.closest('a[href]') : null
     if (!(link instanceof HTMLAnchorElement) || link.hasAttribute('download') || (link.target && link.target !== '_self')) return
@@ -189,13 +190,15 @@ function Application() {
     navigateTo(link.pathname + link.search + link.hash)
   }}>
     <header className="topbar portal-header"><div className="topbar-inner">
+      {desk ? <a className="orbit-brand" href={pageHref(locale, 'blueprint') + '?studio=1'}>
+        <Orbit size={29} strokeWidth={2.2} />Orbit</a> : <>
       <a className="brand portal-brand" href={pageHref(locale, 'overview')} aria-label={t.home}><span className="brand-mark"><Command size={21} strokeWidth={2.4} /></span><span>chrono</span><span className="portal-label">{t.portal}</span></a>
       <nav className="main-nav" aria-label={t.nav}>
         {pages.map(({ id, icon: Icon }) => <a key={id} className={section === id ? 'active' : ''} aria-current={section === id ? 'page' : undefined} href={pageHref(locale, id)}><Icon size={15} aria-hidden="true" />{t[id]}</a>)}
-      </nav>
+      </nav></>}
       {/* Let the destination heading keep focus when a menu item changes the page or section. */}
       <div className="portal-tools" key={page + location.hash}>
-        <a className="docs-link" href={links.docs} aria-label={t.docs} target="_blank" rel="noreferrer"><BookOpen size={15} /><span>{t.docs}</span><ArrowUpRight size={13} /></a>
+        {!desk && <a className="docs-link" href={links.docs} aria-label={t.docs} target="_blank" rel="noreferrer"><BookOpen size={15} /><span>{t.docs}</span><ArrowUpRight size={13} /></a>}
         <LanguageSwitcher locale={locale} label={t.language} onSelect={selectLanguage} />
         {shell.menu}
       </div>
@@ -211,8 +214,8 @@ function Application() {
       : !base || !draft ? <main className="shell state-panel" role="status">{t.loading}</main>
       : page === 'studio' ? <Studio locale={locale} draft={draft} update={select} reset={reset} device={device} setDevice={setDevice} notice={notice} download={download} />
       : <main className="shell overview"><div className="page-heading"><h2>{t.overview}</h2><span className="connected"><i />{t.connected}</span></div><AppPage config={base} locale={locale} /></main>)}
-    <footer className="footer"><span>{t.template}</span><a href={links.source} target="_blank" rel="noreferrer">{t.source} <ArrowUpRight size={12} /></a></footer>
-    {portal && (account.session || account.error) && <Assistant portal={portal}
+    {!desk && <footer className="footer"><span>{t.template}</span><a href={links.source} target="_blank" rel="noreferrer">{t.source} <ArrowUpRight size={12} /></a></footer>}
+    {!desk && portal && (account.session || account.error) && <Assistant portal={portal}
       key={JSON.stringify([subject, serviceChat])} subject={subject} service={serviceChat ? base?.agentService : undefined} />}
   </div>
 }

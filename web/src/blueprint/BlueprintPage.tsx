@@ -269,8 +269,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   const unsaved = version ? !pristine : importing || definition !== initial()
   const changes = published && version && published !== version
     ? changedPaths(published.definition, version.definition) : null
-  return <>
-    <div className="bp-toolbar">
+  const toolbar = <div className="bp-toolbar">
       <span><strong>{data && company?.company.name || t.company}</strong> <code>{org}</code></span>
       <a href={'?organization='+encodeURIComponent(org)+'&lifecycle=1'}>{t.lifecycle}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&controls=1'}>{t.controls}</a>
@@ -278,6 +277,10 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       {data && <span>{t.published} <b>{data.published ? 'v' + data.published : t.none}</b></span>}
       <button type="button" disabled={busy || !!waiting} onClick={() => setRetry(n => n + 1)}><RotateCw size={14} />{t.reload}</button>
     </div>
+  const tabs = <nav aria-label={t.title} className="bp-tabs">{(['studioTitle', 'model', 'planner', 'simulate', 'records', 'workflow', 'work', 'upgrades'] as const).filter(k => k !== 'work' || published?.definition.handoffs == null).map(key =>
+        <button key={key} disabled={!!waiting} aria-pressed={tab === key} onClick={() => setTab(key)}>{t[key]}</button>)}</nav>
+  return <>
+    {(!studioActive || !data) && toolbar}
     <Problems t={t} items={problems} />
     {receipt && <p role="status">{t.committed} #{receipt.revision} {receipt.instance}</p>}
     {unresolved && <div className="bp-toolbar" role="status">
@@ -293,12 +296,13 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
         {/^[a-f0-9-]{36}$/.test(org) && <code>sh infra/local/blueprint-plan.sh --job {org} {id}</code>}
         <button disabled={locked || unsaved} onClick={() => void receive(id, false)}>{t.readPlan}</button>
       </section>)}
-      <nav aria-label={t.title} className="bp-tabs">{(['studioTitle', 'model', 'planner', 'simulate', 'records', 'workflow', 'work', 'upgrades'] as const).filter(k => k !== 'work' || published?.definition.handoffs == null).map(key =>
-        <button key={key} disabled={!!waiting} aria-pressed={tab === key} onClick={() => setTab(key)}>{t[key]}</button>)}</nav>
+      {!studioActive && tabs}
       <Suspense fallback={<p role="status">{t.loading}</p>}>
       {studioActive &&
         <StudioPanel key={published?.revision ?? 'none'} data={data} subject={subject} published={published}
           locked={locked} t={t} write={write} navigate={setTab}
+          settings={<>{toolbar}{tabs}</>} changeCompany={pageHref(locale, 'blueprint') + '?studio=1'}
+          refresh={() => setRetry(n => n + 1)} refreshing={busy || !!waiting}
           company={company} queue={queue} initialView={new URLSearchParams(location.search).get('view') ?? ''} initialHash={location.hash}
           chart={company === null ? null : chart} chartCopy={messages(locale, 'companies')}
           recordForm={key => published && <RecordForm key={key + ':' + data.revision} version={published} only={key}

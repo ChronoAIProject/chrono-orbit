@@ -5,7 +5,8 @@ import type { CompanyDetail } from '../companies'
 import { readDelivery, submissionCost } from '../dispatch'
 import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, ArrowUpRight, Layers3, Route, Inbox } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal,
+  ChevronsUpDown, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
 import { workFlows, workInputs, workRequest, studioViews, studioRequest, formatField } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field } from './client'
 
@@ -284,8 +285,44 @@ function DeliveryPanel({company, ticket, run, view, t, chartCopy}: Omit<HistoryP
   </>
 }
 
-export function StudioPanel({data, company, queue, initialView, initialHash, subject, published, companyHref, locked, t, write, navigate, recordForm, chart, chartCopy}:
-  Props & {initialView?: string; initialHash?: string; company?: CompanyDetail | null; queue?: Queue | null; chart: ChartView | null | undefined; chartCopy: Record<string, string>; recordForm: (object: string) => React.ReactNode}) {
+type WorkFilter = 'all' | 'active' | 'completed' | 'closed'
+
+function workState(run: FlowRun): Exclude<WorkFilter,'all'> {
+  return run.result == null ? 'active' : run.result && run.work?.artifact ? 'completed' : 'closed'
+}
+
+// Anchor to the latest recorded start, never to an inferred date of publication.
+function Activity({runs, t}: {runs: FlowRun[]; t: Labels}) {
+  const stamps = runs.flatMap(run => run.trace?.[0]?.at == null ? [] : [run.trace[0].at])
+  const bucket = 1800
+  const end = (Math.floor(stamps.reduce((a,b) => Math.max(a,b), 0) / bucket) + 1) * bucket
+  const bins = Array.from({length:12}, (_,i) => ({at:end - (12-i)*bucket, count:0}))
+  for (const at of stamps) {
+    const slot = bins[Math.floor((at - bins[0].at) / bucket)]
+    if (slot) slot.count++
+  }
+  const peak = Math.max(1, ...bins.map(x => x.count))
+  const clock = (at: number) => new Date(at*1000).toTimeString().slice(0,5)
+  return <div className="desk-activity">
+    <header><h2>{t.deskTrend}</h2>{!!stamps.length &&
+      <small>{new Date((end-1)*1000).toLocaleDateString()} · {t.deskInterval}</small>}</header>
+    <div className="desk-plot">
+      {!stamps.length ? <span>{t.deskNoData}</span> : bins.map(({at,count}) =>
+        <div key={at} title={clock(at) + ' – ' + clock(at+bucket) + ' · ' + count}>
+          <i style={{height: (count/peak*77)+'%'}}>{count > 0 && <b>{count}</b>}</i>
+          <small>{clock(at)}</small>
+        </div>)}
+    </div>
+  </div>
+}
+
+function Portrait({label}: {label: string}) {
+  return <span aria-hidden="true" className={'desk-face tone-' + ((label.codePointAt(0) ?? 0) % 5)}>
+    {Array.from(label)[0] || '·'}</span>
+}
+
+export function StudioPanel({data, company, queue, changeCompany, settings, refresh, refreshing, initialView, initialHash, subject, published, companyHref, locked, t, write, navigate, recordForm, chart, chartCopy}:
+  Props & {changeCompany?: string; settings?: React.ReactNode; refresh?: () => void; refreshing?: boolean; initialView?: string; initialHash?: string; company?: CompanyDetail | null; queue?: Queue | null; chart: ChartView | null | undefined; chartCopy: Record<string, string>; recordForm: (object: string) => React.ReactNode}) {
   const [selection, setSelection] = useState({key: initialView ?? '', hash: initialHash ?? ''})
   const content = useRef<HTMLDivElement>(null)
   function select(key: string, hash = '') {
@@ -293,7 +330,10 @@ export function StudioPanel({data, company, queue, initialView, initialHash, sub
     url.searchParams.set('view', key)
     url.hash = hash
     history.replaceState(history.state, '', url)
+    setPage('view')
+    highlight('')
     setSelection({key, hash})
+    if (!hash) window.scrollTo(0,0)
   }
   const [node, highlight] = useState('')
   const map = useRef<HTMLDetailsElement>(null)
@@ -320,16 +360,20 @@ export function StudioPanel({data, company, queue, initialView, initialHash, sub
     if (!target) return <span>{id}{chart && ' · ' + t.studioNoRole}</span>
     return <button type="button" className="bp-locate" onClick={() => {
       highlight(id)
+      if (page !== 'view') {
+        setPage('team')
+        window.scrollTo(0,0)
+      }
       if (map.current) {
         map.current.open = true
         map.current.scrollIntoView({block: 'nearest'})
         map.current.querySelector('summary')?.focus({preventScroll:true})
       }
-    }}>{target.label} · {id}<ArrowUpRight size={14}/></button>
+    }} title={target.label + " · " + id}>{target.label}<ArrowUpRight size={14}/></button>
   }
   const name = (id: string) => current?.nodes.find(n => n.id === id)?.label ?? id
   const movement = (status: string) => status === 'failed' ? t.studioFailed : t['studioStatus_' + status] ?? status
-  function recordLink(v: StudioView, id: string, label: string) {
+  function recordLink(v: StudioView, id: string, label: string, short = false) {
     if (!company || company.subject !== subject || v.rows.filter(r => r.id === id).length !== 1 ||
         (queue && (queue.issuer !== company.issuer || queue.organizationId !== company.organizationId ||
           queue.subject !== subject))) return null
@@ -339,32 +383,122 @@ export function StudioPanel({data, company, queue, initialView, initialHash, sub
       if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
       e.preventDefault()
       select(v.key, hash)
-    }}>{label} · {v.object.label} · {v.key} · {id.slice(-6)} <ArrowUpRight size={14}/></a>
+    }} title={v.object.label+' · '+v.key+' · '+id}>{short ? label : label+' · '+v.object.label} <ArrowUpRight size={14}/></a>
   }
-  return <div className="bp-studio">
-    <nav aria-label={t.studioViews}>
-      <h2><Layers3 size={17} />{t.studioViews}</h2>
-      {views.map(v => <button key={v.key} aria-pressed={v === view} onClick={() => select(v.key)}>
-        <span>{v.object.label}<small>{v.key}</small></span><b>{v.rows.length}</b>
+  const [filter, setFilter] = useState<WorkFilter>('all')
+  const [query, search] = useState('')
+  const [page, setPage] = useState<'home' | 'team' | 'jobs' | 'view'>(() =>
+    exact || views.some(v => v.key === initialView) ? 'view' : 'home')
+  const home = page === 'home'
+  const team = page === 'team'
+  const jobs = page === 'jobs'
+  const titleOf = (r: FlowRun) => data.versions.find(v => v.revision === r.work?.request.version)
+    ?.definition.objects.find(o => o.key === r.work?.request.output)?.label ?? r.flow
+  const stats = [
+    {key:'all', label:t.deskAll, icon:ListChecks},
+    {key:'active', label:t.deskActive, icon:Clock3},
+    {key:'completed', label:t.deskCompleted, icon:CircleCheck},
+    {key:'closed', label:t.deskClosed, icon:CircleDashed},
+  ] as const
+  const taskCount = (k: WorkFilter) => k === 'all' ? mine.length : mine.filter(r => workState(r) === k).length
+  const visible = mine.filter(r => {
+    const a = r.work?.artifact
+    if (team && node && a?.holder !== node && a?.reviewer !== node) {
+      const graph = data.workflows.versions.find(v => v.revision === r.work?.request.workflow)?.graph
+      if (graph?.nodes.find(n => n.key === graph.entry)?.action.role !== node) return false
+    }
+    if (!jobs) return true
+    return (filter === 'all' || filter === workState(r)) &&
+      [titleOf(r), r.flow, ...(a ? [name(a.holder),name(a.reviewer)] : [])]
+        .some(v => v.toLowerCase().includes(query.trim().toLowerCase()))
+  })
+  function openPage(next: 'home'|'team'|'jobs', state: WorkFilter = 'all') {
+    const url = new URL(location.href)
+    url.searchParams.delete('view')
+    url.hash = ''
+    history.replaceState(history.state, '', url)
+    setSelection({key:'',hash:''})
+    setFilter(state)
+    setPage(next)
+    highlight('')
+    search('')
+    window.scrollTo(0,0)
+  }
+  const recent = mine.filter(r => workState(r) === 'active')
+  const attention = (recent.length ? recent : mine.filter(r => workState(r) === 'completed')).slice(0,2)
+  const companyName = company?.company?.name ?? t.company
+  return <div className={'bp-studio desk-' + page}>
+    <nav className="desk-rail" aria-label={t.studioViews}>
+      <a href={changeCompany} className="desk-company" title={t.companies}>
+        <Building2 size={18}/><b>{companyName}</b><ChevronsUpDown size={15}/>
+      </a>
+      <button type="button" aria-current={home ? 'page' : undefined} onClick={() => openPage('home')}><LayoutDashboard/>{t.deskHome}</button>
+      <button type="button" aria-current={jobs ? 'page' : undefined} onClick={() => openPage('jobs')}><ListChecks/>{t.deskJobs}</button>
+      <button type="button" aria-current={team ? 'page' : undefined} onClick={() => openPage('team')}><Users/>{t.deskTeam}</button>
+      <h2>{t.deskRecords}</h2>
+      {views.map(v => <button key={v.key} aria-pressed={page === 'view' && v === view} onClick={() => select(v.key)}
+        title={v.object.label + ' · ' + v.key}>
+        {v.rows.some(r=>r.origin) ? <FileText/> : <Layers3/>}<span>{v.object.label}</span><b>{v.rows.length}</b>
       </button>)}
-      <button disabled={locked} onClick={() => navigate('model')}>{t.studioConfigure} <ArrowUpRight size={16}/></button>
+      <h2>{t.deskManage}</h2>
+      <a href={companyHref}><Send/>{t.workQueue}</a>
+      <button disabled={locked} onClick={() => navigate('model')}><SlidersHorizontal/>{t.studioConfigure}</button>
     </nav>
-    <div className="bp-studio-content" ref={content}>
-      <details className="bp-studio-chart" ref={map} onToggle={event => {
+    <header className="desk-heading">
+      <div><small>{companyName} <ChevronRight size={13}/> {t.deskWork}</small>
+        <h1>{home ? t.deskHome : jobs ? t.deskJobs : team ? t.deskTeam : view?.object.label ?? t.studioViews}</h1>
+      </div>
+      <div className="desk-tools">
+        {refresh && <button type="button" title={t.reload} disabled={refreshing} onClick={refresh}><RotateCw size={15}/>{t.deskRefresh}</button>}
+        {settings && <details><summary><Settings2 size={16}/>{t.deskOptions}<ChevronDown size={14}/></summary><div>{settings}</div></details>}
+      </div>
+    </header>
+    {home && <div className="desk-stats">
+      {stats.map(({key,label,icon:Icon}) => <button className={'desk-stat is-'+key} key={key} onClick={() => openPage('jobs',key)}>
+        <span><Icon size={17}/>{label}</span><strong>{taskCount(key)}</strong><ArrowUpRight size={16}/>
+      </button>)}
+    </div>}
+    {home && <section className="desk-summary">
+      <Activity runs={mine} t={t}/>
+      <div className="desk-next">
+        <h2>{recent.length ? t.deskWaiting : t.deskLatest}</h2>
+        {!attention.length && <p>{t.deskNoData}</p>}
+        {attention.map(r => {
+          const a = r.work?.artifact
+          const target = views.find(v => v.rows.some(row => row.origin === r))
+          return <div key={r.id}>
+            {a ? <Portrait label={name(a.holder)}/> : <Clock3 size={18}/>}
+            <div><b>{titleOf(r)}</b><small>{a ? name(a.holder)+' → '+name(a.reviewer) : t.workPending}</small></div>
+            {a && target ? recordLink(target,a.id,t.deskRead,true) : <a href={'#work-'+r.id}>{t.deskOpen}<ChevronRight size={15}/></a>}
+          </div>
+        })}
+      </div>
+    </section>}
+    {jobs && <div className="desk-filters">
+      <input type="search" aria-label={t.deskSearch} placeholder={t.deskSearch} value={query} onChange={e=>search(e.target.value)}/>
+      {stats.map(({key,label})=><button key={key} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{label} · {taskCount(key)}</button>)}
+    </div>}
+    {!jobs && <div className="bp-studio-content" ref={content}>
+      <details className="bp-studio-chart" ref={map} open={home || team} onToggle={event => {
         if (event.target === event.currentTarget && !event.currentTarget.open) highlight('')
       }}>
-        <summary>{chartCopy.chartMap}{chart?.version && ' · v' + chart.version}</summary>
+        <summary><Network size={17}/>{chartCopy.chartMap}{chart?.version && <small>v{chart.version}</small>}<ChevronDown size={16}/></summary>
         {chart && current ? <>
+          <ChartMap chart={current} t={chartCopy} selected={node} select={id=>{
+            highlight(node === id ? '' : id)
+            if (home) setPage('team')
+          }} />
+          {node && <button onClick={()=>highlight('')}>{t.deskClear}</button>}
           <small>{chartCopy.chartActive} · {new Date(chart.at * 1000).toLocaleString()} · {t.studioMapHint}</small>
-          <ChartMap chart={current} t={chartCopy} selected={node} select={highlight} />
         </> : <p>{chart === undefined ? t.loading : chart === null ? chartCopy.chartUnknown : chartCopy.chartNone}</p>}
       </details>
+      {team && <p>{t.deskHint}</p>}
+      {!team && <div>
       {missingRecord ? <p role="status" className="bp-problems">{t.studioMissingRecord}</p> :
         !view ? <section><h2>{t.studioEmpty}</h2><p>{t.workNeed_model}</p>
         <button className="primary-button" disabled={locked} onClick={() => navigate('model')}>{t.model} <ArrowRight size={16}/></button></section>
       : <section key={view.key}>
-        <header><div><small>{view.key} · v{view.version}</small><h2>{view.object.label}</h2></div>
-          <span>{layout && 'OpenUI · '}{t.workRecord} · {view.rows.length}</span></header>
+        <header className="desk-caption">{home && <h2>{view.object.label}</h2>}<small title={view.key}>{layout && 'OpenUI · '}{t.workRecord} · {view.rows.length}</small></header>
         {layout === null && <p role="status" className="bp-problems">{t.studioFallback}</p>}
         {(!view.actions.length || view.actions.some(a => !a.spec.fromWorkflow)) &&
           <details className="bp-grid bp-entry" open={!view.rows.length}>
@@ -401,9 +535,9 @@ export function StudioPanel({data, company, queue, initialView, initialHash, sub
           const ticket = row.origin && studioTicket(row.origin, queue, company)
           const anchor = row.values && layout?.kind === 'Table' ? 'actions-' + row.id : recordId(view, row.id)
           return <article key={row.id} id={anchor} tabIndex={-1}>
-            <header><code>{row.id}</code><strong>{row.origin ? t.workArtifact : row.state}</strong></header>
+            <header><small title={row.id}>{view.object.label} · {row.id.slice(-6)}</small><strong>{row.origin ? t.deskReviewed : row.state}</strong></header>
             {row.origin && row.origin.work?.artifact && <>
-              <p>{row.origin.flow} · {name(row.origin.work.artifact.holder)} → {name(row.origin.work.artifact.reviewer)}</p>
+              <div className="desk-pair"><Portrait label={name(row.origin.work.artifact.holder)}/>{name(row.origin.work.artifact.holder)}<ArrowRight size={15}/><Portrait label={name(row.origin.work.artifact.reviewer)}/>{name(row.origin.work.artifact.reviewer)}</div>
               {company && ticket && <DeliveryPanel key={JSON.stringify([ticket.key,ticket.revision,data.revision])}
                 company={company} ticket={ticket} run={row.origin} view={view} t={t} chartCopy={chartCopy}/>}
             </>}
@@ -428,13 +562,15 @@ export function StudioPanel({data, company, queue, initialView, initialHash, sub
           </article>
         })}
       </section>}
-    </div>
-    <aside>
-      <h2><Inbox size={17}/>{t.studioTrail}</h2>
-      <a href={companyHref}>{t.workQueue} <ArrowUpRight size={15}/></a>
+      </div>}
+    </div>}
+    <aside className="desk-inbox">
+      <header><h2><Inbox size={17}/>{t.studioTrail}</h2>
+        {!jobs && <button onClick={()=>openPage('jobs')}>{t.deskAllActivity}<ArrowUpRight size={14}/></button>}</header>
       {queue === null && <p role="status">{chartCopy.dispatch_unconfirmed}</p>}
       {!mine.length && <p>{t.workEmpty}</p>}
-      {mine.map(run => {
+      {!visible.length && !!mine.length && <p>{t.deskUnmatched}</p>}
+      {visible.map(run => {
         const { request, artifact } = run.work!
         const flow = data.workflows.versions.find(v => v.revision === request.workflow)
         const step = flow?.graph.nodes.find(n => n.key === flow.graph.entry)
@@ -445,14 +581,20 @@ export function StudioPanel({data, company, queue, initialView, initialHash, sub
         const ticket = studioTicket(run, queue, company)
         const linked = artifact ? mine.filter(r => r.work?.request.source === artifact.id && r.work.request.version === request.version) : []
         return <article key={run.id} id={'work-' + run.id}>
-          <small>{source?.flow ?? request.view} → {run.flow} · v{request.workflow}</small>
-          <h3>{title ?? request.output}</h3>
+          <header><h3>{title ?? request.output}</h3>
+            <strong className={'desk-badge is-' + workState(run)}>{artifact ? t.deskCompleted : run.result == null ? (ticket ? movement(ticket.status) : t.workPending) : t.workStopped}</strong>
+          </header>
+          {artifact && <div className="desk-pair">
+            <Portrait label={name(artifact.holder)}/><span>{name(artifact.holder)}<small>{t.deskOwner}</small></span>
+            <ArrowRight size={17}/><Portrait label={name(artifact.reviewer)}/><span>{name(artifact.reviewer)}<small>{t.deskReview}</small></span>
+          </div>}
+          <div className="desk-jump">
+            {input && recordLink(input, request.source, t.deskSource)}
+            {artifact && targets.map(v => <div key={v.key}>{recordLink(v, artifact.id, t.deskRead)}</div>)}
+          </div>
           <p>{t.studioRole} · {roleLink(String(step?.action.role ?? '—'))}</p>
-          {flow && <p>{t.workLimit} · {flow.graph.limits.budgetMinor}</p>}
           {run.result == null && run.deadline != null &&
             <p>{t.deadline} · <time dateTime={new Date(run.deadline * 1000).toISOString()}>{new Date(run.deadline * 1000).toLocaleString()}</time></p>}
-          <strong>{artifact ? t.workArtifact : run.result == null ? (ticket ? movement(ticket.status) : t.workPending) : t.workStopped}</strong>
-          {artifact && <p className="bp-people">{name(artifact.holder)} → {name(artifact.reviewer)}</p>}
           {ticket && <>
             <ol className="bp-moves" aria-label={chartCopy.dispatchHistory}>
               {ticket.movements.map((status,i) => <li key={i}>
@@ -464,6 +606,8 @@ export function StudioPanel({data, company, queue, initialView, initialHash, sub
           </>}
           {linked.map(next => <p key={next.id}>{t.studioLinked} · <a href={'#work-' + next.id}>{next.flow} ↗</a></p>)}
           <details><summary>{t.studioTrace}</summary>
+            <small>{source?.flow ?? request.view} → {run.flow} · v{request.workflow}</small>
+            {flow && <p>{t.workLimit} · {flow.graph.limits.budgetMinor}</p>}
             {ticket && <>
               <p>{chartCopy.dispatchTicket} · <code>{ticket.ticket}</code></p>
               <p>{chartCopy.chartMap} · v{ticket.chartVersion} · {ticket.departmentId}</p>
@@ -480,8 +624,6 @@ export function StudioPanel({data, company, queue, initialView, initialHash, sub
               <code>{artifact.id}</code>
             </>}
           </details>
-          {input && recordLink(input, request.source, t.workInput)}
-          {artifact && targets.map(v => <div key={v.key}>{recordLink(v, artifact.id, t.workArtifact)}</div>)}
         </article>
       })}
     </aside>
