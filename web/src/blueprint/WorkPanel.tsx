@@ -5,7 +5,7 @@ import type { CompanyDetail } from '../companies'
 import { readDelivery, submissionCost } from '../dispatch'
 import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal,
+import { ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal, Undo2, ClipboardCheck, CircleX, Play, Timer, Hourglass,
   ChevronsUpDown, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
 import { workFlows, workInputs, workRequest, studioViews, studioRequest, formatField } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field } from './client'
@@ -245,10 +245,13 @@ function Values({view, values, layout = studioLayout(view)}: {
 }
 
 export function History({rows, view, t, chartCopy}: HistoryProps) {
+  const [reading, setReading] = useState(false)
   return <div className="bp-history">
+    {studioLayout(view)?.kind === 'Table' && <button type="button" aria-pressed={reading} onClick={()=>setReading(!reading)}>
+      <FileText size={14}/>{reading ? t.deskTable : t.deskReading}</button>}
     {rows.slice().reverse().map(row => <details key={row.review} open={row.verdict === 'approve'}>
       <summary>#{row.fence} · {row.verdict === 'approve' ? chartCopy.dispatchApproved : chartCopy.dispatchReturned}</summary>
-      <Values view={view} values={row.selected}/>
+      <Values view={view} values={row.selected} layout={reading ? null : studioLayout(view)}/>
       {row.feedback && <p><strong>{t.studioFeedback}</strong> · {row.feedback}</p>}
       <p><strong>{chartCopy.dispatchSubmissionUsage}</strong> · {chartCopy.dispatchTokens} · {row.inputTokens ?? '—'} / {row.outputTokens ?? '—'}</p>
       <p>{chartCopy.dispatchCostSource} · {submissionCost(row, chartCopy)}</p>
@@ -317,7 +320,8 @@ function Activity({runs, t}: {runs: FlowRun[]; t: Labels}) {
 }
 
 function Portrait({label}: {label: string}) {
-  return <span aria-hidden="true" className={'desk-face tone-' + (Array.from(label).reduce((n,c) => (n*31 + c.codePointAt(0)!) % 5,0))}>
+  const tone = Array.from(label).reduce((n,c) => (n*31 + c.codePointAt(0)!) % 5,0)
+  return <span aria-hidden="true" className={'desk-face tone-' + tone}>
     {Array.from(label)[0] || '·'}</span>
 }
 
@@ -427,6 +431,16 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   const recent = mine.filter(r => workState(r) === 'active')
   const attention = (recent.length ? recent : mine.filter(r => workState(r) === 'completed')).slice(0,2)
   const companyName = company?.company?.name ?? t.company
+  const stages = new Map([
+    ['backlog',Timer],['queued',Hourglass],['working',Play],['in_review',ClipboardCheck],
+    ['completed',CircleCheck],['failed',CircleX],['canceled',CircleDashed],['rejected',CircleX],
+  ])
+  const done = taskCount('completed')
+  const active = taskCount('active')
+  const arc = (n:number) => mine.length ? (100*n/mine.length)+'%' : '0%'
+  const ring = mine.length
+    ? 'conic-gradient(#138670 '+arc(done)+',#efad52 0 '+arc(done+active)+',#dc7370 0)'
+    : 'var(--line)'
   return <div className={'bp-studio desk-' + page}>
     <nav className="desk-rail" aria-label={t.studioViews}>
       <a href={changeCompany} className="desk-company" title={t.companies}>
@@ -459,7 +473,19 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       </button>)}
     </div>}
     {home && <section className="desk-summary">
-      <Activity runs={mine} t={t}/>
+      <div className="desk-graphs">
+        <Activity runs={mine} t={t}/>
+        <div className="desk-split">
+          <h2>{t.deskDistribution}</h2>
+          <div className="desk-ring" aria-hidden="true" style={{background:ring}}>
+            <div><strong>{mine.length ? Math.round(done*100/mine.length)+'%' : '—'}</strong><small>{t.deskCompleted}</small></div>
+          </div>
+          <div className="desk-key">
+            {mine.length ? stats.slice(1).map(s=><button className={'is-'+s.key} key={s.key} onClick={()=>openPage('jobs',s.key)}
+              aria-label={s.label+' · '+taskCount(s.key)} title={s.label}><i/>{taskCount(s.key)}</button>) : <small>{t.deskNoData}</small>}
+          </div>
+        </div>
+      </div>
       <div className="desk-next">
         <h2>{recent.length ? t.deskWaiting : t.deskLatest}</h2>
         {!attention.length && <p>{t.deskNoData}</p>}
@@ -596,15 +622,25 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           {run.result == null && run.deadline != null &&
             <p>{t.deadline} · <time dateTime={new Date(run.deadline * 1000).toISOString()}>{new Date(run.deadline * 1000).toLocaleString()}</time></p>}
           {ticket && <>
-            <ol className="bp-moves" aria-label={chartCopy.dispatchHistory}>
-              {ticket.movements.map((status,i) => <li key={i}>
-                {status === 'queued' && ticket.movements[i-1] === 'in_review' ? t.studioReturned : movement(status)}
-              </li>)}
+            <ol className="desk-path" tabIndex={0} aria-label={chartCopy.dispatchHistory}>
+              {ticket.movements.map((status,i) => {
+                const back = status === 'queued' && ticket.movements[i-1] === 'in_review'
+                const Stage = back ? Undo2 : stages.get(status) ?? CircleDashed
+                const label = back ? t.studioReturned : movement(status)
+                return <li key={i}
+                  className={back ? 'returned' : status === 'completed' ? 'complete' : status === 'failed' ? 'failed' : ''}>
+                  <Stage size={13} aria-hidden="true"/><span>{label}</span>
+                </li>
+              })}
             </ol>
             {ticket.observedAt != null && <small>{t.studioObserved} · <time dateTime={new Date(ticket.observedAt*1000).toISOString()}>
               {new Date(ticket.observedAt*1000).toLocaleString()}</time></small>}
           </>}
-          {linked.map(next => <p key={next.id}>{t.studioLinked} · <a href={'#work-' + next.id}>{next.flow} ↗</a></p>)}
+          {linked.map(next => <p key={next.id}>{t.studioLinked} · <a href={'#work-' + next.id}
+            onClick={e => {
+              if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0) return
+              if (!visible.includes(next)) openPage('jobs')
+            }}>{titleOf(next)} ↗</a></p>)}
           <details><summary>{t.studioTrace}</summary>
             <small>{source?.flow ?? request.view} → {run.flow} · v{request.workflow}</small>
             {flow && <p>{t.workLimit} · {flow.graph.limits.budgetMinor}</p>}

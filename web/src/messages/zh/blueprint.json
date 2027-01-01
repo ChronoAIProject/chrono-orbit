@@ -1,4 +1,7 @@
 {
+  "deskDistribution": "任务分布",
+  "deskTable": "表格对照",
+  "deskReading": "逐项阅读",
   "organization_sign_in_required": "公司访问权限已过期或不可用。请在新标签页登录，再回到这里刷新。",
   "deskTrend": "任务趋势",
   "deskInterval": "每半小时启动的任务",

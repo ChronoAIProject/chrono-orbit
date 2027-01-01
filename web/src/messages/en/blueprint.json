@@ -1,4 +1,7 @@
 {
+  "deskDistribution": "Task mix",
+  "deskTable": "Table",
+  "deskReading": "Read by field",
   "organization_sign_in_required": "Company access has expired or is unavailable. Sign in in a new tab, then return here and refresh.",
   "deskTrend": "Task activity",
   "deskInterval": "Starts per 30 minutes",
