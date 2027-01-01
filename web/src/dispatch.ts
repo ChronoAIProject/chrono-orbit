@@ -9,6 +9,7 @@ type Job = {
 export type Target = { key: string; workspaceId: string; chartVersion: number }
 export type Operation = Target & { action: 'create' | 'start' | 'reconcile' }
 type Ticket = Target & {
+  run: string; observedAt: number | null
   ticket: string | null; revision: number; departmentId: string; status: string
   movements: string[]; runs: string[]; approval: string | null; resultDigest: string | null
   receipt: { revision: number; version: number; instance: string } | null

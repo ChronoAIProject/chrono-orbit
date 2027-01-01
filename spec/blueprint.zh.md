@@ -339,6 +339,8 @@ Guild 领工 -> 当前工单和运行代次 -> brief.sh 核对 -> 本机 Codex �
 
 公司管理员在「公司工作台」选择本公司已发布的视图、录入记录、发起交接并查看流转历史。工作台只显示当前定义的视图。没有发布定义时不预填业务对象或记录。先发布含视图的定义，在流程设计选「单步交接」并填写目标。创建待派工作后到公司派工页核对进度。待派不代表 Guild 已接单。工作台按当前组织图把岗位 ID 连到节点。展开可看图版和读取时间，点岗位可定位其关系。当前图不能证明历史任职或已获服务权限。流转历史按原流程版显示预算上限与工作截止时间，实际经办与审批以 Guild 原件为准。
 
+「消息流转」按本人、本公司和流程实例关联唯一的派工回执，列出上次核对时间、工单、图版、执行记录以及引用此产物的下游工作。退改回到待领取时保留上一轮轨迹。图中现名仅供定位，历史身份用回执中的员工 ID 核对。无可核实的工单时不推断经办人。点击已核产物可以进入对应视图，地址栏的 `view` 键只在当期可见视图中选择，刷新后保留选择，再按「查看交付内容与评审」用当前个人权限读回原件。按审批号、运行号、代次、经办和审核身份、来源及版本核对。各稿只显示本视图的列，评审意见单列。读取失败不借用其他账号或旧稿，收起时清除当前显示内容。
+
 定义的 `handoffs` 数组规定每个交接动作的名称 `label`、流程键 `workflow`、岗位 `role`、来源视图 `view`、按序交出的字段 `fields`、输出对象 `output`、技能标识 `skill` 与版本 `skillVersion`。工作台和服务端都按发布版匹配。设置了 `fromWorkflow` 的动作只接受指定流程在本公司同一发起人、同一定义版下生成的已核产物。手填同类型记录不能代替。空数组停用全部交接。已有定义未声明此项时保留「工作交接」自由选列。发布过此项后不能以省略它来恢复自由选列。已配置的定义只通过 `requestWork` 生成可派工作。
 
 视图可提供只读 OpenUI Lang 布局 `openUi`。例如两列视图可以写 `root = Card([Heading("title"), Paragraph("detail")])` 或 `root = Table([Column("title"), Column("detail")])`。卡片还支持 Badge 和 Metric。每列恰好一次。布局只写字段键，不能写数据、公式、查询、链接或操作。前端在本机解析后用视图的值填充组件。布局不完整、超过 4096 个字符或越界时提示并显示原视图字段。省略布局也按原字段展示。布局不改变读取范围、交接投影、权限或流程。公司管理员按原权限仍可在记录页查看原记录。
@@ -359,7 +361,7 @@ Guild 领工 -> 当前工单和运行代次 -> brief.sh 核对 -> 本机 Codex �
 * 最终获批的 Guild result.summary 必须为 JSON 字符串，例如 `{"values":{"body":"…"},"source":{"id":"0123456789abcdef01234567","version":2,"fields":["question"]}}`。来源为本单记录和版本，字段是已选字段的非空无重复子集。values 按输出对象定义核验。建议动作只存数据。对原文的解释及业务证据是否充分由经办和核验方负责。
 * 原派工观察核对工单、运行代次与独立审批，蓝图再次比对本单投影、结果摘要、出处和类型。断开按原键查证。完成后，`getOrbitBlueprint` 的 `workflows.runs[].work` 包含 request、sourceRevision 和可选的 artifact，后者包含 id、source、holder、reviewer、run、fence、approval。产物正文不进入通用快照或模板导出。管理员原有的源记录读取范围不变。按原个人登录与 Guild 授权调用 `getCompanyDispatchDelivery` 查稿件、退改和用量。重新派工必须按新岗位核权。
 
-本地合成执行端 `infra/local/brief.sh` 仅在受控环境显式设置 `ORBIT_WORK_SYNTHETIC=1` 时处理单次动态工作。Runner 从员工配置提供已登记的员工和运行端 ID。独占目录 `ORBIT_BRIEF_DIR` 保存原单 `pin.json` 及已批准的 `skill.json`。前者的 execution 固定 agentId、runtimeId、role、skill、skillVersion 与后者原字节的 SHA-256（skillDigest）。后者另含职责 responsibilities 和技能正文 body。工单不能指定文件、授权或模型。输入只取已核技能和投影，限无工具、首轮、文本与枚举输出。零额度、技能不符、身份缺失时不调用模型。正额度不代表已获支付许可。未核清的中断不自动重发。
+本地合成执行端 `infra/local/brief.sh` 仅在受控环境显式设置 `ORBIT_WORK_SYNTHETIC=1` 时处理单次动态工作。Runner 从员工配置提供已登记的员工和运行端 ID。独占目录 `ORBIT_BRIEF_DIR` 保存原单 `pin.json` 及已批准的 `skill.json`。前者的 execution 固定 agentId、runtimeId、role、skill、skillVersion 与后者原字节的 SHA-256（skillDigest）。后者另含职责 responsibilities 和技能正文 body。工单不能指定文件、授权或模型。首轮输入只取已核技能和投影，限无工具、文本与枚举输出。允许同单同一员工在同一运行端按原条件退改一次。正式退回之前，受信复核方从开放的第一轮系统评审保存 id、work_item_id、revision、state、from、created_at、to、body 到 review.json，核准的意见写入 feedback.txt。第二次领取须匹配原稿、独立受理人与回答人、评审修订、意见和上次执行回执。首稿与意见只作为修订材料。缺少记录、临时换人或第三代均不执行。零额度、技能不符、身份缺失时不调用模型。正额度不代表已获支付许可。未核清的中断不自动重发。
 
 `work_uses_only_selected_source_and_requires_the_matching_approved_artifact` 用文本与最小货币单位两种结构核对来源、变更、过期、换岗和拒绝。隔离 MongoDB 上的 `reviewed_work_uses_the_captured_projection_and_the_verified_guild_result` 经过两份应用、合成身份与 Guild 替身，核对丢回复、评审、只采纳一次与再投影。严格 Verus 入口为 verify.blueprint 的 work_entry、work_field、work_receipt、work_lineage。实际模型、真实岗位、费用和业务采用须另附同版原件。
 

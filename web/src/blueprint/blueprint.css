@@ -113,6 +113,13 @@
 .bp-studio :is(aside, .bp-studio-route) p { font-size:13px; margin:6px 0; }
 .bp-studio aside article { font-size:13px; padding-inline:13px; }
 .bp-studio aside h3 { margin-top:6px; }
+.bp-studio .bp-people { font-weight:550; }
+.bp-moves { list-style:none; display:flex; align-items:center; flex-wrap:wrap; padding:0; gap:4px 0; margin-block:10px; font-size:12px; line-height:1.6; color:var(--muted); }
+.bp-moves li:not(:last-child)::after { content:'→'; padding-inline:4px; }
+.bp-moves li:last-child { color:var(--text-accent); font-weight:600; }
+.bp-studio .bp-history { margin-block:10px; padding-inline-start:14px; border-inline-start:2px solid var(--line); }
+.bp-history details + details { border-top:1px solid var(--line); }
+.bp-studio aside code { display:block; overflow-wrap:anywhere; }
 .bp-studio aside strong { font-weight:560; }
 .bp-studio dt { font-size:12px; color:var(--muted); }
 .bp-studio dd { margin:2px 0 10px; white-space:pre-wrap; }

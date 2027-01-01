@@ -4,6 +4,8 @@ import { messages } from '../messages'
 import { pageHref } from '../locale'
 import { listCompanies, readCompany } from '../companies'
 import type { CompanyDetail, Organization } from '../companies'
+import { dispatches } from '../dispatch'
+import type { Queue } from '../dispatch'
 import { organizationChart } from '../chart'
 import type { ChartView } from '../chart'
 import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, recordInput, emptyDefinition } from './client'
@@ -82,6 +84,7 @@ function Problems({ items, t }: { items: Problem[]; t: Copy }) {
 function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: boolean; org: string; locale: string; t: Copy }) {
   const client = useRef<ReturnType<typeof blueprintClient> | null>(null)
   const [company, setCompany] = useState<CompanyDetail | null>()
+  const [queue, setQueue] = useState<Queue | null>()
   const [chart, setChart] = useState<ChartView | null>()
   const [data, setData] = useState<Workspace>()
   const [selected, setSelected] = useState<number>()
@@ -158,6 +161,17 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       .catch(() => { if (!controller.signal.aborted) setChart(null) })
     return () => controller.abort()
   }, [company, studioActive])
+
+  const readTickets = studioActive && company?.role === 'admin' && data?.workflows.runs.some(r => r.author === subject && r.work)
+  useEffect(() => {
+    setQueue(undefined)
+    if (!readTickets || !company) return
+    const controller = new AbortController()
+    dispatches(company, controller.signal)
+      .then(q => { if (!controller.signal.aborted) setQueue(q) })
+      .catch(() => { if (!controller.signal.aborted) setQueue(null) })
+    return () => controller.abort()
+  }, [company, readTickets, data?.revision])
 
   async function receive(id: number, wait: boolean) {
     const session = client.current
@@ -285,6 +299,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       {studioActive &&
         <StudioPanel key={published?.revision ?? 'none'} data={data} subject={subject} published={published}
           locked={locked} t={t} write={write} navigate={setTab}
+          company={company} queue={queue} initialView={new URLSearchParams(location.search).get('view') ?? ''}
           chart={company === null ? null : chart} chartCopy={messages(locale, 'companies')}
           recordForm={key => published && <RecordForm key={key + ':' + data.revision} version={published} only={key}
             data={data} t={t} locked={locked} write={write} />}

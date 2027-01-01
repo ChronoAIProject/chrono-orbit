@@ -1,10 +1,13 @@
 import { createParser, isElementNode } from '@openuidev/lang-core'
 import { ChartMap } from '../ChartMap'
 import type { ChartView } from '../chart'
-import { useRef, useState } from 'react'
+import type { CompanyDetail } from '../companies'
+import { readDelivery } from '../dispatch'
+import type { Delivery, Queue } from '../dispatch'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, ArrowUpRight, Layers3, Route, Inbox } from 'lucide-react'
 import { workFlows, workInputs, workRequest, studioViews, studioRequest, formatField } from './client'
-import type { Change, Version, Workspace, StudioView, Field } from './client'
+import type { Change, Version, Workspace, StudioView, FlowRun, Field } from './client'
 
 type Props = {
   data: Workspace; subject: string; published?: Version; companyHref: string
@@ -176,9 +179,119 @@ export function studioLayout(view: Pick<StudioView, 'columns' | 'openUi'>) {
   } catch { return null }
 }
 
-export function StudioPanel({data, subject, published, companyHref, locked, t, write, navigate, recordForm, chart, chartCopy}:
-  Props & {chart: ChartView | null | undefined; chartCopy: Record<string, string>; recordForm: (object: string) => React.ReactNode}) {
-  const [selected, select] = useState('')
+type Ticket = Queue['tickets'][number]
+type Labels = Record<string, string>
+
+// Match against the actual journal for this company. Never infer the recipient
+// or a completion from the current org tree, a workflow name or a row number.
+export function studioTicket(run: FlowRun, queue?: Queue | null, company?: CompanyDetail | null) {
+  if (!queue || !company || run.author !== company.subject || company.issuer !== queue.issuer ||
+      company.organizationId !== queue.organizationId || company.subject !== queue.subject) return
+  const matches = queue.tickets.filter(row => row.run === run.id)
+  if (matches.length !== 1) return
+  const ticket = matches[0]
+  const report = run.reports.at(-1)
+  if (!ticket.ticket || (report && report.ticket !== ticket.ticket)) return
+  if (ticket.receipt && (ticket.receipt.instance !== run.id || ticket.receipt.version !== run.version)) return
+  const artifact = run.work?.artifact
+  if (artifact && (!ticket.receipt || !run.result || ticket.status !== 'completed' ||
+      ticket.approval !== artifact.approval || ticket.runs.at(-1) !== artifact.run)) return
+  return ticket
+}
+
+// A delivery is separately authorized. Keep only the current view's columns
+// and do not put raw submissions into the workspace, storage or a layout.
+export function projectDelivery(run: FlowRun, view: StudioView, delivery: Delivery) {
+  const work = run.work
+  const a = work?.artifact
+  const last = delivery.submissions.at(-1)
+  if (!work || !a || run.author !== delivery.subject || run.result !== true ||
+      work.request.output !== view.object.key || work.request.version !== view.version ||
+      !view.rows.some(row => row.id === a.id && row.origin === run) ||
+      delivery.ticket !== run.reports.at(-1)?.ticket || delivery.approval !== a.approval ||
+      !last || last.run !== a.run || last.fence !== a.fence || last.review !== a.approval ||
+      last.holder !== a.holder || last.reviewer !== a.reviewer || last.verdict !== 'approve') {
+    throw new Error('dispatch_unconfirmed')
+  }
+  return delivery.submissions.map(({summary, fence, verdict, feedback, review}) => {
+    const {values, source} = JSON.parse(summary)
+    if (!values || typeof values !== 'object' || Array.isArray(values) ||
+        source?.id !== work.request.source || source.version !== work.request.version ||
+        !Array.isArray(source.fields) || !source.fields.length ||
+        source.fields.some((key: string) => !work.request.fields.includes(key)) ||
+        (verdict === 'approve' && JSON.stringify(source.fields) !== JSON.stringify(a.source.fields))) throw new Error('dispatch_unconfirmed')
+    const selected = Object.fromEntries(view.columns.filter(f => Object.hasOwn(values,f.key)).map(f => [f.key,values[f.key]]))
+    return {fence, verdict, feedback, review, selected}
+  })
+}
+
+type HistoryProps = {
+  rows: ReturnType<typeof projectDelivery>; view: StudioView; t: Labels; chartCopy: Labels
+}
+
+function Values({view, values, layout = studioLayout(view)}: {
+  view: StudioView; values: Record<string, unknown>; layout?: ReturnType<typeof studioLayout>
+}) {
+  const slots = layout?.slots ?? view.columns.map(field => ({kind:'Paragraph', field}))
+  if (layout?.kind === 'Table') return <div className="bp-scroller" role="region" tabIndex={0} aria-label={view.object.label}>
+    <table><thead><tr>{slots.map(({field}) => <th scope="col" key={field.key}>{field.label}</th>)}</tr></thead>
+      <tbody><tr>{slots.map(({field}) => <td key={field.key}>{formatField(values[field.key])}</td>)}</tr></tbody></table>
+  </div>
+  return <dl className="bp-slots">{slots.map(({kind, field}) =>
+    <div className={'bp-slot-' + kind} key={field.key}>
+      <dt>{field.label}</dt><dd>{formatField(values[field.key])}</dd>
+    </div>)}</dl>
+}
+
+export function History({rows, view, t, chartCopy}: HistoryProps) {
+  return <div className="bp-history">
+    {rows.slice().reverse().map(row => <details key={row.review} open={row.verdict === 'approve'}>
+      <summary>#{row.fence} · {row.verdict === 'approve' ? chartCopy.dispatchApproved : chartCopy.dispatchReturned}</summary>
+      <Values view={view} values={row.selected}/>
+      {row.feedback && <p><strong>{t.studioFeedback}</strong> · {row.feedback}</p>}
+      <small>{row.review}</small>
+    </details>)}
+  </div>
+}
+
+function DeliveryPanel({company, ticket, run, view, t, chartCopy}: Omit<HistoryProps,'rows'> & {
+  company: CompanyDetail; ticket: Ticket; run: FlowRun
+}) {
+  const [state, setState] = useState<HistoryProps['rows'] | 'loading' | 'failed'>()
+  const active = useRef<AbortController | null>(null)
+  useEffect(() => () => active.current?.abort(), [])
+  async function show() {
+    if (active.current) return
+    if (Array.isArray(state)) { setState(undefined); return }
+    const control = new AbortController()
+    active.current = control
+    setState('loading')
+    try {
+      const delivery = await readDelivery(company, ticket, control.signal)
+      if (!control.signal.aborted) setState(projectDelivery(run, view, delivery))
+    } catch {
+      if (!control.signal.aborted) setState('failed')
+    } finally { active.current = null }
+  }
+  return <>
+    <button type="button" aria-expanded={Array.isArray(state)} disabled={state === 'loading'} onClick={() => void show()}>
+      {state === 'loading' ? t.loading : Array.isArray(state) ? chartCopy.dispatchHide : t.studioRead}
+    </button>
+    {state === 'failed' && <p role="alert">{chartCopy.dispatch_unconfirmed}</p>}
+    {Array.isArray(state) && <History rows={state} view={view} t={t} chartCopy={chartCopy}/>}
+  </>
+}
+
+export function StudioPanel({data, company, queue, initialView, subject, published, companyHref, locked, t, write, navigate, recordForm, chart, chartCopy}:
+  Props & {initialView?: string; company?: CompanyDetail | null; queue?: Queue | null; chart: ChartView | null | undefined; chartCopy: Record<string, string>; recordForm: (object: string) => React.ReactNode}) {
+  const [selected, setSelection] = useState(initialView ?? '')
+  function select(key: string) {
+    setSelection(key)
+    const url = new URL(location.href)
+    url.searchParams.set('view',key)
+    url.hash = ''
+    history.replaceState(history.state, '', url)
+  }
   const [node, highlight] = useState('')
   const map = useRef<HTMLDetailsElement>(null)
   const views = studioViews(data, subject)
@@ -199,6 +312,8 @@ export function StudioPanel({data, subject, published, companyHref, locked, t, w
       }
     }}>{target.label} · {id}<ArrowUpRight size={14}/></button>
   }
+  const name = (id: string) => current?.nodes.find(n => n.id === id)?.label ?? id
+  const movement = (status: string) => status === 'failed' ? t.studioFailed : t['studioStatus_' + status] ?? status
   const byKey = (key: string) => published?.definition.objects.find(o => o.key === key)?.label ?? key
   return <div className="bp-studio">
     <nav aria-label={t.studioViews}>
@@ -255,37 +370,41 @@ export function StudioPanel({data, subject, published, companyHref, locked, t, w
               </tr>)}
             </tbody></table>
           </div>}
-        {view.rows.slice().reverse().map(row => <article key={row.id} id={'record-' + row.id}>
-          <header><code>{row.id}</code><strong>{row.origin ? t.workArtifact : row.state}</strong></header>
-          {row.origin && <p>{row.origin.flow} · {row.origin.work?.artifact?.holder} → {row.origin.work?.artifact?.reviewer}</p>}
-          {row.values && layout?.kind !== 'Table' &&
-            <dl className="bp-slots">{(layout?.slots ?? view.columns.map(field => ({kind:'Paragraph', field}))).map(({kind, field}) =>
-              <div className={'bp-slot-' + kind} key={field.key}>
-                <dt>{field.label}</dt><dd>{formatField(row.values?.[field.key])}</dd>
-              </div>)}</dl>}
-          {view.actions.filter(({spec:a}) => (a.fromWorkflow ?? undefined) === row.origin?.flow).map(({spec:a,workflow}) =>
-            <details key={a.label}>
-              <summary>{a.label} → {a.role}</summary>
-              {!workflow ? <p>{t.studioUnbound}</p> :
-                <form onSubmit={e => {
-                  e.preventDefault()
-                  const change = studioRequest(view, row.id, a.label, crypto.randomUUID())
-                  if (!locked && change) write(change)
-                }}>
-                  <p>{t.workFields} · {a.fields.map(k => view.columns.find(f => f.key === k)?.label ?? k).join(' · ')}</p>
-                  {row.origin && <p>{t.workOptional}</p>}
-                  <p>{t.workScope}</p>
-                  {studioRequest(view, row.id, a.label, 'preview') ?
-                    <button disabled={locked} className="primary-button">{t.workCreate}<ArrowRight size={15}/></button> :
-                    <p>{t.unavailable_work_field}</p>}
-                </form>}
-            </details>)}
-        </article>)}
+        {view.rows.slice().reverse().map(row => {
+          const ticket = row.origin && studioTicket(row.origin, queue, company)
+          return <article key={row.id} id={'record-' + row.id}>
+            <header><code>{row.id}</code><strong>{row.origin ? t.workArtifact : row.state}</strong></header>
+            {row.origin && row.origin.work?.artifact && <>
+              <p>{row.origin.flow} · {name(row.origin.work.artifact.holder)} → {name(row.origin.work.artifact.reviewer)}</p>
+              {company && ticket && <DeliveryPanel key={JSON.stringify([ticket.key,ticket.revision,data.revision])}
+                company={company} ticket={ticket} run={row.origin} view={view} t={t} chartCopy={chartCopy}/>}
+            </>}
+            {row.values && layout?.kind !== 'Table' && <Values view={view} values={row.values} layout={layout}/>}
+            {view.actions.filter(({spec:a}) => (a.fromWorkflow ?? undefined) === row.origin?.flow).map(({spec:a,workflow}) =>
+              <details key={a.label}>
+                <summary>{a.label} → {a.role}</summary>
+                {!workflow ? <p>{t.studioUnbound}</p> :
+                  <form onSubmit={e => {
+                    e.preventDefault()
+                    const change = studioRequest(view, row.id, a.label, crypto.randomUUID())
+                    if (!locked && change) write(change)
+                  }}>
+                    <p>{t.workFields} · {a.fields.map(k => view.columns.find(f => f.key === k)?.label ?? k).join(' · ')}</p>
+                    {row.origin && <p>{t.workOptional}</p>}
+                    <p>{t.workScope}</p>
+                    {studioRequest(view, row.id, a.label, 'preview') ?
+                      <button disabled={locked} className="primary-button">{t.workCreate}<ArrowRight size={15}/></button> :
+                      <p>{t.unavailable_work_field}</p>}
+                  </form>}
+              </details>)}
+          </article>
+        })}
       </section>}
     </div>
     <aside>
       <h2><Inbox size={17}/>{t.studioTrail}</h2>
       <a href={companyHref}>{t.workQueue} <ArrowUpRight size={15}/></a>
+      {queue === null && <p role="status">{chartCopy.dispatch_unconfirmed}</p>}
       {!mine.length && <p>{t.workEmpty}</p>}
       {mine.map(run => {
         const { request, artifact } = run.work!
@@ -294,15 +413,33 @@ export function StudioPanel({data, subject, published, companyHref, locked, t, w
         const source = mine.find(r => r.work?.artifact?.id === request.source)
         const title = data.versions.find(v => v.revision === request.version)?.definition.objects.find(o => o.key === request.output)?.label
         const targets = views.filter(v => v.rows.some(r => r.origin === run))
-        return <article key={run.id}>
+        const ticket = studioTicket(run, queue, company)
+        const linked = artifact ? mine.filter(r => r.work?.request.source === artifact.id && r.work.request.version === request.version) : []
+        return <article key={run.id} id={'work-' + run.id}>
           <small>{source?.flow ?? request.view} → {run.flow} · v{request.workflow}</small>
           <h3>{title ?? request.output}</h3>
           <p>{t.studioRole} · {roleLink(String(step?.action.role ?? '—'))}</p>
           {flow && <p>{t.workLimit} · {flow.graph.limits.budgetMinor}</p>}
           {run.result == null && run.deadline != null &&
             <p>{t.deadline} · <time dateTime={new Date(run.deadline * 1000).toISOString()}>{new Date(run.deadline * 1000).toLocaleString()}</time></p>}
-          <strong>{artifact ? t.workArtifact : run.result == null ? t.workPending : t.workStopped}</strong>
+          <strong>{artifact ? t.workArtifact : run.result == null ? (ticket ? movement(ticket.status) : t.workPending) : t.workStopped}</strong>
+          {artifact && <p className="bp-people">{name(artifact.holder)} → {name(artifact.reviewer)}</p>}
+          {ticket && <>
+            <ol className="bp-moves" aria-label={chartCopy.dispatchHistory}>
+              {ticket.movements.map((status,i) => <li key={i}>
+                {status === 'queued' && ticket.movements[i-1] === 'in_review' ? t.studioReturned : movement(status)}
+              </li>)}
+            </ol>
+            {ticket.observedAt != null && <small>{t.studioObserved} · <time dateTime={new Date(ticket.observedAt*1000).toISOString()}>
+              {new Date(ticket.observedAt*1000).toLocaleString()}</time></small>}
+          </>}
+          {linked.map(next => <p key={next.id}>{t.studioLinked} · <a href={'#work-' + next.id}>{next.flow} ↗</a></p>)}
           <details><summary>{t.studioTrace}</summary>
+            {ticket && <>
+              <p>{chartCopy.dispatchTicket} · <code>{ticket.ticket}</code></p>
+              <p>{chartCopy.chartMap} · v{ticket.chartVersion} · {ticket.departmentId}</p>
+              {ticket.runs.map(id => <code key={id}>{id}</code>)}
+            </>}
             <p>{t.workInput} · v{request.version} <code>{request.source}</code></p>
             <p>{t.workFields} · {request.fields.join(' · ')}</p>
             <p>{t.workSkill} · {request.skill} / {request.skillVersion}</p>
