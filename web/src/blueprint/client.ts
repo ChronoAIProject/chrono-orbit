@@ -129,7 +129,20 @@ type DeliveryStep =
   | { kind:'inspect'; item:string; evidence:string }
   | { kind:'respond'; item:string; accepted:boolean; signature:string }
   | { kind:'handover'; serviceOwner:string; documentation:string }
+type CycleTerms = { start:number; trialDays:number; graceDays:number; autoRenew:boolean; meterSku:string|null; retentionDays:number }
+type ServiceStep =
+  | { kind:'usage'; event:string; occurred:number; units:number; evidence:string }
+  | { kind:'seal' }
+  | { kind:'dispute'|'resolve'|'cancel'; evidence:string }
+  | { kind:'archive'; export:string; retention:string }
+type ServiceStatus = {
+  order:number; periods:{sku:string; from:number; until:number; daily:number; amount:number}[]
+  status:string; currentSku:string|null; trialEnd:number; graceEnd:number; end:number; retentionEnd:number
+  base:number; meterRate:number|null; unbilled:number; sealed:number[]; canceled:boolean
+  disputed:boolean; archived:boolean; renewalConsent:boolean; obligation:string; paid:boolean; refunded:boolean
+}
 type QuoteTerms = {
+  subscription?: CycleTerms
   deliverables?: Milestone[]
   agreement: string; replaces: number | null; kind: 'initial' | 'amend' | 'pause' | 'terminate' | 'renew'
   catalog: number; policy: number; customer: string; sellerSigner: string; buyerSigner: string
@@ -151,6 +164,7 @@ export type SalesAction =
   | { kind: 'execute'; quote: number; seller: string; buyer: string }
   | { kind: 'assign'; order: number; workflow: number }
   | { kind: 'deliver'; order: number; step: DeliveryStep }
+  | { kind: 'subscription'; order: number; step: ServiceStep }
 
 export function salesAction(form: FormData): SalesAction {
   const fail = (): never => { throw new BlueprintError('offer_conflict', 422) }
@@ -167,6 +181,14 @@ export function salesAction(form: FormData): SalesAction {
   }
   const kind = read('kind')
   if(kind==='execute') return {kind, quote:integer('quote'), seller:read('seller'), buyer:read('buyer')}
+  if(kind==='subscription') {
+    const order=integer('order'), step=read('step')
+    if(step==='usage') return {kind,order,step:{kind:step,event:read('event'),occurred:instant('occurred'),units:integer('units'),evidence:read('evidence')}}
+    if(step==='seal') return {kind,order,step:{kind:step}}
+    if(step==='cancel'||step==='dispute'||step==='resolve') return {kind,order,step:{kind:step,evidence:read('evidence')}}
+    if(step==='archive') return {kind,order,step:{kind:step,export:read('export'),retention:read('retention')}}
+    return fail()
+  }
   if(kind==='deliver') {
     const order=integer('order')
     const step=read('step')
@@ -195,6 +217,7 @@ export function salesAction(form: FormData): SalesAction {
   if(kind!=='propose') return fail()
   const type = read('type')
   if(type!=='initial' && type!=='amend' && type!=='pause' && type!=='renew' && type!=='terminate') return fail()
+  if(form.has('subscription') && form.has('milestones')) return fail()
   const lines = rows.map((_,i): QuoteLine=>{
     const mode=read('mode',i)
     if(mode!=='metered' && mode!=='once' && mode!=='recurring') return fail()
@@ -205,6 +228,10 @@ export function salesAction(form: FormData): SalesAction {
     catalog:integer('catalog'), policy:integer('policy'), customer:read('customer'), sellerSigner:read('sellerSigner'),
     buyerSigner:read('buyerSigner'), scope:read('scope'), obligation:read('obligation'), capacity:read('capacity'),
     delivery:instant('delivery'), expires:instant('expires'), lines,
+    ...(form.has('subscription') ? {subscription:{
+      start:instant('cycleStart'), trialDays:integer('trialDays'), graceDays:integer('graceDays'),
+      autoRenew:form.has('autoRenew'), meterSku:String(form.get('meterSku') ?? '').trim() || null, retentionDays:integer('retentionDays'),
+    }} : {}),
     ...(form.has('milestones') ? { deliverables: rows.map((_,i)=>({
       milestone:read('milestone',i), item:read('item',i), standard:read('standard',i),
       prerequisite:String(form.getAll('prerequisite')[i] ?? '').trim() || null, due:instant('due',i),
@@ -215,6 +242,8 @@ export function salesAction(form: FormData): SalesAction {
 export type Workspace = {
   sales: SalesBook
   delivery: DeliveryBook
+  subscriptions: ServiceStatus[] | null
+  services: {order:number; revision:number; actor:string; at:number; step:ServiceStep; amount:number}[]
   market: MarketBook
   templates: TemplateBook
   workflows: FlowBook
@@ -321,6 +350,15 @@ export function blueprintClient(subject: string, organization: string, signal: A
     commitQuality:(key:string,cmd:QualityCommand)=>send<Receipt>('/quality',cmd,key),
     incident:(year:number)=>annual<IncidentView>('/incident',year),
     commitIncident:(key:string,cmd:IncidentCommand)=>send<Receipt>('/incident',cmd,key),
+    relationship:async(year:number,counterparty:string)=>{
+      const query=new URLSearchParams({year:String(year),counterparty})
+      const v=await send<Inheritance>('/lifecycle/relationship?'+query)
+      if(!v.issuer||v.subject!==subject||v.organizationId!==organization||organization===counterparty||v.counterparty!==counterparty||v.terms?.peer!==counterparty||v.year!==year)
+        throw new BlueprintError('account_changed',409)
+      return v
+    },
+    lifecycle:(year:number)=>annual<LifecycleView>('/lifecycle',year),
+    commitLifecycle:(key:string,cmd:LifecycleCommand)=>send<Receipt>('/lifecycle',cmd,key),
     integrity:(year:number)=>annual<IntegrityView>('/integrity',year),
     commitIntegrity:(key:string,cmd:IntegrityCommand)=>send<Receipt>('/integrity',cmd,key),
     improvement:(year:number)=>annual<ImprovementView>('/improvement',year),
@@ -991,4 +1029,31 @@ export function incidentInput(f:FormData,key:string,owner:string):IncidentComman
  case 'rehearse':return {kind,key,passed:v('result')==='yes',evidence}
  default:throw Error('incident_pending')
  }
+}
+
+type Terms={peer:string;source:string;destination:string;permit:string;until:number}
+type StateRecord={revision:number;motion:number;actor:string;edition:number;at:number;directive:string;terms:Terms|null}
+type Inventory={category:string;key:string;owner:string;since:number;due:number;source:string;filing:string;amount:number;reviewed:number|null;reviewer:string|null;evidence:string|null;retained:boolean}
+export type Inheritance={issuer:string;subject:string;organizationId:string;counterparty:string;year:number;firstMotion:number;secondMotion:number;directive:string;terms:Terms}
+type LifecycleView=AnnualView&{roles:string[];mode:string;resumed:number;history:StateRecord[];inventory:Inventory[];blockers:{category:string;reason:string}[]}
+export type LifecycleCommand={year:number;expectedRevision:number;edition:number;action:
+ |{kind:'decide';directive:string;terms:Terms|null;motion:number}
+ |{kind:'file';key:string;category:string;owner:string;amount:number;since:number;due:number;source:string}
+ |{kind:'verify';key:string;evidence:string;retained:boolean}}
+export function lifecycleInput(f:FormData):LifecycleCommand['action']{
+ const v=(k:string)=>String(f.get(k)??'').trim()
+ const sec=(k:string)=>Math.floor(Date.parse(v(k))/1000)
+ const kind=v('kind'),key=v('key')
+ if(kind==='file')return {kind,key,category:v('category'),owner:v('owner'),amount:Number(v('amount')),since:sec('since'),due:sec('due'),source:v('source')}
+ if(kind==='verify')return {kind,key,evidence:v('evidence'),retained:v('retained')==='yes'}
+ const directive=v('directive')
+ const terms=['group','split','merge','withdraw'].includes(directive)?{peer:v('peer'),source:v('source'),destination:v('destination'),permit:v('permit'),until:sec('until')}:null
+ return {kind:'decide',motion:Number(v('motion')),directive,terms}
+}
+export function lifecycleMotion(year:number,revision:number,f:FormData){
+ const a=lifecycleInput(f)
+ if(a.kind!=='decide')return ''
+ const t=a.terms
+ const suffix=t?[t.peer,t.source,t.destination,t.permit,t.until||'…']:[]
+ return [year,revision,a.directive.charAt(0).toUpperCase()+a.directive.slice(1),...suffix].join(' ')
 }

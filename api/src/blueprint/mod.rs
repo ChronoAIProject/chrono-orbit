@@ -38,7 +38,7 @@ use effect::*;
 mod accounting;
 #[cfg(test)]
 #[path = "../../tests/blueprint_effects.rs"]
-mod effect_tests;
+pub(crate) mod effect_tests;
 mod execution;
 mod flow;
 #[cfg(test)]
@@ -152,8 +152,15 @@ pub(crate) use storage::guard_revision;
 use storage::Ledger;
 mod incident;
 mod integrity;
+mod lifecycle;
 mod privacy;
 mod private;
+use lifecycle::*;
+pub(crate) use lifecycle::{admit_new, guard_operating};
+pub(crate) use policy::revision_guard;
+#[cfg(test)]
+#[path = "../../tests/blueprint_lifecycle.rs"]
+pub(crate) mod lifecycle_tests;
 use incident::*;
 #[cfg(test)]
 #[path = "../../tests/blueprint_incident.rs"]
@@ -220,7 +227,7 @@ impl IntoResponse for Failure {
     }
 }
 
-// verus-boundary 359aa8cffe32019e9bdcd630a8352acb52d6db79db27285dccf1e9764c031ced mechanical: mounts the blueprint Axum operations with their request body limit.
+// verus-boundary 5635210a1add734d82152d0e1c64c779428faf4d6e116a2977174ebfe1f9574a mechanical: mounts the blueprint Axum operations with their request body limit.
 pub fn routes() -> Router<App> {
     Router::new()
         .route(
@@ -250,6 +257,14 @@ pub fn routes() -> Router<App> {
         .route(
             "/api/v1/companies/{organization}/blueprint/incident",
             get(incident_read).post(incident_write),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/lifecycle",
+            get(lifecycle_read).post(lifecycle_write),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/lifecycle/relationship",
+            get(relationship),
         )
         .route(
             "/api/v1/companies/{organization}/blueprint/integrity",
@@ -578,11 +593,12 @@ async fn preview_upgrade(
 }
 
 #[derive(OpenApi)]
-#[openapi(paths(read,sales_write,incident_read,incident_write,quality_read,quality_write,privacy_read,privacy_write,integrity_read,integrity_write,improvement_read,improvement_write,improvement_preview,reporting_read,reporting_write,reporting_preview,consolidation,settlement_read,settlement_write,accounting_read,accounting_write, strategy_read,strategy_write,strategy_preview,control_read,control_write,governance_read,governance_write, read_desk, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
+#[openapi(paths(read,sales_write,relationship,lifecycle_read,lifecycle_write,incident_read,incident_write,quality_read,quality_write,privacy_read,privacy_write,integrity_read,integrity_write,improvement_read,improvement_write,improvement_preview,reporting_read,reporting_write,reporting_preview,consolidation,settlement_read,settlement_write,accounting_read,accounting_write, strategy_read,strategy_write,strategy_preview,control_read,control_write,governance_read,governance_write, read_desk, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
     TemplateAction,TemplateBook,Origin,Retirement,UpgradePlan,Choice,Disposition,Phase,UpgradeJob,UpgradeReport,Difference,MemberRow,UpgradeProblem,
     PrivacyCommand,PrivacyView,PrivacyAction,DataClass,Location,DataInput,CopyImage,UseLicense,PrivacyEvent,DataAccess,
     QualityCommand,QualityView,QualityAction,QualityTarget,TestPlan,Probe,Measured,Comparison,TrialCharge,QualityRun,Scoring,QualityPin,QualityClass,
     IncidentCommand,IncidentView,IncidentAction,Damage,IncidentLine,IncidentRow,IncidentPlan,ResponseEvent,
+    LifecycleCommand,LifecycleView,LifecycleAction,OperatingMode,CompanyDirective,Succession,ExitItem,ExitClass,StateRecord,Inheritance,ExitBlocker,
     IntegrityCommand,IntegrityView,IntegrityAction,ConfidentialConcern,ConcernFinding,ControlRisk,RiskRow,RiskDecision,RiskAssessment,AuditResult,AuditSample,RiskNote,ObligationInput,ConcernKind,RiskTreatment,RiskState,
     Cadence,MetricVerdict,Learning,ImprovementAction,RevenueEvent,SampleWindow,MeasureRule,RevenueGoal,Measure,TrialOrder,TrialOutcome,Experiment,Improvement,TrialStatus,ImprovementView,ImprovementCommand,
     Intercompany,ReportCommand,CashScenario,CashFlow,Stress,Closure,MonthlyReport,Financials,AccountTrace,ReportView,GroupReport,
@@ -592,6 +608,7 @@ async fn preview_upgrade(
     ControlPlan,DutyChoice,DutyRule,DutyGrant,DutyRole,DutyNeed,DutyFacts,BusinessObject,ControlAction,ControlCommand,ControlView,DutyCase,DutyStep,DispositionStage,ControlBook,StopTarget,StopOrder,Emergency,Recovery,Exposure,Obligation,
     Level,Limit,BallotChoice,Holding,Assembly,Procedure,Article,Charter,Governance,Edition,Motion,Elector,ProxyVote,Ballot,Count,Minute,Resolution,ExecutionTask,Proposal,GovernanceAction,GovernanceCommand,GovernanceView,
     DeskRequest,DeskSnapshot,DeskBook,DeskLayout,Panel,Agenda,Assignment,FollowUp,InboxNote,Activity,ActivityStep,
+    ServiceStatus,ServiceStep,ServicePeriod,ServiceEvent,CycleTerms,AccessState,
     DeliveryBook,DeliveryStep,MilestoneItem,Booking,QualityCheck,CustomerResponse,Handover,
     SalesCommand,SalesAction,SalesBook,RateCard,ProductRate,ChargeMode,QuoteLine,QuoteTerms,QuoteKind,QuoteRecord,LinePrice,OrderRecord,SignatureProof,
     MarketAction,MarketBook,MarketStamp,Customer,Acquisition,ConsentRecord,LeadStage,LeadStep,Separation,Outreach,Purpose,MessageState,Funnel,CreditShare,

@@ -2,11 +2,14 @@
 use super::*;
 #[path = "delivery.rs"]
 mod delivery;
+#[path = "subscription.rs"]
+mod subscription;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 pub(super) use delivery::*;
 use ring::signature::{UnparsedPublicKey, ED25519};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+pub(super) use subscription::*;
 use utoipa::ToSchema;
 
 const INVALID: Failure = Failure::Conflict("offer_conflict");
@@ -171,6 +174,8 @@ pub struct QuoteTerms {
     lines: Vec<QuoteLine>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     deliverables: Vec<MilestoneItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    subscription: Option<CycleTerms>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -214,7 +219,11 @@ pub enum SalesAction {
         rates: Vec<ProductRate>,
     },
     Propose {
-        terms: QuoteTerms,
+        terms: Box<QuoteTerms>,
+    },
+    Subscription {
+        order: i64,
+        step: ServiceStep,
     },
     Deliver {
         order: i64,
@@ -361,7 +370,7 @@ impl SalesBook {
 }
 
 impl Workspace {
-    // verus-boundary 637a6348c89a9483e8db9e6730b1b4635029f99fc4f41a8f3449a5c8c0789719 Resolve catalog, party, prior obligations and decision version from this one tenant. The server fixes the exact terms and starts its own decision run in the same CAS.
+    // verus-boundary 29d695485362a07f716a199ba5fe919fa76c16cd8c26d42e4bd9102d891e5056 Resolve catalog, party, prior obligations and decision version from this one tenant. The server fixes the exact terms and starts its own decision run in the same CAS.
     fn propose(
         &mut self,
         db: &Ledger<'_>,
@@ -411,6 +420,9 @@ impl Workspace {
                 .filter(|x| policy::safe_minor(*x))
                 .ok_or(INVALID)?;
             amounts.push(price);
+        }
+        if terms.subscription.is_some() {
+            terms.cycle(card)?;
         }
         let version = self
             .workflows
@@ -488,7 +500,7 @@ impl Workspace {
         Ok(())
     }
 
-    // verus-boundary a8527b985dd11c3eb77e25b5e0e521d356a2b4dfe5f0611067d9dedf5210ae26 Confirm the exact latest quote using fresh control and decision checks, two independent trusted keys, and immutable previous orders. Guild ticket references are derived only from server receipts.
+    // verus-boundary b1d99b46775b6e5b04843c8390ba0f2007c146c2f83c55cbf57037f16eccead1 Confirm the exact latest quote using fresh control and decision checks, two independent trusted keys, and immutable previous orders. Guild ticket references are derived only from server receipts.
     fn execute_order(
         &mut self,
         db: &Ledger<'_>,
@@ -577,6 +589,15 @@ impl Workspace {
         ) {
             return Err(SIGNATURE);
         }
+        if let Some(prior) = q.basis {
+            let (_, prev) = self.sales.current_order(prior).ok_or(INVALID)?;
+            if prev.terms.subscription.is_some()
+                && !matches!(t.kind, QuoteKind::Pause | QuoteKind::Terminate)
+                && at < self.service_status(prior, at)?.end
+            {
+                return Err(INVALID);
+            }
+        }
         let affected_runs: Vec<_> = self
             .sales
             .work
@@ -604,7 +625,7 @@ impl Workspace {
         r.version = quote;
         Ok(())
     }
-    // verus-boundary 099b1095efab383b1a51f63a5f59be12ce68dddfa374f27c528e278b55627814 Check the expected tenant revision before dispatch. No request can submit its own rate calculation, review decision or trust anchors.
+    // verus-boundary 435da2605cc959a9ca3ae968cf5c6b0cadf11935708d9220b8998e3b4d2d6544 Check the expected tenant revision before dispatch. No request can submit its own rate calculation, review decision or trust anchors.
     fn sales_change(
         &mut self,
         db: &Ledger<'_>,
@@ -627,13 +648,18 @@ impl Workspace {
             } => self
                 .sales
                 .publish(revision, db.author, currency, source, rates)?,
-            SalesAction::Propose { terms } => self.propose(db, terms, &mut r, at)?,
+            SalesAction::Propose { terms } => self.propose(db, *terms, &mut r, at)?,
+            SalesAction::Subscription { order, step } => {
+                self.service_step(order, step, db.author, revision, at)?;
+                r.version = order;
+            }
             SalesAction::Deliver { order, step } => {
                 self.deliver(db, trust, order, step, &mut r, at)?
             }
             SalesAction::Assign { order, workflow } => {
                 let q = self.sales.active_order(order, at).ok_or(INVALID)?;
-                if !q.terms.deliverables.is_empty()
+                if q.terms.subscription.is_some()
+                    || !q.terms.deliverables.is_empty()
                     || self.sales.work.values().any(|id| *id == order)
                 {
                     return Err(INVALID);
@@ -676,7 +702,7 @@ impl Workspace {
  security(("NyxIDProxy"=[]),("BrowserSession"=[])),
  params(("organization"=String,Path),("Idempotency-Key"=String,Header)),
  request_body=SalesCommand,responses((status=200,body=Receipt),(status=401,description="Sign in"),(status=403,description="Manager required"),(status=404,description="Unavailable"),(status=409,description="Stale, unapproved or unsigned"),(status=422,description="Invalid command"),(status=503,description="Reconcile by original key")))]
-// verus-boundary 37608562154e64f3fc7749af45ff8a9d39fafab839c0cb73ca75ff68cf310f4a Authenticate once at the existing management boundary and commit using the company-scoped idempotency ledger.
+// verus-boundary fd4746f95ac8d0f83698a72e3618d07426d5cf1f6ee28c20523b3bf3473bce31 Authenticate once at the existing management boundary and commit using the company-scoped idempotency ledger.
 pub(super) async fn sales_write(
     State(a): State<App>,
     Path(org): Path<String>,
@@ -689,7 +715,33 @@ pub(super) async fn sales_write(
     let cmd = parse::<SalesCommand>(&h, &b)?;
     let db = ledger(&a, &m);
     let bytes = serde_json::to_vec(&("sales", &cmd)).map_err(|_| Failure::Unavailable)?;
-    db.transact(request_key(&h)?, &bytes, |w| {
+    let key = request_key(&h)?;
+    let new_work = match &cmd.action {
+        SalesAction::Propose { terms } => {
+            !matches!(terms.kind, QuoteKind::Pause | QuoteKind::Terminate)
+        }
+        SalesAction::Execute { .. }
+        | SalesAction::Assign { .. }
+        | SalesAction::Deliver {
+            step: DeliveryStep::Reserve { .. } | DeliveryStep::Start { .. },
+            ..
+        }
+        | SalesAction::Subscription {
+            step: ServiceStep::Usage { .. },
+            ..
+        } => true,
+        _ => false,
+    };
+    let stopped = new_work && !db.operating(None).await?;
+    db.transact(key, &bytes, |w| {
+        // A replay has already returned. Resolve close-out terms on this exact CAS snapshot.
+        if stopped
+            && !matches!(&cmd.action, SalesAction::Execute { quote, .. }
+            if w.sales.quotes.iter().any(|q| q.revision == *quote
+                && matches!(q.terms.kind, QuoteKind::Pause | QuoteKind::Terminate)))
+        {
+            return Err(Failure::Conflict("company_paused"));
+        }
         w.sales_change(&db, &a.signatories, cmd, crate::identity::now())
     })
     .await

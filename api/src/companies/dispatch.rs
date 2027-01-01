@@ -521,7 +521,7 @@ async fn target(
 #[utoipa::path(put,path="/api/v1/companies/{organization}/dispatches",operation_id="syncCompanyDispatch",
     security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String, Path)),request_body=DispatchCommand,
     responses((status=200,body=DispatchTicket),(status=400,description="Invalid request"),(status=401,description="Sign in"),(status=403,description="Personal administrator required"),(status=404,description="Unavailable"),(status=409,description="The step or assignment changed"),(status=503,description="Unconfirmed. Read the original ticket.")))]
-// verus-boundary 78283c0e91e1dc2b42ba326535c8668ca40b33869f44ef1a0c0330a6cc18a229 Authenticate once per request. Use the immutable creation bytes and seven-day replay bound. Terminal transitions derive only from Guild readback.
+// verus-boundary 2b7255318160d659b732a4b354a0461eab062e57aa02e628299c2ac1bc60e338 Authenticate once per request. Use the immutable creation bytes and seven-day replay bound. Terminal transitions derive only from Guild readback.
 pub(super) async fn sync(
     State(app): State<App>,
     headers: HeaderMap,
@@ -551,6 +551,7 @@ pub(super) async fn sync(
     let mut row = match saved {
         Some(old) => old,
         None if matches!(cmd.action, DispatchAction::Create) => {
+            blueprint::admit_new(&app, &member.issuer, &org, None).await?;
             let job = blueprint::pending_dispatches(&app, &member)
                 .await?
                 .into_iter()
@@ -591,6 +592,7 @@ pub(super) async fn sync(
         if cmd.action != DispatchAction::Create || !policy::may_replay(row.first, now() as i64) {
             return Err(UNKNOWN);
         }
+        blueprint::admit_new(&app, &member.issuer, &org, None).await?;
         let response = guild
             .send_json(Method::POST, &items, &row.tag, row.body.as_bytes(), None)
             .await?;
@@ -620,6 +622,7 @@ pub(super) async fn sync(
             {
                 return Err(CHANGED);
             }
+            blueprint::admit_new(&app, &member.issuer, &org, None).await?;
             guild
                 .send_json(
                     Method::POST,
@@ -962,7 +965,7 @@ fn covered(book: &crate::budget::BudgetBook, report: &DispatchDelivery, departme
 #[utoipa::path(put,path="/api/v1/companies/{organization}/dispatches/{key}/test-channel",operation_id="updateCompanyTestChannel",
     security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String, Path),("key"=String, Path)),request_body=TrialInput,
     responses((status=200,body=TrialReceipt),(status=400,description="Invalid operation"),(status=401,description="Sign in"),(status=403,description="Current personal administrator or service required"),(status=404,description="Not available"),(status=409,description="Target, accounting or review changed"),(status=503,description="Unknown. Read the channel before retrying")))]
-// verus-boundary d587168e3a2eeea34af4aa789f68d7d38aa9198d5d66ef2a59c009641422e858 Rechecks Guild, budget evidence and current NyxID authority. A single majority conditional write stores the final reviewed summary and posting time in the bound slot. No external publication or billing call is made.
+// verus-boundary 3e5caf5a51cd0be9763422420b515c1fc7fc74b4b25c82365d42c148cafa1a5d Rechecks Guild, budget evidence and current NyxID authority. A single majority conditional write stores the final reviewed summary and posting time in the bound slot. No external publication or billing call is made.
 pub(super) async fn put_trial(
     State(app): State<App>,
     headers: HeaderMap,
@@ -1044,6 +1047,7 @@ pub(super) async fn put_trial(
                 e
             }
         })?;
+    blueprint::admit_new(&app, &member.issuer, &org, None).await?;
     let write = store.update_one(filter, doc! {"$set":fields}).await;
     let saved = trial_receipt(&app, &member, &key).await?;
     if saved.target.as_ref() != Some(&target) || (deliver && saved.count != 1) {

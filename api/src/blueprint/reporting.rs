@@ -569,8 +569,8 @@ pub(super) struct ReportingSide<'a> {
     pub(super) workspace: &'a Workspace,
 }
 impl ReportingSide<'_> {
-    // verus-boundary b2cb000e16e064ca0136659d0b349d70f515f847c5d5745375330977d56e0c78 Resolves the effective yearly and counterparty grant path required by group_authority.
-    fn scope(&self, year: u32, peer: &str, at: u64) -> bool {
+    // verus-boundary fa39195f285ad3df1e46a2b194db743779b934b002a7879cba09e83365442b7e Resolves the effective yearly and counterparty grant path required by group_authority.
+    pub(super) fn scope(&self, year: u32, peer: &str, at: u64) -> bool {
         let grant = AnnualDuty {
             action: "consolidate",
             role: Some(DutyRole::Consult),

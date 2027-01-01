@@ -1,4 +1,5 @@
 use super::*;
+use crate::blueprint::effect_tests::{Cut, Interruption, INTERRUPT};
 use crate::blueprint::governance_tests::{document, R as REVIEWER};
 use crate::blueprint::reporting_tests::TWO;
 use crate::blueprint::settlement_tests::CHECK;
@@ -71,11 +72,6 @@ async fn bound_with(
     Writes,
     Arc<tokio::sync::Notify>,
 ) {
-    use mongodb::{
-        event::{command::CommandEvent, EventHandler},
-        options::ClientOptions,
-        Client,
-    };
     let role = Arc::new(Mutex::new("admin"));
     let calls: Calls = Arc::default();
     let observed = calls.clone();
@@ -126,56 +122,8 @@ async fn bound_with(
             next.run(req)
         }))).await;
 
-    let mut env = settings();
-    env.extend(extra);
-    env.extend([
-        ("NYXID_SERVICE_ID".into(), SERVICE.into()),
-        ("NYXID_JWT_ISSUER".into(), ISSUER.into()),
-        ("NYXID_JWT_AUDIENCE".into(), ORIGIN.into()),
-        ("NYXID_JWKS_URL".into(), format!("{ISSUER}/keys")),
-        ("MONGODB_URI".into(), uri),
-        (
-            "MONGODB_DATABASE".into(),
-            format!("blueprint_channels_{}", ObjectId::new()),
-        ),
-    ]);
-    let mut app = Application::new(defaults(), &env).await.unwrap();
-    let state = Arc::get_mut(&mut app).unwrap();
-    let writes: Writes = Arc::default();
-    let seen = writes.clone();
-    let subscribed = Arc::new(tokio::sync::Notify::new());
-    let event_signal = subscribed.clone();
-    let mut options = ClientOptions::parse(&env["MONGODB_URI"]).await.unwrap();
-    options.command_event_handler = Some(EventHandler::callback(move |event: CommandEvent| {
-        if let CommandEvent::Started(started) = event {
-            if started.command_name == "getMore"
-                && matches!(started.command.get_str("collection"), Ok("orbitBlueprints"))
-            {
-                event_signal.notify_one();
-            }
-            if matches!(
-                started.command_name.as_str(),
-                "insert" | "update" | "delete" | "findAndModify" | "bulkWrite"
-            ) {
-                seen.lock().unwrap().push(
-                    started
-                        .command
-                        .get_str(&started.command_name)
-                        .unwrap_or("unknown")
-                        .into(),
-                );
-            }
-        }
-    }));
-    state.store.db = Client::with_options(options)
-        .unwrap()
-        .database(&env["MONGODB_DATABASE"]);
-    state.guild_origin = guild;
-    state.org_base = provider.url.clone();
-    state
-        .identity
-        .test_key_url(provider.url.join("keys").unwrap());
-    use_provider(state, &provider.url);
+    let database = format!("blueprint_channels_{}", ObjectId::new());
+    let (app, writes, subscribed) = channel_app(uri, database, extra, guild, &provider).await;
     let expires = now() + 600;
     let config = app.browser.as_ref().unwrap();
     app.store
@@ -224,6 +172,69 @@ async fn bound_with(
     )
     .await;
     (app, provider, role, calls, writes, subscribed)
+}
+
+// Reconnect without rebinding the company, reseeding grants or sharing a Mongo client.
+async fn channel_app(
+    uri: String,
+    database: String,
+    extra: crate::Settings,
+    guild: Option<url::Url>,
+    provider: &MockServer,
+) -> (App, Writes, Arc<tokio::sync::Notify>) {
+    use mongodb::{
+        event::{command::CommandEvent, EventHandler},
+        options::ClientOptions,
+        Client,
+    };
+    let mut env = settings();
+    env.extend(extra);
+    env.extend([
+        ("NYXID_SERVICE_ID".into(), SERVICE.into()),
+        ("NYXID_JWT_ISSUER".into(), ISSUER.into()),
+        ("NYXID_JWT_AUDIENCE".into(), ORIGIN.into()),
+        ("NYXID_JWKS_URL".into(), format!("{ISSUER}/keys")),
+        ("MONGODB_URI".into(), uri),
+        ("MONGODB_DATABASE".into(), database),
+    ]);
+    let mut app = Application::new(defaults(), &env).await.unwrap();
+    let state = Arc::get_mut(&mut app).unwrap();
+    let writes: Writes = Arc::default();
+    let seen = writes.clone();
+    let subscribed = Arc::new(tokio::sync::Notify::new());
+    let event_signal = subscribed.clone();
+    let mut options = ClientOptions::parse(&env["MONGODB_URI"]).await.unwrap();
+    options.command_event_handler = Some(EventHandler::callback(move |event: CommandEvent| {
+        if let CommandEvent::Started(started) = event {
+            if started.command_name == "getMore"
+                && matches!(started.command.get_str("collection"), Ok("orbitBlueprints"))
+            {
+                event_signal.notify_one();
+            }
+            if matches!(
+                started.command_name.as_str(),
+                "insert" | "update" | "delete" | "findAndModify" | "bulkWrite"
+            ) {
+                seen.lock().unwrap().push(
+                    started
+                        .command
+                        .get_str(&started.command_name)
+                        .unwrap_or("unknown")
+                        .into(),
+                );
+            }
+        }
+    }));
+    state.store.db = Client::with_options(options)
+        .unwrap()
+        .database(&env["MONGODB_DATABASE"]);
+    state.guild_origin = guild;
+    state.org_base = provider.url.clone();
+    state
+        .identity
+        .test_key_url(provider.url.join("keys").unwrap());
+    use_provider(state, &provider.url);
+    (app, writes, subscribed)
 }
 
 #[tokio::test]
@@ -2222,18 +2233,26 @@ async fn funded_effect_keeps_the_actual_hold_when_compensation_is_unconfirmed() 
         funded_order(scenario).await;
     }
 }
-async fn funded_order(scenario: &str) {
-    use crate::blueprint::decision_tests::{row, table_graph};
+fn funded_uri() -> String {
     // Arming and releasing a funded effect each require a two-document transaction.
-    let uri = std::env::var("TEST_MONGODB_STREAM_URI")
+    std::env::var("TEST_MONGODB_STREAM_URI")
         .or_else(|_| std::env::var("TEST_MONGODB_URI"))
-        .unwrap();
-    let (app, _provider, _, _, _, _) = bound(uri).await;
-    let admin = || browser(&app, ACCOUNT, Some("g".into()));
+        .unwrap()
+}
+
+fn recover(revision: i64) -> Value {
+    flow_change(
+        revision,
+        json!({"kind":"effect","request":{"kind":"recover","key":"order-7"}}),
+    )
+}
+
+async fn prepare_funded(app: &App, blind: bool, base: i64) -> (Value, Value, Value, Value) {
+    use crate::blueprint::decision_tests::{row, table_graph};
+    let admin = || browser(app, ACCOUNT, Some("g".into()));
     let root = format!("/api/v1/companies/{ORG}/blueprint");
     let budget = format!("/api/v1/companies/{ORG}/budget");
     let mut graph = table_graph(json!([row("auto", "permit")]));
-    let blind = matches!(scenario, "blind" | "race");
     graph["nodes"][0]["action"]["table"]["action"] = json!(if blind {
         "simulate_blind"
     } else {
@@ -2242,10 +2261,10 @@ async fn funded_order(scenario: &str) {
     let mut run = Value::Null;
     for (i,action) in [
         json!({"kind":"save","graph":graph}),
-        json!({"kind":"publish","draft":1}),
-        json!({"kind":"start","version":2,"key":"order","trigger":"manual","input":{"amountMinor":70,"values":{"brief":"synthetic"}}}),
+        json!({"kind":"publish","draft":base+1}),
+        json!({"kind":"start","version":base+2,"key":"order","trigger":"manual","input":{"amountMinor":70,"values":{"brief":"synthetic"}}}),
     ].into_iter().enumerate(){
-        let r=expect(&app,M::POST,&root,&keyed(admin(),&format!("setup-{i}")),flow_change(i as i64,action),200).await;
+        let r=expect(app,M::POST,&root,&keyed(admin(),&format!("setup-{i}")),flow_change(base+i as i64,action),200).await;
         run=r["instance"].clone()
     }
     let entry = |key: &str, command: Value| json!({"issuer":ISSUER,"subject":ACCOUNT,"entry":{"period":202701,"key":key,"command":command}});
@@ -2253,7 +2272,7 @@ async fn funded_order(scenario: &str) {
         "caps",
         json!({"kind":"open","currency":"USD","limits":{"company":200,"project":200,"department":200,"employee":200,"root":200}}),
     );
-    expect(&app, M::POST, &budget, &admin(), open, 200).await;
+    expect(app, M::POST, &budget, &admin(), open, 200).await;
     let reserve = |key: &str, root: &Value, amount: i64| {
         entry(
             key,
@@ -2265,11 +2284,11 @@ async fn funded_order(scenario: &str) {
         reserve("short", &run, 20),
         reserve("matching", &run, 70),
     ] {
-        expect(&app, M::POST, &budget, &proxy(), request, 200).await;
+        expect(app, M::POST, &budget, &proxy(), request, 200).await;
     }
     let prepare = |month: u32, currency: &str, reservation: &str| {
         flow_change(
-            3,
+            base + 3,
             json!({"kind":"effect","request":{"kind":"prepare","key":"order-7","owner":"finance","run":run,"funding":{"period":month,"currency":currency,"reservation":reservation}}}),
         )
     };
@@ -2279,11 +2298,11 @@ async fn funded_order(scenario: &str) {
         prepare(202701, "USD", "short"),
         prepare(202701, "USD", "other"),
     ] {
-        expect(&app, M::POST, &root, &keyed(admin(), "prepare"), bad, 409).await;
+        expect(app, M::POST, &root, &keyed(admin(), "prepare"), bad, 409).await;
     }
     let prepared = prepare(202701, "USD", "matching");
     let accepted = expect(
-        &app,
+        app,
         M::POST,
         &root,
         &keyed(admin(), "prepare"),
@@ -2292,26 +2311,247 @@ async fn funded_order(scenario: &str) {
     )
     .await;
     let mut changed = prepare(202702, "USD", "matching");
-    changed["expectedRevision"] = json!(4);
-    expect(
-        &app,
-        M::POST,
-        &root,
-        &keyed(proxy(), "switch"),
-        changed,
-        409,
-    )
-    .await;
-    let recover = |revision| {
-        flow_change(
-            revision,
-            json!({"kind":"effect","request":{"kind":"recover","key":"order-7"}}),
-        )
-    };
+    changed["expectedRevision"] = json!(base + 4);
+    expect(app, M::POST, &root, &keyed(proxy(), "switch"), changed, 409).await;
     let settle = entry(
         "invoice",
         json!({"kind":"settle","reservation":"matching","amount":0}),
     );
+    (prepared, accepted, settle, reserve("extra", &run, 41))
+}
+
+fn sent_commands(writes: &Writes) -> usize {
+    writes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|name| name.as_str() == "orbitSyntheticDeliveries")
+        .count()
+}
+
+async fn service_record(app: &App, count: u64) -> Value {
+    let service = app.store.durable_collection("orbitSyntheticDeliveries");
+    assert_eq!(service.count_documents(doc! {}).await.unwrap(), count);
+    if count == 0 {
+        return Value::Null;
+    }
+    let mut row = service.find_one(doc! {}).await.unwrap().unwrap();
+    assert_eq!(
+        row.get_document("_id").unwrap(),
+        &doc! {"issuer":ISSUER,"organization":ORG,"key":"order-7","step":"Original"}
+    );
+    row.remove("_id");
+    mongodb::bson::deserialize_from_document(row).unwrap()
+}
+
+async fn interrupt_funded(at: Cut) {
+    use tokio::time::{sleep, timeout, Duration};
+    let (app, provider, _, _, writes, _) = bound(funded_uri()).await;
+    let database = app.store.db.name().to_owned();
+    let (prepared, accepted, settle, extra) = prepare_funded(&app, false, 0).await;
+    let admin = || browser(&app, ACCOUNT, Some("g".into()));
+    let root = format!("/api/v1/companies/{ORG}/blueprint");
+    let budget = format!("/api/v1/companies/{ORG}/budget");
+    let month = format!("{budget}?period=202701");
+    let mark = Arc::new(Interruption {
+        at,
+        reached: Default::default(),
+        resume: Default::default(),
+    });
+    // Drop the in-flight request at this task's barrier, without fabricating a lease expiry.
+    timeout(Duration::from_secs(15), async {
+        let send = INTERRUPT.scope(
+            mark.clone(),
+            call(&app, M::POST, &root, keyed(proxy(), "submit"), recover(4)),
+        );
+        tokio::select! {
+            _=mark.reached.notified()=>(),
+            r=send=>panic!("{at:?} request returned early {} {}",r.0,r.2),
+        }
+    })
+    .await
+    .unwrap();
+    let receipt = expect(
+        &app,
+        M::GET,
+        &format!("{root}/operations/submit"),
+        &admin(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(receipt["revision"], 5);
+    let state = expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await;
+    let item = &state["workflows"]["effects"][0];
+    let lease = &item["attempts"][0];
+    assert_eq!(lease["generation"], 5);
+    assert_eq!(lease["armed"], true);
+    let until = lease["until"].as_u64().unwrap();
+    assert_eq!(until, lease["started"].as_u64().unwrap() + 30);
+    let recorded = at == Cut::AfterRecord;
+    let count = u64::from(at != Cut::BeforeSend);
+    let mut proof = service_record(&app, count).await;
+    assert_eq!(sent_commands(&writes), count as usize);
+    let book = expect(&app, M::GET, &month, &admin(), Value::Null, 200).await;
+    assert_eq!(book["revision"], 4);
+    assert_eq!(book["receipts"][3]["balance"]["held"], 160);
+    assert_eq!(book["receipts"][3]["entry"]["command"]["amount"], 70);
+    if recorded {
+        assert_eq!(state["revision"], 7);
+        assert_eq!(item["phase"], "confirmed");
+        assert_eq!(item["proofs"], json!([proof]));
+        assert!(book.get("protectedEffects").is_none());
+    } else {
+        assert_eq!(state["revision"], 6);
+        assert_eq!(item["phase"], "checking");
+        assert_eq!(item["proofs"], json!([]));
+        assert_eq!(book["protectedEffects"], json!(["matching"]));
+        assert_eq!(
+            expect(&app, M::POST, &budget, &admin(), settle.clone(), 409).await["error"],
+            "budget_effect_pending"
+        );
+    }
+    assert_eq!(
+        expect(&app, M::POST, &budget, &proxy(), extra.clone(), 409).await["error"],
+        "budget_limit"
+    );
+    println!("{at:?} cut submit={} delivery={count} phase={} lease={}..{until} held={} protected={} extra41=409",receipt,item["phase"],lease["started"],book["receipts"][3]["balance"]["held"],book["protectedEffects"]);
+    drop(app);
+    if !recorded {
+        sleep(Duration::from_secs(until.saturating_sub(now()) + 1)).await;
+    }
+    let mut reconciled = None;
+    let mut original = None;
+    let mut sends = count as usize;
+    for round in 1..=2 {
+        let (app, writes, _) = channel_app(
+            funded_uri(),
+            database.clone(),
+            Default::default(),
+            None,
+            &provider,
+        )
+        .await;
+        let admin = || browser(&app, ACCOUNT, Some("g".into()));
+        assert_eq!(
+            expect(
+                &app,
+                M::POST,
+                &root,
+                &keyed(admin(), "submit"),
+                recover(4),
+                200
+            )
+            .await,
+            receipt
+        );
+        assert_eq!(
+            expect(
+                &app,
+                M::POST,
+                &root,
+                &keyed(proxy(), "prepare"),
+                prepared.clone(),
+                200
+            )
+            .await,
+            accepted
+        );
+        if !recorded {
+            let h = if round == 1 { admin() } else { proxy() };
+            let ack = expect(
+                &app,
+                M::POST,
+                &root,
+                &keyed(h, "reconcile"),
+                recover(6),
+                200,
+            )
+            .await;
+            assert_eq!(ack["revision"], 7);
+            assert_eq!(reconciled.get_or_insert(ack.clone()), &ack);
+        }
+        let snapshot = expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await;
+        let current = &snapshot["workflows"]["effects"][0];
+        assert_eq!(current["phase"], "confirmed");
+        assert_eq!(current["funding"], item["funding"]);
+        assert_eq!(current["binding"], item["binding"]);
+        assert_eq!(current["attempts"][0], *lease);
+        assert_eq!(
+            current["attempts"].as_array().unwrap().len(),
+            if recorded { 1 } else { 2 }
+        );
+        if !recorded {
+            assert_eq!(current["attempts"][1]["generation"], 7);
+            assert_eq!(current["attempts"][1]["armed"], count == 0);
+        }
+        assert_eq!(original.get_or_insert(current.clone()), current);
+        let delivered = service_record(&app, 1).await;
+        if proof.is_null() {
+            proof = delivered.clone();
+        }
+        assert_eq!(delivered, proof);
+        assert_eq!(current["proofs"], json!([proof]));
+        assert_eq!(current["binding"], proof["binding"]);
+        sends += sent_commands(&writes);
+        assert_eq!(sends, 1);
+        let revision = snapshot["revision"].as_i64().unwrap();
+        assert_eq!(
+            expect(
+                &app,
+                M::POST,
+                &root,
+                &keyed(admin(), "duplicate"),
+                recover(revision),
+                409
+            )
+            .await["error"],
+            "effect_unavailable"
+        );
+        assert_eq!(
+            expect(&app, M::POST, &budget, &admin(), extra.clone(), 409).await["error"],
+            "budget_limit"
+        );
+        let after = expect(&app, M::GET, &month, &proxy(), Value::Null, 200).await;
+        assert_eq!(after["receipts"], book["receipts"]);
+        assert_eq!(after["revision"], 4);
+        assert!(after.get("protectedEffects").is_none());
+        println!("{at:?} recovery={round} rev={revision} delivered=1 insert_commands={sends} proof={proof} hold={} extra41=409",after["receipts"][3]);
+        if round == 2 {
+            let invoice = expect(&app, M::POST, &budget, &admin(), settle.clone(), 200).await;
+            assert_eq!(invoice["balance"]["held"], 90);
+            assert_eq!(
+                expect(&app, M::POST, &budget, &proxy(), settle.clone(), 200).await,
+                invoice
+            );
+            let closed = expect(&app, M::GET, &month, &admin(), Value::Null, 200).await;
+            assert_eq!(closed["revision"], 5);
+            assert_eq!(closed["receipts"][4], invoice);
+            assert_eq!(service_record(&app, 1).await, proof);
+            println!("{at:?} settled once {invoice}");
+            app.store.db.drop().await.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI"]
+async fn blueprint_funded_four_interruptions() {
+    tokio::join!(
+        Box::pin(interrupt_funded(Cut::BeforeSend)),
+        Box::pin(interrupt_funded(Cut::BeforeReply)),
+        Box::pin(interrupt_funded(Cut::BeforeRecord)),
+        Box::pin(interrupt_funded(Cut::AfterRecord)),
+    );
+}
+
+async fn funded_order(scenario: &str) {
+    let (app, _provider, _, _, _, _) = bound(funded_uri()).await;
+    let admin = || browser(&app, ACCOUNT, Some("g".into()));
+    let root = format!("/api/v1/companies/{ORG}/blueprint");
+    let budget = format!("/api/v1/companies/{ORG}/budget");
+    let blind = matches!(scenario, "blind" | "race");
+    let (prepared, accepted, settle, _) = prepare_funded(&app, blind, 0).await;
     if blind || scenario == "settled" {
         let send = call(&app, M::POST, &root, keyed(proxy(), "submit"), recover(4));
         let release = call(&app, M::POST, &budget, admin(), settle);
@@ -4927,6 +5167,26 @@ async fn blueprint_quality_stops_bad_release_and_checks_actual_restore() {
     save(4, evaluation(4, false, false), peer(), 200).await;
     save(5, reserve(4, "root", None, 40), audit(), 200).await;
     let child = reserve(4, "child", Some("root"), 30);
+    let states = app.store.durable_collection("orbitLifecycle");
+    let gate = doc! {"issuer":ISSUER,"organization":ORG,"year":0_i64};
+    states
+        .insert_one(doc! {"_id":&gate,"records":{"mode":"paused","resumed":0_i64}})
+        .await
+        .unwrap();
+    let denied = save(6, child.clone(), peer(), 409).await;
+    assert_eq!(denied["error"], "company_paused");
+    assert_eq!(
+        save(5, reserve(4, "root", None, 40), peer(), 200).await["revision"],
+        6
+    );
+    assert_eq!(
+        states
+            .update_one(doc! {"_id":gate}, doc! {"$set":{"records.mode":"active"}})
+            .await
+            .unwrap()
+            .modified_count,
+        1
+    );
     assert_eq!(
         save(6, child.clone(), peer(), 200).await,
         save(6, child.clone(), audit(), 200).await
@@ -5142,6 +5402,1005 @@ async fn blueprint_incident_three_impacts_verify_independent_correction() {
     let again = expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await;
     assert_eq!(again["cases"][0]["closed"], false);
     assert_eq!(again["cases"][0]["healthy"], false);
+
+    for h in [web(), proxy()] {
+        expect(&app, M::GET, &url.replace(ORG, OTHER), &h, Value::Null, 404).await;
+    }
+    for h in [HeaderMap::new(), proxy_until(now() - 120)] {
+        expect(&app, M::GET, &url, &h, Value::Null, 401).await;
+    }
+    *role.lock().unwrap() = "viewer";
+    for h in [web(), proxy()] {
+        expect(&app, M::GET, &url, &h, Value::Null, 403).await;
+    }
+}
+
+async fn lifecycle_vote(app: &App, org: &str, text: String) -> i64 {
+    let gov = format!("/api/v1/companies/{org}/blueprint/governance");
+    let h = browser(app, ACCOUNT, Some("g".into()));
+    let r = expect(app, M::GET, &gov, &h, Value::Null, 200).await["revision"]
+        .as_i64()
+        .unwrap();
+    let motion = r + 1;
+    for (n, action) in [
+        json!({"kind":"convene","base":4,"opens":0,"closes":now()+600,"written":true,"proposal":{"kind":"mandate","action":"lifecycle","executor":CHECK,"text":text}}),
+        json!({"kind":"vote","motion":motion,"principal":ACCOUNT,"choice":"yes"}),
+        json!({"kind":"conclude","motion":motion})
+    ].into_iter().enumerate() {
+        expect(app,M::POST,&gov,&keyed(proxy(),&format!("vote-{motion}-{n}")),json!({"expectedRevision":r+n as i64,"action":action}),200).await;
+    }
+    motion
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_budget_ordinary_server_preserves_monthly_cas() {
+    first_budget_pause(std::env::var("TEST_MONGODB_URI").unwrap(), false).await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn blueprint_budget_first_pause_conflicts_with_inflight_reserve() {
+    first_budget_pause(
+        std::env::var("TEST_MONGODB_STREAM_URI")
+            .or_else(|_| std::env::var("TEST_MONGODB_URI"))
+            .unwrap(),
+        true,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn blueprint_pause_orders_local_delivery() {
+    tokio::join!(
+        Box::pin(pause_during_effect(Cut::BeforeSend, false)),
+        Box::pin(pause_during_effect(Cut::BeforeSend, true)),
+        Box::pin(pause_during_effect(Cut::BeforeCommit, false)),
+        Box::pin(pause_during_effect(Cut::BeforeReply, false)),
+    );
+}
+
+async fn pause_during_effect(at: Cut, blind: bool) {
+    use tokio::time::{sleep, timeout, Duration};
+    let (app, _provider, _, _, writes, _) = bound(funded_uri()).await;
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let root = format!("/api/v1/companies/{ORG}/blueprint");
+    let budget = format!("/api/v1/companies/{ORG}/budget");
+    let month = format!("{budget}?period=202701");
+    let path = format!("{root}/lifecycle");
+    let scope = if blind {
+        "simulate_blind"
+    } else {
+        "simulate_order"
+    };
+    let mut charter = crate::blueprint::lifecycle_tests::mandates(TWO);
+    let drills = crate::blueprint::incident_tests::mandates();
+    let article = drills["articles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["key"] == scope)
+        .unwrap();
+    charter["articles"]
+        .as_array_mut()
+        .unwrap()
+        .push(article.clone());
+    let mut rule = drills["controls"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["action"] == scope)
+        .unwrap()
+        .clone();
+    rule["grants"][0]["objects"] = json!(["order"]);
+    charter["controls"]["rules"]
+        .as_array_mut()
+        .unwrap()
+        .push(rule);
+    annual_foundation(&app, charter).await;
+    let motion = lifecycle_vote(&app, ORG, "2027 0 Pause".into()).await;
+    let (prepared, accepted, settle, mut extra) = prepare_funded(&app, blind, 7).await;
+    let permit = json!({"expectedRevision":accepted["revision"],"edition":4,"need":{"scope":scope},"action":{"kind":"process","action":scope,"grant":"operator","entries":[{"object":"order","amountMinor":70,"run":accepted["instance"]}]}});
+    let permit = expect(
+        &app,
+        M::POST,
+        &format!("{root}/controls"),
+        &keyed(web(), "operator"),
+        permit,
+        200,
+    )
+    .await;
+    let before = permit["revision"].as_i64().unwrap();
+    let original = expect(&app, M::GET, &month, &web(), Value::Null, 200).await;
+    let mark = Arc::new(Interruption {
+        at,
+        reached: Default::default(),
+        resume: Default::default(),
+    });
+    let send = INTERRUPT.scope(
+        mark.clone(),
+        call(
+            &app,
+            M::POST,
+            &root,
+            keyed(proxy(), "submit"),
+            recover(before),
+        ),
+    );
+    let stop = || {
+        let cmd = json!({"year":2027,"edition":4,"expectedRevision":0,"action":{"kind":"decide","motion":motion,"directive":"pause"}});
+        let executor = browser(&app, CHECK, Some("check".into()));
+        call(&app, M::POST, &path, keyed(executor, "first-stop"), cmd)
+    };
+    let pause = async {
+        mark.reached.notified().await;
+        let (status, _, stop) = stop().await;
+        if at == Cut::BeforeCommit {
+            assert!(
+                matches!(
+                    status,
+                    StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE
+                ),
+                "{stop}"
+            );
+            assert_eq!(sent_commands(&writes), 1);
+            service_record(&app, 0).await;
+            assert_eq!(
+                app.store
+                    .durable_collection("orbitLifecycle")
+                    .count_documents(doc! {})
+                    .await
+                    .unwrap(),
+                0
+            );
+            println!("{scope} {at:?} pause={status} {stop} staged=1 visible=0 decisions=0");
+            return;
+        }
+        assert_eq!(status, 200, "{stop}");
+        assert_eq!(stop["revision"], 1);
+        let view = expect(
+            &app,
+            M::GET,
+            &format!("{path}?year=2027"),
+            &proxy(),
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(view["mode"], "paused");
+        assert_eq!(view["revision"], 1);
+        for reason in ["reservation", "effect_pending"] {
+            assert!(view["blockers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["reason"] == reason));
+        }
+        let count = app
+            .store
+            .durable_collection("orbitSyntheticDeliveries")
+            .count_documents(doc! {})
+            .await
+            .unwrap();
+        println!(
+            "{scope} {at:?} pause confirmed {stop} mode={} delivered={count} blockers={}",
+            view["mode"], view["blockers"]
+        );
+        assert_eq!(count, u64::from(at == Cut::BeforeReply));
+    };
+    let receipt = timeout(Duration::from_secs(15), async {
+        tokio::pin!(send);
+        tokio::select! {
+            _=pause=>(),
+            r=&mut send=>panic!("{at:?} request returned early {} {}",r.0,r.2),
+        }
+        if at == Cut::BeforeReply {
+            return None;
+        }
+        mark.resume.notify_one();
+        let (status, _, receipt) = send.await;
+        assert_eq!(status, 200, "{receipt}");
+        Some(receipt)
+    })
+    .await
+    .unwrap();
+    let replay = expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(web(), "submit"),
+        recover(before),
+        200,
+    )
+    .await;
+    if let Some(r) = receipt {
+        assert_eq!(replay, r);
+    }
+    assert_eq!(replay["revision"], before + 1);
+    assert_eq!(
+        accepted,
+        expect(
+            &app,
+            M::POST,
+            &root,
+            &keyed(proxy(), "prepare"),
+            prepared,
+            200
+        )
+        .await
+    );
+    let snapshot = expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await;
+    let effect = &snapshot["workflows"]["effects"][0];
+    let first = expect(&app, M::GET, &month, &web(), Value::Null, 200).await;
+    if at == Cut::BeforeCommit {
+        let proof = service_record(&app, 1).await;
+        assert_eq!(effect["phase"], "confirmed");
+        assert_eq!(effect["proofs"], json!([proof]));
+        assert_eq!(first, original);
+        let (status, _, decision) = stop().await;
+        assert_eq!(status, 200, "{decision}");
+        assert_eq!(decision["revision"], 1);
+        let view = expect(
+            &app,
+            M::GET,
+            &format!("{path}?year=2027"),
+            &proxy(),
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(view["mode"], "paused");
+        assert_eq!(view["history"].as_array().unwrap().len(), 1);
+        // The original was committed before the pause. An independent reversal
+        // still requires a verified prior effect and settlement stays separate.
+        let reverse = flow_change(
+            snapshot["revision"].as_i64().unwrap(),
+            json!({"kind":"effect","request":{"kind":"compensate","key":"order-7","reason":"cancel"}}),
+        );
+        let undo = expect(&app, M::POST, &root, &keyed(web(), "undo"), reverse, 200).await;
+        expect(&app, M::POST, &budget, &web(), settle.clone(), 409).await;
+        let recover = recover(undo["revision"].as_i64().unwrap());
+        for h in [proxy(), web()] {
+            expect(
+                &app,
+                M::POST,
+                &root,
+                &keyed(h, "repair"),
+                recover.clone(),
+                200,
+            )
+            .await;
+        }
+        let state = expect(&app, M::GET, &root, &web(), Value::Null, 200).await;
+        let reversed = &state["workflows"]["effects"][0];
+        assert_eq!(reversed["phase"], "reversed");
+        assert_eq!(reversed["proofs"][0], proof);
+        assert_eq!(reversed["proofs"][1]["previous"], proof["reference"]);
+        assert_eq!(sent_commands(&writes), 2);
+        assert_eq!(
+            app.store
+                .durable_collection("orbitSyntheticDeliveries")
+                .count_documents(doc! {})
+                .await
+                .unwrap(),
+            2
+        );
+        let invoice = expect(&app, M::POST, &budget, &proxy(), settle, 200).await;
+        assert_eq!(invoice["balance"]["held"], 90);
+        println!("{scope} {at:?} pause retry={decision} delivered=1 reversed=1 proofs={} settled={invoice}",reversed["proofs"]);
+        app.store.db.drop().await.unwrap();
+        return;
+    }
+    let delivered = app
+        .store
+        .durable_collection("orbitSyntheticDeliveries")
+        .count_documents(doc! {})
+        .await
+        .unwrap();
+    println!("{scope} {at:?} after pause submit={replay} phase={} delivered={delivered} inserts={} held={} protected={}",effect["phase"],sent_commands(&writes),first["receipts"][3]["balance"]["held"],first["protectedEffects"]);
+    let sent = at == Cut::BeforeReply;
+    let proof = service_record(&app, u64::from(sent)).await;
+    assert_eq!(effect["phase"], if blind { "frozen" } else { "checking" });
+    assert_eq!(effect["attempts"][0]["armed"], true);
+    assert_eq!(effect["proofs"], json!([]));
+    assert_eq!(first["protectedEffects"], json!(["matching"]));
+    assert_eq!(first["receipts"], original["receipts"]);
+    extra["entry"]["command"]["amount"] = json!(1);
+    assert_eq!(
+        expect(&app, M::POST, &budget, &proxy(), extra, 409).await["error"],
+        "company_paused"
+    );
+    let reserve = json!({"issuer":ISSUER,"subject":ACCOUNT,"entry":first["receipts"][3]["entry"]});
+    assert_eq!(
+        expect(&app, M::POST, &budget, &web(), reserve, 200).await,
+        first["receipts"][3]
+    );
+    assert_eq!(
+        expect(&app, M::POST, &budget, &web(), settle.clone(), 409).await["error"],
+        "budget_effect_pending"
+    );
+    let until = effect["attempts"][0]["until"].as_u64().unwrap();
+    if !blind {
+        sleep(Duration::from_secs(until.saturating_sub(now()) + 1)).await;
+    }
+    let retry = recover(snapshot["revision"].as_i64().unwrap());
+    for h in [web(), proxy()] {
+        expect(
+            &app,
+            M::POST,
+            &root,
+            &keyed(h, "check"),
+            retry.clone(),
+            if blind { 409 } else { 200 },
+        )
+        .await;
+    }
+    let after = expect(&app, M::GET, &root, &web(), Value::Null, 200).await;
+    let last = &after["workflows"]["effects"][0];
+    let book = expect(&app, M::GET, &month, &proxy(), Value::Null, 200).await;
+    assert_eq!(service_record(&app, delivered).await, proof);
+    assert_eq!(sent_commands(&writes), usize::from(sent));
+    assert_eq!(book["receipts"], original["receipts"]);
+    assert_eq!(book["receipts"][3]["balance"]["held"], 160);
+    if sent {
+        assert_eq!(last["phase"], "confirmed");
+        assert_eq!(last["proofs"], json!([proof]));
+        assert!(book.get("protectedEffects").is_none());
+        let invoice = expect(&app, M::POST, &budget, &proxy(), settle, 200).await;
+        assert_eq!(invoice["balance"]["held"], 90);
+    } else {
+        assert_eq!(last["phase"], effect["phase"]);
+        assert_eq!(last["proofs"], json!([]));
+        assert_eq!(first, book);
+        expect(&app, M::POST, &budget, &proxy(), settle, 409).await;
+    }
+    println!("{scope} {at:?} paused recovery phase={} delivered={delivered} held={} protected={} extra1=409 proof={proof}",last["phase"],book["receipts"][3]["balance"]["held"],book["protectedEffects"]);
+    app.store.db.drop().await.unwrap();
+}
+
+async fn first_budget_pause(uri: String, require_replica: bool) {
+    let (app, _provider, ..) = bound(uri).await;
+    let hello = app.store.db.run_command(doc! {"hello":1}).await.unwrap();
+    let replica = hello.get_str("setName").is_ok();
+    assert!(!require_replica || replica);
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let path = format!("/api/v1/companies/{ORG}/blueprint/lifecycle");
+    let url = format!("{path}?year=2027");
+    let b = format!("/api/v1/companies/{ORG}/budget");
+    let month = format!("{b}?period=202701");
+    let money = |key: &str, command: Value| json!({"issuer":ISSUER,"subject":ACCOUNT,"entry":{"period":202701,"key":key,"command":command}});
+    let reserve = |key: &str| {
+        money(
+            key,
+            json!({"kind":"reserve","scope":{"root":"root","department":"ops","project":"orders","employee":"alpha"},"amount":10}),
+        )
+    };
+    let lifecycle = app.store.durable_collection("orbitLifecycle");
+    expect(&app,M::POST,&b,&web(),money("caps",json!({"kind":"open","currency":"USD","limits":{"company":100,"project":100,"department":100,"employee":100,"root":100}})),200).await;
+    let original = expect(&app, M::POST, &b, &proxy(), reserve("old"), 200).await;
+    assert_eq!(lifecycle.count_documents(doc! {}).await.unwrap(), 0);
+    assert_eq!(
+        app.store
+            .durable_collection("orbitBlueprints")
+            .count_documents(doc! {})
+            .await
+            .unwrap(),
+        0
+    );
+    annual_foundation(&app, crate::blueprint::lifecycle_tests::mandates(TWO)).await;
+    let motion = lifecycle_vote(&app, ORG, "2027 0 Pause".into()).await;
+    let cmd = json!({"year":2027,"edition":4,"expectedRevision":0,"action":{"kind":"decide","motion":motion,"directive":"pause"}});
+    let execute = || {
+        call(
+            &app,
+            M::POST,
+            &path,
+            keyed(browser(&app, CHECK, Some("check".into())), "first-stop"),
+            cmd.clone(),
+        )
+    };
+    if !replica {
+        let failed = execute().await;
+        assert_eq!(failed.0, StatusCode::SERVICE_UNAVAILABLE);
+        let view = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
+        assert_eq!(view["revision"], 0);
+        assert_eq!(view["history"], json!([]));
+        assert_eq!(lifecycle.count_documents(doc! {}).await.unwrap(), 0);
+        println!(
+            "standalone budget r2, pause HTTP {} {}, no decision recorded",
+            failed.0, failed.2
+        );
+    } else {
+        // With no prior decision a read of the missing record cannot order a
+        // concurrent insert. Hold the real fence until the first pause loses.
+        let admin = crate::companies::authorize(
+            &app,
+            &web(),
+            &M::POST,
+            ORG,
+            crate::companies::CompanyAction::Manage,
+        )
+        .await
+        .unwrap();
+        let mut txn = app.store.db.client().start_session().await.unwrap();
+        txn.start_transaction().await.unwrap();
+        crate::blueprint::guard_operating(&app, &admin, &mut txn)
+            .await
+            .unwrap();
+        let conflict = execute().await;
+        assert!(
+            matches!(
+                conflict.0,
+                StatusCode::SERVICE_UNAVAILABLE | StatusCode::CONFLICT
+            ),
+            "{}",
+            conflict.2
+        );
+        txn.commit_transaction().await.unwrap();
+        assert_eq!(lifecycle.count_documents(doc! {}).await.unwrap(), 0);
+        println!(
+            "first pause during guard HTTP {} {}, no empty state committed",
+            conflict.0, conflict.2
+        );
+        let race = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+        let late = crate::budget::BEFORE_GUARD.scope(
+            race.clone(),
+            call(&app, M::POST, &b, web(), reserve("stale-txn")),
+        );
+        let stop = async {
+            race.0.notified().await;
+            assert_eq!(lifecycle.count_documents(doc! {}).await.unwrap(), 0);
+            let r = execute().await;
+            assert_eq!(r.0, StatusCode::OK, "{}", r.2);
+            assert_eq!(r.2["revision"], 1);
+            let check = expect(&app, M::GET, &month, &proxy(), Value::Null, 200).await;
+            assert_eq!(check["revision"], 2);
+            race.1.notify_one();
+        };
+        let (rejected, ()) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+            tokio::join!(late, stop)
+        })
+        .await
+        .unwrap();
+        assert_eq!(rejected.0, StatusCode::CONFLICT, "{}", rejected.2);
+        let view = expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await;
+        assert_eq!(view["revision"], 1);
+        assert_eq!(view["mode"], "paused");
+        assert_eq!(view["history"].as_array().unwrap().len(), 1);
+        assert!(view["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["reason"] == "reservation"));
+        println!("replica first pause r1, previously staged uncommitted reserve HTTP {} {}, initial hold blocks exit",rejected.0,rejected.2);
+    }
+    assert_eq!(
+        original,
+        expect(&app, M::POST, &b, &web(), reserve("old"), 200).await
+    );
+    assert_eq!(
+        expect(&app, M::GET, &month, &proxy(), Value::Null, 200).await["revision"],
+        2
+    );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_subscription_usage_without_signed_period_is_blocked() {
+    let (app, _p, ..) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let url = format!("/api/v1/companies/{ORG}/blueprint/sales");
+    let cmd = json!({"expectedRevision":0,"action":{"kind":"subscription","order":7,"step":{"kind":"usage","event":"event01","occurred":now(),"units":5,"evidence":"meter"}}});
+    let (status, _, value) = call(&app, M::POST, &url, keyed(proxy(), "no-period"), cmd).await;
+    app.store.db.drop().await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{value}");
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_subscription_signed_daily_cycle_reconciles_across_clients() {
+    use crate::blueprint::decision_tests::{row, table_graph};
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let (app, _p, _r, seller, buyer) = signed_sales().await;
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let root = format!("/api/v1/companies/{ORG}/blueprint");
+    let url = format!("{root}/sales");
+    let mut graph = table_graph(json!([row("permit", "permit")]));
+    graph["nodes"][0]["action"]["table"]["action"] = json!("quote");
+    expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(web(), "draft"),
+        flow_change(0, json!({"kind":"save","graph":graph})),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(proxy(), "publish"),
+        flow_change(1, json!({"kind":"publish","draft":1})),
+        200,
+    )
+    .await;
+    let rate = |sku: &str, price| json!({"sku":sku,"unit":"day","price":price,"floor":0,"taxBps":0,"discountLimitBps":0});
+    let catalog = json!({"expectedRevision":2,"action":{"kind":"publish","source":"tariff","currency":"USD","rates":[rate("basic",10),rate("pro",20),rate("meter",3)]}});
+    expect(&app, M::POST, &url, &keyed(web(), "rates"), catalog, 200).await;
+    let line =
+        |sku: &str| json!({"sku":sku,"mode":"recurring","quantity":1,"periods":15,"discountBps":0});
+    let start = (now() / 86400 + 2) * 86400;
+    let terms = json!({"agreement":"metered","kind":"initial","catalog":3,"policy":2,"customer":"buyer","sellerSigner":"seller","buyerSigner":"buyer-sign","scope":"service","obligation":"monthly access","capacity":"licensed","delivery":start+31*86400,"expires":start-600,"lines":[line("basic"),line("pro")],"subscription":{"start":start,"trialDays":1,"graceDays":2,"meterSku":"meter","retentionDays":30,"autoRenew":true}});
+    let proposal = json!({"expectedRevision":3,"action":{"kind":"propose","terms":terms}});
+    let mut bad = proposal.clone();
+    bad["action"]["terms"]["lines"][1]["periods"] = json!(16);
+    expect(&app, M::POST, &url, &keyed(proxy(), "overflow"), bad, 409).await;
+    expect(
+        &app,
+        M::POST,
+        &url,
+        &keyed(proxy(), "proposal"),
+        proposal,
+        200,
+    )
+    .await;
+    let snapshot = expect(&app, M::GET, &root, &web(), Value::Null, 200).await;
+    assert_eq!(snapshot["subscriptions"], json!([]));
+    let text = snapshot["sales"]["quotes"][0]["payload"]
+        .as_str()
+        .unwrap()
+        .as_bytes();
+    let signed = json!({"expectedRevision":4,"action":{"kind":"execute","quote":4,"seller":STANDARD.encode(seller.sign(text).as_ref()),"buyer":STANDARD.encode(buyer.sign(text).as_ref())}});
+    expect(&app, M::POST, &url, &keyed(web(), "signed"), signed, 200).await;
+    let cycle = expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await;
+    let plan = &cycle["subscriptions"][0];
+    assert_eq!(plan["status"], "upcoming");
+    assert_eq!(plan["base"], 450);
+    assert_eq!(plan["renewalConsent"], true);
+    assert_eq!(plan["periods"][0]["until"], plan["periods"][1]["from"]);
+    let step = |op: Value| json!({"expectedRevision":5,"action":{"kind":"subscription","order":5,"step":op}});
+    let meter =
+        step(json!({"kind":"usage","event":"first","occurred":start,"units":6,"evidence":"meter"}));
+    expect(&app, M::POST, &url, &keyed(web(), "trial"), meter, 409).await;
+    let states = app.store.durable_collection("orbitLifecycle");
+    states.insert_one(doc! {"_id":{"issuer":ISSUER,"organization":ORG,"year":0_i64},"records":{"mode":"paused","resumed":0_i64}}).await.unwrap();
+    let again = json!({"expectedRevision":4,"action":{"kind":"execute","quote":4,"seller":STANDARD.encode(seller.sign(text).as_ref()),"buyer":STANDARD.encode(buyer.sign(text).as_ref())}});
+    let replay = expect(&app, M::POST, &url, &keyed(proxy(), "signed"), again, 200).await;
+    assert_eq!(replay["revision"], 5);
+    for action in [
+        json!({"kind":"assign","order":5,"workflow":4}),
+        json!({"kind":"deliver","order":5,"step":{"kind":"start","item":"first","workflow":4}}),
+        json!({"kind":"subscription","order":5,"step":{"kind":"usage","event":"now","occurred":now(),"units":1,"evidence":"manual"}}),
+    ] {
+        let v = expect(
+            &app,
+            M::POST,
+            &url,
+            &keyed(web(), "blocked"),
+            json!({"expectedRevision":5,"action":action}),
+            409,
+        )
+        .await;
+        assert_eq!(v["error"], "company_paused");
+    }
+    let cancel = step(json!({"kind":"cancel","evidence":"signed instruction"}));
+    let reply = expect(
+        &app,
+        M::POST,
+        &url,
+        &keyed(web(), "cancel"),
+        cancel.clone(),
+        200,
+    )
+    .await;
+    assert_eq!(
+        reply,
+        expect(&app, M::POST, &url, &keyed(proxy(), "cancel"), cancel, 200).await
+    );
+    let v = expect(&app, M::GET, &root, &web(), Value::Null, 200).await;
+    assert_eq!(v["subscriptions"][0]["renewalConsent"], false);
+    assert_eq!(v["services"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        v,
+        expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await
+    );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
+    use crate::blueprint::lifecycle_tests::*;
+    let (app, _p, role, _, _, _) = bound(
+        std::env::var("TEST_MONGODB_STREAM_URI")
+            .or_else(|_| std::env::var("TEST_MONGODB_URI"))
+            .unwrap(),
+    )
+    .await;
+    let path = annual_path(&app, "getOrbitLifecycle", "commitOrbitLifecycle", None).await;
+    let url = format!("{path}?year=2027");
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let audit = || browser(&app, REVIEWER, Some("review".into()));
+    let peer = || proxy_as(REVIEWER, now() + 60);
+    let cmd = |rev: i64, action: Value| json!({"year":2027,"edition":4,"expectedRevision":rev,"action":action});
+    for h in [web(), proxy()] {
+        expect(&app, M::GET, &url, &h, Value::Null, 403).await;
+    }
+    annual_foundation(&app, mandates(TWO)).await;
+
+    let executor = || browser(&app, CHECK, Some("check".into()));
+    let api = expect(
+        &app,
+        M::GET,
+        "/api/nyxid/openapi.json",
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    let relation = api["paths"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, v)| v["get"]["operationId"] == "getOrbitRelationship")
+        .unwrap()
+        .0
+        .replace("{organization}", ORG);
+    let relationship = format!("{relation}?year=2027&counterparty={TWO}");
+    for h in [proxy(), web()] {
+        expect(&app, M::GET, &relationship, &h, Value::Null, 404).await;
+    }
+    expect(
+        &app,
+        M::PUT,
+        &format!("/api/v1/companies/{TWO}/bindings/{OTHER}"),
+        &web(),
+        json!({"issuer":ISSUER,"subject":ACCOUNT,"name":"Private company"}),
+        200,
+    )
+    .await;
+    foundation_for(&app, TWO, mandates(ORG)).await;
+    let root = path.trim_end_matches("/lifecycle");
+    let pass = |org: &'static str, text: String| lifecycle_vote(&app, org, text);
+    let save = |rev: i64, action: Value, h: HeaderMap, status: u16| {
+        let c = cmd(rev, action);
+        let path = &path;
+        let app = &app;
+        async move {
+            expect(
+                app,
+                M::POST,
+                path,
+                &keyed(h, &format!("op{rev}")),
+                c,
+                status,
+            )
+            .await
+        }
+    };
+    for (revision, directive) in ["group", "split", "merge"].into_iter().enumerate() {
+        let revision = revision as i64;
+        for (org, other) in [(ORG, TWO), (TWO, ORG)] {
+            let name = match directive {
+                "group" => "Group",
+                "split" => "Split",
+                _ => "Merge",
+            };
+            let motion = pass(
+                org,
+                format!("2027 {revision} {name} {other} source destination shared 4102444800"),
+            )
+            .await;
+            let a = json!({"kind":"decide","motion":motion,"directive":directive,"terms":{"peer":other,"source":"source","destination":"destination","permit":"shared","until":4102444800_u64}});
+            if org == ORG {
+                let mut forged = a.clone();
+                forged["terms"]["permit"] = json!("broader");
+                save(revision, forged, executor(), 409).await;
+                save(revision, a.clone(), proxy(), 403).await;
+                save(revision, a.clone(), executor(), 200).await;
+                expect(&app, M::GET, &relationship, &web(), Value::Null, 404).await;
+            } else {
+                expect(
+                    &app,
+                    M::POST,
+                    &path.replace(ORG, TWO),
+                    &keyed(executor(), &format!("link-{revision}")),
+                    cmd(revision, a),
+                    200,
+                )
+                .await;
+            }
+        }
+        let shared = expect(&app, M::GET, &relationship, &web(), Value::Null, 200).await;
+        assert_eq!(
+            shared,
+            expect(&app, M::GET, &relationship, &proxy(), Value::Null, 200).await
+        );
+        assert_eq!(shared["directive"], directive);
+        assert!(!shared.to_string().contains("Private company"));
+        println!("lifecycle matched {shared}");
+    }
+    *role.lock().unwrap() = "peer-revoked";
+    for h in [web(), proxy()] {
+        expect(&app, M::GET, &relationship, &h, Value::Null, 404).await;
+    }
+    *role.lock().unwrap() = "admin";
+    let b = format!("/api/v1/companies/{ORG}/budget");
+    let money = |key: &str, command: Value| json!({"issuer":ISSUER,"subject":ACCOUNT,"entry":{"period":202701,"key":key,"command":command}});
+    let reserve = |key: &str| {
+        money(
+            key,
+            json!({"kind":"reserve","scope":{"root":"root","department":"ops","project":"orders","employee":"alpha"},"amount":10}),
+        )
+    };
+    expect(&app,M::POST,&b,&web(),money("caps",json!({"kind":"open","currency":"USD","limits":{"company":100,"project":100,"department":100,"employee":100,"root":100}})),200).await;
+    let first = expect(&app, M::POST, &b, &web(), reserve("old"), 200).await;
+    let pause = pass(ORG, "2027 3 Pause".into()).await;
+    let decision = |motion: i64, d: &str| json!({"kind":"decide","motion":motion,"directive":d});
+    let month = format!("{b}?period=202701");
+    let race = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    let late = crate::budget::BEFORE_POST.scope(
+        race.clone(),
+        call(&app, M::POST, &b, proxy(), reserve("late")),
+    );
+    let stop = async {
+        race.0.notified().await;
+        let r = save(3, decision(pause, "pause"), executor(), 200).await;
+        let paused = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
+        assert_eq!(paused["mode"], "paused");
+        let before = expect(&app, M::GET, &month, &proxy(), Value::Null, 200).await;
+        assert_eq!(before["revision"], 2);
+        assert_eq!(before["receipts"][1], first);
+        println!(
+            "before release pause={r} mode={} budget={} held={}",
+            paused["mode"], before["revision"], before["receipts"][1]["balance"]["held"]
+        );
+        race.1.notify_one();
+        r
+    };
+    let (late, r) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        tokio::join!(late, stop)
+    })
+    .await
+    .unwrap();
+    let after = expect(&app, M::GET, &month, &web(), Value::Null, 200).await;
+    println!(
+        "after release late reserve HTTP {} {}. Monthly readback {after}",
+        late.0, late.2
+    );
+    assert_eq!(late.0, StatusCode::CONFLICT);
+    assert_eq!(late.2["error"], "company_paused");
+    assert_eq!(after["revision"], 2);
+    assert_eq!(after["receipts"][1], first);
+    assert_eq!(r, save(3, decision(pause, "pause"), executor(), 200).await);
+    let blocked = crate::blueprint::admit_new(&app, ISSUER, ORG, None)
+        .await
+        .unwrap_err();
+    assert_eq!(blocked.1, "company_paused");
+    let dispatch = json!({"issuer":ISSUER,"subject":ACCOUNT,"workspaceId":"wsp_01j00000000000000000000000","key":"flow-job","chartVersion":1,"action":"create"});
+    let d = expect(
+        &app,
+        M::PUT,
+        &format!("/api/v1/companies/{ORG}/dispatches"),
+        &web(),
+        dispatch,
+        409,
+    )
+    .await;
+    assert_eq!(d["error"], "company_paused");
+    assert_eq!(
+        app.store
+            .dispatches()
+            .await
+            .unwrap()
+            .count_documents(doc! {})
+            .await
+            .unwrap(),
+        0
+    );
+    crate::blueprint::admit_new(&app, ISSUER, TWO, None)
+        .await
+        .unwrap();
+    for h in [web(), proxy()] {
+        expect(&app, M::POST, &b, &h, reserve("new"), 409).await;
+    }
+    for h in [web(), proxy()] {
+        let mut altered = reserve("old");
+        altered["entry"]["command"]["amount"] = json!(11);
+        assert_eq!(
+            expect(&app, M::POST, &b, &h, altered, 409).await["error"],
+            "budget_conflict"
+        );
+    }
+    assert_eq!(
+        first,
+        expect(&app, M::POST, &b, &proxy(), reserve("old"), 200).await
+    );
+    for (n,change) in [json!({"kind":"claimPlan","id":30,"claim":"test"}),json!({"kind":"flow","action":{"kind":"start","version":2,"key":"new","trigger":"manual","input":{"amountMinor":1,"values":{}}}})].into_iter().enumerate(){
+ let e=expect(&app,M::POST,root,&keyed(web(),&format!("stop-{n}")),json!({"expectedRevision":16,"change":change}),409).await;
+ assert_eq!(e["error"],"company_paused");
+ }
+    expect(&app, M::GET, &relationship, &proxy(), Value::Null, 404).await;
+    let resume = pass(ORG, "2027 4 Resume".into()).await;
+    save(4, decision(resume, "resume"), executor(), 200).await;
+    let active = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
+    let at = active["resumed"].as_u64().unwrap();
+    assert!(crate::blueprint::admit_new(&app, ISSUER, ORG, Some(at))
+        .await
+        .is_err());
+    crate::blueprint::admit_new(&app, ISSUER, ORG, Some(at + 1))
+        .await
+        .unwrap();
+    let raw = app.store.durable_collection("orbitLifecycle");
+    let tenant = doc! {"_id":{"issuer":ISSUER,"organization":ORG,"year":0_i64}};
+    let previous = raw.find_one(tenant.clone()).await.unwrap().unwrap();
+    let resumed = expect(&app, M::POST, &b, &proxy(), reserve("resumed"), 200).await;
+    assert_eq!(
+        previous,
+        raw.find_one(tenant.clone()).await.unwrap().unwrap()
+    );
+    let wind = pass(ORG, "2027 5 WindDown".into()).await;
+    let race = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    let inflight = crate::budget::BEFORE_GUARD.scope(
+        race.clone(),
+        call(&app, M::POST, &b, web(), reserve("late-exit")),
+    );
+    let stop = async {
+        race.0.notified().await;
+        save(5, decision(wind, "windDown"), executor(), 200).await;
+        let check = expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await;
+        assert_eq!(check["mode"], "windingDown");
+        assert!(check["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["reason"] == "reservation"));
+        race.1.notify_one();
+    };
+    let (rejected, ()) = tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        tokio::join!(inflight, stop)
+    })
+    .await
+    .unwrap();
+    assert_eq!(rejected.0, StatusCode::CONFLICT, "{}", rejected.2);
+    let after_exit = expect(&app, M::GET, &month, &proxy(), Value::Null, 200).await;
+    assert_eq!(after_exit["revision"], 3);
+    assert_eq!(after_exit["receipts"][2], resumed);
+    println!(
+        "wind-down r6, staged reserve HTTP {} {}, month r3 held 20",
+        rejected.0, rejected.2
+    );
+    let invoice = money(
+        "bill",
+        json!({"kind":"settle","reservation":"resumed","amount":8}),
+    );
+    let paid = expect(&app, M::POST, &b, &web(), invoice.clone(), 200).await;
+    assert_eq!(
+        paid,
+        expect(&app, M::POST, &b, &proxy(), invoice, 200).await
+    );
+    let credit = money(
+        "credit",
+        json!({"kind":"refund","invoice":"bill","amount":8}),
+    );
+    let refunded = expect(&app, M::POST, &b, &proxy(), credit.clone(), 200).await;
+    assert_eq!(
+        refunded["balance"],
+        json!({"held":10,"spent":0,"available":90})
+    );
+    assert_eq!(
+        refunded,
+        expect(&app, M::POST, &b, &web(), credit, 200).await
+    );
+    let staffing = app.store.durable_collection("companyStaffing");
+    let identity = doc! {"issuer":ISSUER,"organizationId":ORG,"workspaceId":"staffing-synthetic"};
+    staffing.insert_one(doc!{"_id":&identity,"appointments":[{"agentId":"synthetic"}],"duty":{"departed":[],"cases":[{"items":[{"owner":null,"evidence":null}]}]}}).await.unwrap();
+    let blocked = expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await;
+    assert!(blocked["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["reason"] == "handover"));
+    assert!(!blocked.to_string().contains("staffing-synthetic"));
+    assert_eq!(
+        staffing
+            .delete_one(doc! {"_id":identity})
+            .await
+            .unwrap()
+            .deleted_count,
+        1
+    );
+    let early = pass(ORG, "2027 6 Archive".into()).await;
+    save(6, decision(early, "archive"), executor(), 409).await;
+    let mut rev = 6;
+    for k in [
+        "orders",
+        "refunds",
+        "taxes",
+        "receivables",
+        "debts",
+        "access",
+        "assets",
+        "retention",
+    ] {
+        let line = json!({"kind":"file","key":k,"category":k,"owner":ACCOUNT,"source":format!("register_{k}"),"since":at-86400,"due":at+86400,"amount":0});
+        save(rev, line, web(), 200).await;
+        let ok = json!({"kind":"verify","key":k,"evidence":format!("local_{k}"),"retained":k=="retention"});
+        save(rev + 1, ok.clone(), proxy(), 403).await;
+        save(rev + 1, ok, if rev == 6 { audit() } else { peer() }, 200).await;
+        rev += 2;
+    }
+    let close = pass(ORG, format!("2027 {rev} Archive")).await;
+    save(rev, decision(close, "archive"), executor(), 409).await;
+    expect(
+        &app,
+        M::POST,
+        &b,
+        &web(),
+        money(
+            "settled",
+            json!({"kind":"settle","reservation":"old","amount":0}),
+        ),
+        200,
+    )
+    .await;
+    let archive = save(rev, decision(close, "archive"), executor(), 200).await;
+    assert_eq!(
+        archive,
+        save(rev, decision(close, "archive"), executor(), 200).await
+    );
+    assert_eq!(
+        first,
+        expect(&app, M::POST, &b, &proxy(), reserve("old"), 200).await
+    );
+    expect(&app, M::POST, &b, &web(), reserve("after-archive"), 409).await;
+    let final_book = expect(&app, M::GET, &month, &proxy(), Value::Null, 200).await;
+    assert_eq!(
+        final_book,
+        expect(&app, M::GET, &month, &web(), Value::Null, 200).await
+    );
+    assert_eq!(final_book["revision"], 6);
+    assert_eq!(
+        final_book["receipts"][5]["balance"],
+        json!({"held":0,"spent":0,"available":100})
+    );
+    println!("archived {archive}, original receipt visible, refunded and released {final_book}");
+    let view = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
+    assert_eq!(
+        view,
+        expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await
+    );
+    assert_eq!(view["mode"], "archived");
+    assert_eq!(view["inventory"].as_array().unwrap().len(), 8);
+    assert_eq!(view["blockers"], json!([]));
+    assert_eq!(view["inventory"][7]["retained"], true);
+    assert!(crate::blueprint::admit_new(&app, ISSUER, ORG, None)
+        .await
+        .is_err());
+    expect(
+        &app,
+        M::GET,
+        &format!("/api/v1/companies/{ORG}"),
+        &proxy(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(
+        expect(
+            &app,
+            M::GET,
+            &url.replace(ORG, TWO),
+            &web(),
+            Value::Null,
+            200
+        )
+        .await["mode"],
+        "active"
+    );
+    println!("lifecycle authorized view {view}");
 
     for h in [web(), proxy()] {
         expect(&app, M::GET, &url.replace(ORG, OTHER), &h, Value::Null, 404).await;

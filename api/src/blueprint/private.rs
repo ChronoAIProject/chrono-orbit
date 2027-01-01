@@ -27,8 +27,8 @@ impl Cabinet<'_> {
     fn tenant(&self) -> Document {
         doc! {"issuer":&self.member.issuer,"organization":&self.member.organization_id}
     }
-    // verus-boundary a1992c6238c753cd3f6ef0e114cbb30a53f0e882dcb40414b56b85ca1815e684 Appends the authorized year to the independent collection key.
-    fn id(&self) -> Document {
+    // verus-boundary 13ef114d613d1736c8b255478b8fcc447bf5b4237a456c3a4005d6e1671f212b Appends the authorized year to the independent collection key.
+    pub(super) fn id(&self) -> Document {
         let mut key = self.tenant();
         key.insert("year", i64::from(self.year));
         key

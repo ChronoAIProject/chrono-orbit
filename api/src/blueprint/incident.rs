@@ -450,12 +450,15 @@ impl IncidentBook {
         case.record(a, &cmd.action)
     }
 }
-// verus-boundary d52d1d571fb6599638d4b6f92081b1e38f2ceb4d7dda404d775e4c029b89563e Queries all fiscal years in the exact tenant for outstanding containment orders before a new synthetic external delivery.
+// verus-boundary 6e9858e53b3117b610d6c85139ebfbd302e1fbd30e6ae3112699bdadcd0bae17 Queries all fiscal years in the exact tenant for outstanding containment orders before a new synthetic external delivery.
 pub(super) async fn admit_effect(
     ledger: &super::Ledger<'_>,
     item: &super::EffectIntent,
     step: super::EffectStep,
 ) -> Outcome<()> {
+    if step == super::EffectStep::Original && !ledger.operating(None).await? {
+        return Err(Failure::Conflict("company_paused"));
+    }
     use futures_util::TryStreamExt;
     use mongodb::bson::doc;
     let mut cursor = ledger

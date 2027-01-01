@@ -431,3 +431,91 @@ async fn procurement_stale_transaction_snapshot_cannot_spend_after_revocation() 
     assert_eq!(b["revision"], 1);
     app.store.db.drop().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn procurement_pause_after_preflight_cannot_increase_reserved_funds() {
+    let server = authority(Arc::new(Mutex::new(Authority {
+        peer_admin: true,
+        ..Default::default()
+    })))
+    .await;
+    let db = format!("late_buy_{}", ObjectId::new());
+    let app = transaction_replica(&server, &db).await;
+    let other = transaction_replica(&server, &db).await;
+    let h = login(&app, FOUNDER).await;
+    let g = login(&other, GUEST).await;
+    let (path, run) = prepare(&app, &h, &g).await;
+    let monthly = format!("{DIRECTORY}/{A}/budget?period=202701");
+    let before = expect(&app, M::GET, &monthly, &h, Value::Null, 200).await;
+    let issue = op(
+        3,
+        GUEST,
+        json!({"kind":"approve","order":"press","run":run}),
+    );
+    let race = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    let late = crate::companies::procurement::BEFORE_PURCHASE.scope(
+        race.clone(),
+        call(&other, M::POST, &path, g.clone(), issue.clone()),
+    );
+    let gates = app.store.durable_collection("orbitLifecycle");
+    let key = doc! {"issuer":ISSUER,"organization":A,"year":0_i64};
+    let paused = doc! {"_id":&key,"revision":1_i64,"records":{"mode":"paused","resumed":0_i64}};
+    tokio::pin!(late);
+    tokio::select! {
+        _ = race.0.notified()=>{},
+        result = &mut late=>panic!("purchase finished before commit {result:?}"),
+    }
+    gates.insert_one(paused.clone()).await.unwrap();
+    assert_eq!(
+        before,
+        expect(&app, M::GET, &monthly, &h, Value::Null, 200).await
+    );
+    race.1.notify_one();
+    let (code, _, err) = late.await;
+    assert_eq!(code, StatusCode::CONFLICT, "{err}");
+    assert_eq!(err["error"], "company_paused");
+    assert_eq!(
+        expect(&app, M::GET, &path, &h, Value::Null, 200).await["revision"],
+        3
+    );
+    assert_eq!(
+        before,
+        expect(&app, M::GET, &monthly, &h, Value::Null, 200).await
+    );
+    assert_eq!(
+        gates.find_one(doc! {"_id":&key}).await.unwrap(),
+        Some(paused)
+    );
+    gates
+        .update_one(doc! {"_id":&key}, doc! {"$set":{"records.mode":"active"}})
+        .await
+        .unwrap();
+    let original = expect(&other, M::POST, &path, &g, issue.clone(), 200).await;
+    assert_eq!(original["heldMinor"], 1000);
+    gates
+        .update_one(doc! {"_id":&key}, doc! {"$set":{"records.mode":"paused"}})
+        .await
+        .unwrap();
+    assert_eq!(original, expect(&app, M::POST, &path, &g, issue, 200).await);
+    let arrive = op(
+        4,
+        GUEST,
+        json!({"kind":"receive","order":"press","reference":"new-load","quantity":80,"accepted":80}),
+    );
+    let received = expect(&app, M::POST, &path, &g, arrive, 200).await;
+    assert_eq!(received["heldMinor"], 1000);
+    let cancel = op(
+        5,
+        FOUNDER,
+        json!({"kind":"cancel","order":"press","reason":"cancel remainder"}),
+    );
+    let reduced = expect(&app, M::POST, &path, &h, cancel, 200).await;
+    assert_eq!(reduced["heldMinor"], 800);
+    let end = expect(&app, M::GET, &monthly, &h, Value::Null, 200).await;
+    assert_eq!(
+        end["receipts"].as_array().unwrap().last().unwrap()["balance"]["held"],
+        800
+    );
+    app.store.db.drop().await.unwrap();
+}

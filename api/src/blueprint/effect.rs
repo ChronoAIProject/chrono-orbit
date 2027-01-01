@@ -1,4 +1,6 @@
 //! Synthetic provider and durable intent handoff. No caller supplies an outcome or a provider URL.
+#[cfg(test)]
+use super::effect_tests::{checkpoint, Cut};
 use super::{
     decision::DecisionBinding,
     flow::FlowBook,
@@ -369,7 +371,7 @@ impl Ledger<'_> {
     }
 
     // The provider owns a separate majority record. It cannot mutate the Orbit intent.
-    // verus-boundary f87f4d12d0de53d43025a2bb4e083ab37f93374f0d8496b1c83a83dd48f5d2fb Reads current rights and lease for delivery_ready and inserts a majority-acknowledged document in the synthetic service collection.
+    // verus-boundary 450d7360e935b24fd6eedac531ac9c3474194e5b814a11b965ff45453f5d12ad Routes MongoDB inserts via local_delivery_transaction. A guarded insert shares its journaled majority transaction with both tenant guards. Abort on guard or insert error.
     pub(super) async fn simulate_delivery(
         &self,
         item: &EffectIntent,
@@ -378,8 +380,84 @@ impl Ledger<'_> {
     ) -> Outcome<()> {
         super::incident::admit_effect(self, item, lease.step).await?;
         let w = self.load().await?;
+        let db = &self.store.db;
+        let collection = "orbitSyntheticDeliveries";
+        // A correction has its own authority and never needs an open company.
+        // Failed topology discovery or a transaction failure cannot enable a plain insert.
+        let original = lease.step == EffectStep::Original;
+        let topology = if original {
+            crate::budget::transactional(db).await.ok()
+        } else {
+            None
+        };
+        let guarded =
+            policy::local_delivery_transaction(original, topology).ok_or(Failure::Unavailable)?;
+        #[cfg(test)]
+        checkpoint(Cut::BeforeSend).await;
+        let result = if guarded {
+            use mongodb::options::{Acknowledgment, WriteConcern};
+            let mut session = db.client().start_session().await?;
+            let concern = WriteConcern::builder()
+                .w(Acknowledgment::Majority)
+                .journal(true)
+                .build();
+            session.start_transaction().write_concern(concern).await?;
+            let write: Outcome<_> = async {
+                // Same order as a lifecycle decision: charter, then company state.
+                super::storage::guard_ledger_revision(self, &mut session, w.revision)
+                    .await
+                    .map_err(Failure::Auth)?;
+                super::lifecycle::guard_ledger_operating(self, &mut session)
+                    .await
+                    .map_err(Failure::Auth)?;
+                let row = self.delivery_document(&w, item, lease, clock())?;
+                Ok(db
+                    .collection::<Document>(collection)
+                    .insert_one(row)
+                    .session(&mut session)
+                    .await)
+            }
+            .await;
+            match write {
+                Ok(Ok(insert)) => {
+                    #[cfg(test)]
+                    checkpoint(Cut::BeforeCommit).await;
+                    session.commit_transaction().await?;
+                    Ok(insert)
+                }
+                other => {
+                    let _ = session.abort_transaction().await;
+                    other?
+                }
+            }
+        } else {
+            let row = self.delivery_document(&w, item, lease, clock())?;
+            self.store
+                .durable_collection(collection)
+                .insert_one(row)
+                .await
+        };
+        match result {
+            Ok(_) => {
+                #[cfg(test)]
+                checkpoint(Cut::BeforeReply).await;
+                Ok(())
+            }
+            // The caller still has to fetch and verify the original proof.
+            Err(e) if crate::store::duplicate_key(&e) && item.provider.queryable() => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    // verus-boundary a7d442e78a7c484c96a2acfe499642c4d0da293f457f22b98adf1eb1ce32e1c8 Projects the pinned binding, controls and current lease to effect_authority and delivery_ready, then encodes the provider-owned BSON result.
+    fn delivery_document(
+        &self,
+        w: &super::Workspace,
+        item: &EffectIntent,
+        lease: &Attempt,
+        at: u64,
+    ) -> Outcome<Document> {
         let book = &w.workflows;
-        let at = clock();
         if !book
             .runs
             .iter()
@@ -437,16 +515,7 @@ impl Ledger<'_> {
             id.insert("delivery", instance_id());
         }
         doc.insert("_id", id);
-        match self
-            .store
-            .durable_collection("orbitSyntheticDeliveries")
-            .insert_one(doc)
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(e) if crate::store::duplicate_key(&e) && item.provider.queryable() => Ok(()),
-            Err(e) => Err(e.into()),
-        }
+        Ok(doc)
     }
     // verus-boundary 3d1dbe8ab7f2da64397a43e1d4473447be360609202ad88798212a2427ff7669 Reads and decodes the provider-owned majority result using the scoped key before verify_proof.
     pub(super) async fn probe_effect(&self, item: &EffectIntent) -> Outcome<Option<EffectProof>> {
@@ -536,7 +605,7 @@ impl Ledger<'_> {
             .map(|_| ())
     }
 
-    // verus-boundary 72f0dd1f95192e020efa7d092f2746d531d9648acd0979650364edab6007e6cc Performs the provider query, durable pre-send marker, delivery and independent readback around fenced effect_transition writes.
+    // verus-boundary b2e1b3cf55f94325e34c6a7e2d843be9247ac0501e5354abdafc0247b5db56e1 Performs the provider query, durable pre-send marker, delivery and independent readback around fenced effect_transition writes.
     pub(super) async fn drive_effect(&self, item: &EffectIntent, lease: &Attempt) -> Outcome<()> {
         let observed = if item.provider.queryable() {
             match self.probe_effect(item).await? {
@@ -555,8 +624,12 @@ impl Ledger<'_> {
         self.simulate_delivery(item, lease, now).await?;
         if item.provider.queryable() {
             let proof = self.probe_effect(item).await?.ok_or(Failure::Unavailable)?;
+            #[cfg(test)]
+            checkpoint(Cut::BeforeRecord).await;
             self.effect_transition(item, lease, Observation::Found(Box::new(proof)), now)
-                .await?
+                .await?;
+            #[cfg(test)]
+            checkpoint(Cut::AfterRecord).await;
         }
         Ok(())
     }

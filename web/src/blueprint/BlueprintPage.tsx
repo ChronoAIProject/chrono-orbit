@@ -13,6 +13,7 @@ import { Integrity } from './Integrity'
 import { Privacy } from './Privacy'
 import { Quality } from './Quality'
 import { Incident } from './Incident'
+import { Lifecycle } from './Lifecycle'
 import { Improvement } from './Improvement'
 import { Controls } from './Controls'
 import { Governance } from './Governance'
@@ -56,6 +57,9 @@ export function BlueprintPage({ locale, subject, hosted }: Props) {
   }
   if (organization && new URLSearchParams(location.search).get('incident') === '1') {
     return <Incident key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
+  }
+  if (organization && new URLSearchParams(location.search).get('lifecycle') === '1') {
+    return <Lifecycle key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
   }
   if (organization && new URLSearchParams(location.search).get('improvement') === '1') {
     return <Improvement key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
@@ -103,6 +107,7 @@ function ChooseCompany({ subject, locale, t }: { subject: string; locale: string
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&privacy=1'}>{t.privacy}</a>
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&quality=1'}>{t.quality}</a>
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&incident=1'}>{t.incident}</a>
+        <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&lifecycle=1'}>{t.lifecycle}</a>
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&improvement=1'}>{t.improvement}</a>
         {org.role === 'admin' && <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId)}>{t.open}</a>}
       </div>
@@ -285,6 +290,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       <a href={'?organization='+encodeURIComponent(org)+'&privacy=1'}>{t.privacy}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&quality=1'}>{t.quality}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&incident=1'}>{t.incident}</a>
+      <a href={'?organization='+encodeURIComponent(org)+'&lifecycle=1'}>{t.lifecycle}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&improvement=1'}>{t.improvement}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&controls=1'}>{t.controls}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&governance=1'}>{t.governance}</a>

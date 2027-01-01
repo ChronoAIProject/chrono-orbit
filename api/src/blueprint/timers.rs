@@ -119,6 +119,35 @@ impl FlowBook {
 }
 
 impl Workspace {
+    // verus-boundary b014ce9ee049bb464b8aa12112ab42cd285cea494d23511e45cbd9980ee8427d Consumes the expired occurrence without creating work. An existing run deadline or a desk escalation is still evaluated independently.
+    pub(super) fn skip_paused_slot(
+        &mut self,
+        expected: i64,
+        due: u64,
+        at: u64,
+        allowed: bool,
+    ) -> Outcome<Option<Receipt>> {
+        if !policy::skip_slot(!allowed, self.workflows.next_due() == Some(due), due, at) {
+            return Ok(None);
+        }
+        let Some(slot) = self
+            .workflows
+            .schedules
+            .iter_mut()
+            .find(|s| !s.paused && s.slots.get(s.consumed as usize) == Some(&due))
+        else {
+            return Ok(None);
+        };
+        let revision = policy::next_revision(self.revision, expected)
+            .ok_or(Failure::Conflict("revision_conflict"))?;
+        slot.consumed = slot.consumed.checked_add(1).ok_or(Failure::Capacity)?;
+        self.revision = revision;
+        Ok(Some(Receipt {
+            revision,
+            version: slot.version,
+            instance: None,
+        }))
+    }
     // verus-boundary fccb1c18072ef567ce9497a353974288865d639ba95a2f75588a7d9f29aa0ad9 Maps the timer's observed MongoDB revision to policy::next_revision before committing a single wake.
     pub(super) fn fire_once(&mut self, expected: i64, due: u64, at: u64) -> Outcome<Receipt> {
         let revision = policy::next_revision(self.revision, expected)
@@ -130,7 +159,7 @@ impl Workspace {
 }
 
 // One subscription and one deadline per replica. Subscribe before loading pending work on restart.
-// verus-boundary 2b6467c2803eebaf28b44c012ea7048a333df2f003e04db41b3f51aaa0202cf7 Subscribes to MongoDB changes before loading deadlines and passes each elapsed Tokio timer to the journaled CAS.
+// verus-boundary 09df1ce43bbb1f2634a7e1784dbd4ccb7069cafe67d06798182949307715d6a1 Subscribes to MongoDB changes before loading deadlines and passes each elapsed Tokio timer to the journaled CAS.
 pub(super) async fn clock(app: &App) -> Outcome<()> {
     let collection = app.store.durable_collection("orbitBlueprints");
     // Only workspaces with outstanding deadlines participate in the ordered lookup.
@@ -182,8 +211,12 @@ pub(super) async fn clock(app: &App) -> Outcome<()> {
             }
         }
         let key = format!("clock-{expected}-{due}");
+        let allowed = tenant.operating(Some(due)).await?;
         let result = tenant
             .transact(&key, key.as_bytes(), |workspace| {
+                if let Some(receipt) = workspace.skip_paused_slot(expected, due, now(), allowed)? {
+                    return Ok(receipt);
+                }
                 workspace.fire_once(expected, due, now())
             })
             .await;

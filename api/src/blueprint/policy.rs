@@ -760,6 +760,21 @@ pub fn effect_authority(original: bool, live: bool, reason: bool, proofs: usize)
     }
 }
 
+// A missing hello result blocks an original. Reversals and corrections use
+// their verified prior receipt and do not require a lifecycle admission.
+#[cfg_attr(verus_keep_ghost, verus_spec(plan => ensures
+    plan.is_some() == (!original || topology.is_some()),
+    (plan == Some(true)) == (original && topology == Some(true)),
+    (plan == Some(false)) == (!original || topology == Some(false)),
+))]
+pub fn local_delivery_transaction(original: bool, topology: Option<bool>) -> Option<bool> {
+    if original {
+        topology
+    } else {
+        Some(false)
+    }
+}
+
 #[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (same && armed && within && (blind || current))))]
 pub fn delivery_ready(same: bool, armed: bool, within: bool, blind: bool, current: bool) -> bool {
     same && armed && within && (blind || current)
@@ -2414,4 +2429,145 @@ pub fn rehearsal_clear(
 #[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (active && affected && original)))]
 pub fn response_stop(active: bool, affected: bool, original: bool) -> bool {
     active && affected && original
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (units>0 && !duplicate && start<=occurred && occurred<end && occurred<=now)))]
+pub fn usage_event(
+    occurred: u64,
+    now: u64,
+    start: u64,
+    end: u64,
+    units: u32,
+    duplicate: bool,
+) -> bool {
+    units > 0 && !duplicate && start <= occurred && occurred < end && occurred <= now
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(code=>ensures
+ code == (if !current {0u8} else if at>=window[3] {6} else if blocked {7} else if at<window[0] {1}
+ else if at<window[1] {2} else if paid {4} else if at<window[2] {3} else {5})
+))]
+pub fn service_access(current: bool, blocked: bool, paid: bool, at: u64, window: [u64; 4]) -> u8 {
+    if !current {
+        0
+    } else if at >= window[3] {
+        6
+    } else if blocked {
+        7
+    } else if at < window[0] {
+        1
+    } else if at < window[1] {
+        2
+    } else if paid {
+        4
+    } else if at < window[2] {
+        3
+    } else {
+        5
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (open && (!timed || slot>resumed))))]
+pub fn company_operating(open: bool, timed: bool, slot: u64, resumed: u64) -> bool {
+    open && (!timed || slot > resumed)
+}
+
+/// A later revision may still need to return an original archive receipt.
+/// A future revision must never reuse a pre-wind-down inventory.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (expected >= 0 && expected <= observed)))]
+pub fn inventory_observed(observed: i64, expected: i64) -> bool {
+    expected >= 0 && expected <= observed
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (count == 1)))]
+pub fn temporary_key_removed(count: u64) -> bool {
+    count == 1
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (selected && same && passed && active && executor && unused && scope)))]
+pub fn exit_mandate(
+    selected: bool,
+    same: bool,
+    passed: bool,
+    active: bool,
+    executor: bool,
+    unused: bool,
+    scope: bool,
+) -> bool {
+    selected && same && passed && active && executor && unused && scope
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (peer && from && to && permit && at<until && until<=253402300799)))]
+pub fn succession_scope(
+    peer: bool,
+    from: bool,
+    to: bool,
+    permit: bool,
+    at: u64,
+    until: u64,
+) -> bool {
+    peer && from && to && permit && at < until && until <= 253402300799
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (access && peer && same && both && open && at<expiry)))]
+pub fn succession_match(
+    access: bool,
+    peer: bool,
+    same: bool,
+    both: bool,
+    open: bool,
+    expiry: u64,
+    at: u64,
+) -> bool {
+    access && peer && same && both && open && at < expiry
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (winding && named && source && unique && since>0 && since<=at && since<=due && due<=253402300799)))]
+pub fn exit_entry(
+    winding: bool,
+    named: bool,
+    source: bool,
+    unique: bool,
+    at: u64,
+    since: u64,
+    due: u64,
+) -> bool {
+    winding
+        && named
+        && source
+        && unique
+        && since > 0
+        && since <= at
+        && since <= due
+        && due <= 253402300799
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (winding && distinct && pending && reference && retention==kept)))]
+pub fn exit_clear(
+    winding: bool,
+    distinct: bool,
+    pending: bool,
+    reference: bool,
+    retention: bool,
+    kept: bool,
+) -> bool {
+    winding && distinct && pending && reference && retention == kept
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (winding && independent && all_classes && clean && resolved && steward)))]
+pub fn exit_complete(
+    winding: bool,
+    independent: bool,
+    all_classes: bool,
+    clean: bool,
+    resolved: bool,
+    steward: bool,
+) -> bool {
+    winding && independent && all_classes && clean && resolved && steward
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == ((open && pause) || (paused && resume) || ((open || paused) && wind))))]
+pub fn operating_change(open: bool, paused: bool, pause: bool, resume: bool, wind: bool) -> bool {
+    (open && pause) || (paused && resume) || ((open || paused) && wind)
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (stopped && selected && due<=now)))]
+pub fn skip_slot(stopped: bool, selected: bool, due: u64, now: u64) -> bool {
+    stopped && selected && due <= now
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (!departed || assigned || waiting)))]
+pub fn departure_pending(departed: bool, assigned: bool, waiting: bool) -> bool {
+    !departed || assigned || waiting
 }

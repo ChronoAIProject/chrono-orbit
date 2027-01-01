@@ -121,6 +121,8 @@ pub struct Workspace {
     pub sales: super::SalesBook,
     #[serde(default)]
     pub delivery: super::DeliveryBook,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<super::ServiceEvent>,
     #[serde(default)]
     pub governance: super::governance::Governance,
     #[serde(default)]
@@ -155,6 +157,8 @@ pub struct Workspace {
 pub struct BlueprintSnapshot {
     sales: super::SalesBook,
     delivery: super::DeliveryBook,
+    subscriptions: Option<Vec<super::ServiceStatus>>,
+    services: Vec<super::ServiceEvent>,
     market: super::MarketBook,
     templates: TemplateBook,
     workflows: FlowBook,
@@ -475,7 +479,7 @@ impl Workspace {
         Ok(receipt)
     }
 
-    // verus-boundary 0d6811b31c2361baf38d4a2e8454fc62a366156417ffae3c2d85d55f9817cc8c Maps policy::open_plan to owned pending request ids, and policy::view_member to the rows and state counts.
+    // verus-boundary 40660227ee3553604f37fd05fa5a4e26eae745ba0682d2dddb8df8684e89b54e Maps policy::open_plan to owned pending request ids, and policy::view_member to the rows and state counts.
     pub fn snapshot(self, author: &str) -> BlueprintSnapshot {
         let published = self.published();
         let mut views = Vec::new();
@@ -527,6 +531,8 @@ impl Workspace {
                 .map(|p| p.id)
                 .collect(),
             published: published.map(|v| v.revision),
+            subscriptions: self.service_views(crate::identity::now()),
+            services: self.services,
             market: self.market,
             sales: self.sales,
             delivery: self.delivery,

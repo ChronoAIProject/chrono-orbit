@@ -97,9 +97,29 @@ impl Ledger<'_> {
     }
 
     /// A single majority-acknowledged CAS includes the new version and original receipt.
-    // verus-boundary 2f528cb383ae01818ffc0f22dac1bbd5c15e2e96cefb00740dd61dd65ecf6459 mechanical: serializes the administrator command for the shared MongoDB transaction and receipt lookup.
+    // verus-boundary 578dff8ce79a2a56a36469bb3d547f2c64e93aafb15406a308801f4ed6f5da67 mechanical: serializes the administrator command for the shared MongoDB transaction and receipt lookup.
     pub async fn commit(&self, key: &str, command: Command) -> Outcome<Receipt> {
         let bytes = serde_json::to_vec(&command).map_err(|_| Failure::Unavailable)?;
+        if matches!(
+            &command.change,
+            Change::RequestPlan { .. }
+                | Change::ClaimPlan { .. }
+                | Change::Create { .. }
+                | Change::Market {
+                    action: super::MarketAction::Queue { .. }
+                        | super::MarketAction::Simulate { .. }
+                        | super::MarketAction::Capture { .. }
+                }
+                | Change::Flow {
+                    action: super::FlowAction::Start { .. }
+                        | super::FlowAction::Schedule { .. }
+                        | super::FlowAction::Effect {
+                            request: super::EffectRequest::Prepare { .. }
+                        }
+                }
+        ) {
+            self.admit_command(key, &bytes).await?;
+        }
         let mut work = None;
         let hold = match &command.change {
             Change::Flow {
@@ -321,17 +341,26 @@ impl Ledger<'_> {
 /// Acquire a real write conflict with concurrent edits of the charter. Requires the
 /// caller's active transaction, which must abort on any error. No replacement or
 /// private field is ever sent to the shared blueprint collection.
-// verus-boundary 7a04f3d8ef680d43a1ac8bb17f195b9072648f084a239d505ab4d719f3136485 MongoDB session writes at next_revision and its inverse, checking each driver result with revision_guard.
+// verus-boundary 4c77aab8920d71c6c4beccc2058fe8143c8190f07dd6b173ed09cc949c09c747 Passes the authorized member's ledger, transaction and expected revision to guard_ledger_revision.
 pub(crate) async fn guard_revision(
     app: &crate::App,
     member: &crate::companies::CompanyMember,
     session: &mut mongodb::ClientSession,
     revision: i64,
 ) -> crate::Result<()> {
+    guard_ledger_revision(&super::ledger(app, member), session, revision).await
+}
+
+// verus-boundary fba1c6ad0d3cf1609ed4eb2e921b3631973c62221cb3d226cfbfdb49fccf42b7 MongoDB session writes at next_revision and its inverse, checking each driver result with revision_guard.
+pub(super) async fn guard_ledger_revision(
+    ledger: &Ledger<'_>,
+    session: &mut mongodb::ClientSession,
+    revision: i64,
+) -> crate::Result<()> {
     let conflict = crate::ApiError(axum::http::StatusCode::CONFLICT, "revision_conflict");
     let next = super::policy::next_revision(revision, revision).ok_or(conflict)?;
-    let key = super::ledger(app, member).tenant();
-    let collection = app.store.db.collection::<Document>("orbitBlueprints");
+    let key = ledger.tenant();
+    let collection = ledger.store.db.collection::<Document>("orbitBlueprints");
     for (prior, fresh) in [(revision, next), (next, revision)] {
         let result = collection
             .update_one(

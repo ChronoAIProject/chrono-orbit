@@ -499,7 +499,7 @@ async fn read(
 #[utoipa::path(post,path="/api/v1/companies/{organization}/operations",operation_id="updateCompanyOperations",
  params(("organization"=String,Path)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),request_body=PlantCommand,
  responses((status=200,body=PlantReceipt),(status=401,description="Sign in"),(status=403,description="Missing role or personal grant"),(status=404,description="Missing"),(status=409,description="Stale, frozen or missing evidence"),(status=413,description="Journal full"),(status=422,description="Invalid data"),(status=503,description="Check original request")))]
-// verus-boundary e8aea30b623d29d2f34f999e14fcf46ca92046eb07c241826997c2833fa31811 Retain the original account for Guild calls and consume a delegated assertion once only.
+// verus-boundary 51c806eebae69b675b38517c76a56fe366e5409c2738d122ef6c2375c4df427a Retain the original account for Guild calls and consume a delegated assertion once only.
 async fn update(
     State(app): State<App>,
     Path(org): Path<String>,
@@ -529,6 +529,18 @@ async fn update(
     .await?;
     if let Some(r) = b.replay(&c)? {
         return Ok(Json(r));
+    }
+    if matches!(
+        &c.change,
+        PlantAction::Begin { .. }
+            | PlantAction::Reserve { .. }
+            | PlantAction::Transfer { .. }
+            | PlantAction::Ship { .. }
+            | PlantAction::Book { .. }
+            | PlantAction::Restart { .. }
+            | PlantAction::Resume { .. }
+    ) {
+        crate::blueprint::admit_new(&app, &m.issuer, &m.organization_id, None).await?;
     }
     let a = Actor {
         app: &app,

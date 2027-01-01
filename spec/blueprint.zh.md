@@ -223,13 +223,24 @@ verify.blueprint 覆盖 decision_range、decision_hit、decision_leader、decisi
 
 | 验收 | 技能和方法 | 证据与边界 |
 | --- | --- | --- |
-| #38.1 | prd-development、app-frameworks、openchrono:architect、openchrono:verify | blueprint_effects.rs 的 four_interruptions 在发送标记后、送达丢包、服务已确认未入账、入账未回包各中断一次，再各恢复两次。逐次比较两处回执和服务端记录数 |
+| #38.1 | openchrono:deploy-local、openchrono:verify | blueprint_effects.rs 的 four_interruptions 检查代次。blueprint_channels.rs 的 blueprint_funded_four_interruptions 取消真实路由请求，在独立副本集库核对原键、服务原件、插入次数和月账。每处重新建立应用和数据库连接两次。覆盖合成接收方和模拟身份，不覆盖进程崩溃、真实外部服务或网络断包 |
 | #38.2 | openchrono:interrogate、openchrono:implement | no_contract_expired_lease 核对换键、异参、过期和旧持有者。revocation_racing_send 竞争相同版本，检查撤权后零送达和金额不符拒绝，对应 #37.4 |
 | #38.3 | app-frameworks、openchrono:verify | blind_loss 检查两次原键重放和新请求均无第二次送达。未知真实合同保持冻结，不能通过 API 自报完成 |
 | #38.4 | openchrono:implement、openchrono:verify | funded_effect_keeps_the_actual_hold_when_compensation_is_unconfirmed 以月账原件检验补偿失败、已结算、盲发、并发及冲销后的显式结算。append_reversal 检查原记录仍在及更正或冲销的引用。外部付款、退款及真实票据未验 |
 | #38.5 | openchrono:verify、openchrono:ship-change | blueprint_effects_discovered 经 NyxID OpenAPI 发现，在两个入口交换写入、重放、读回，验证越权、跨租户、过期和伪造回执拒绝。真实 NyxID、实际服务回执、生产与落地仍缺 |
 
 ### 按月账核实占用（#38.4、#45）
+
+四处中断共用合成业务键 order-7 和预占 matching。每处独立建库。外层 submit 的受理回执都是 r5。每轮先取回原受理回执，尚未确认的在原 30 秒租约到期后以 reconcile 领取新代次，第二轮重放该命令。已入账的只取原结果。每一轮再用新命令尝试重复执行均应拒绝。
+
+| 取消请求的位置 | 服务记录数 | 中断时结算限制 | 两轮恢复时应观察到的结果 |
+| --- | --- | --- | --- |
+| 已持久标记，尚未写服务 | 0 | 有 | 独立查询为空后补送一次，r9 |
+| 服务已提交，尚未返回 | 1 | 有 | 原件查证，r8 |
+| 已查回服务原件，尚未入账 | 1 | 有 | 同一原件查证，r8 |
+| 已入账，尚未返回命令响应 | 1 | 无 | 原件保持 r7 |
+
+每个库累计仅一次服务插入。月账 r4 限额 200，其他单占 90，本单占 70。每次中断和恢复后追加 41 都返回 409。两轮后显式合成零结算并跨端重放，占用降至 90，月账仅增加一条至 r5。
 
 审批金额本身不能证明可用额度。要演练占用，申请人在公司预算中先以批准的运行 ID 为根任务，按原金额预占。再在网页登记动作时选择关联预占，或在 prepare 加入 `"funding":{"period":202701,"currency":"USD","reservation":"order-7"}`。不传 funding 的合成演练不动月账，页面会明确显示。业务键和运行一一对应，换月、换预占或把关联改成空值均不能重用。旧请求不含该字段时保留原序列化形式供重放。
 
@@ -247,7 +258,7 @@ verify.blueprint 覆盖 decision_range、decision_hit、decision_leader、decisi
   + 已证实 -> 记录对原回执的引用，财务另凭账单结算
 ```
 
-只有涉及关联预占的发送、补偿和回执登记需要多文档事务。部署须支持 MongoDB 事务和多数持久写，并先升级全部预算写入者。月账 GET 返回的 protectedEffects 列出受保护的预占编号，空列表省略。财务 revision 只计收支流水，复查限制要读当次完整结果。结算条件写同时检查版本和限制。结算成功后不能通过这条路径补做冲销，需要另按原结算凭据办理退款。合成服务写入在事务外，查证失败没有自动解除或自动补发。没有合同的真实外发仍冻结。
+关联预占的发送标记、补偿和回执登记需要多文档事务。部署须支持 MongoDB 事务和多数持久写，并先升级全部预算写入者。月账 GET 返回的 protectedEffects 列出受保护的预占编号，空列表省略。财务 revision 只计收支流水，复查限制要读当次完整结果。结算条件写同时检查版本和限制。结算成功后不能通过这条路径补做冲销，需要另按原结算凭据办理退款。合成服务单独保存结果。副本集上，同库首发与营业状态检查同事务，资金保护和查证仍分别提交。查证失败没有自动解除或自动补发。没有合同的真实外发仍冻结。
 
 verify.budget 的 effect_hold、settle 核对金额、归属和受保护时的结算拒绝。MongoDB 事务、会话、条件写与回执读回由副本集行为测试覆盖。verify.blueprint 覆盖 effect_intent、effect_claim、effect_fence、effect_send、effect_compensate、effect_proof、effect_step、effect_replay、effect_authority、delivery_ready。BSON、公司身份、时钟、服务查询和消息映射是行为测试边界。两端通过同一命令和读模型访问，无额外守护进程。
 
@@ -647,6 +658,29 @@ verify.blueprint 的 rate_terms、price_round、priced_total、offer_chain、ord
 
 严格 verify.blueprint 验证 slot_overlap、milestone_ready、inspected、accepted_minor 和 handover_allowed。外部身份、签名库、工单与存储边界另按行为核对。
 
+## #53 日费套餐、用量和退出
+
+同一日不能同时落在两个套餐里。按 #51 签署一个周期，首日为 UTC 零时且不早于报价截止。terms.subscription 包含 start、trialDays、graceDays、retentionDays、autoRenew 及可选 meterSku。报价每行是一段连续日费，模式 recurring、数量 1，periods 是天数。该版本只支持零税率、无折扣。同一订单不能同时按里程碑交付。试用期后按行顺序连续切档，时段含开始不含结束。计划首尾不得超过签署交期。期内换档在原合同冻结，未预先约定的换档暂不自动重算。
+
+```text
+已签日费安排 --> 试用 --> 首个计费日
+    +-- 未核齐收款 --> 宽限 --> 暂停 --> 原账收款恢复后重新计算
+    +-- 已收款 --> 当前套餐 --> 争议或账务不符时复核
+    +-- 记录退订 --> 到期失权 --> 封存用量，导出，留存退出记录
+```
+
+#46 独立财务审批时，销售凭证 obligation 取 subscription-{订单修订号}，归属首计费日所在年、月。只接受签单后该期唯一已过账销售，币种、账面净额、零税和原价均与订单一致。每次读取按当前有效凭证及冲销重算，部分退款保留剩余权益，全额退款及坏账需复核。管理端仅显示是否核齐收款、是否有退款及权益，不返回凭证详情。履约和递延确认仍用 #46，外部到账、退款真实性和后续银行授权须单独核实。
+
+网页和 getOrbitBlueprint 读取 subscriptions 与 services。无法核算时 subscriptions 为空值。写入沿用 commitOrbitSales，action.kind 为 subscription，传 order 和 step。usage 记录本期事件号、发生秒、单位数和依据，同一订单事件号唯一。seal 期满后冻结本批，之后晚到用量单独封为调整，原批不变。用量来自授权管理人，未对接外部计量器，未直接转为应收。dispute 后另一人 resolve 才可解除。cancel 在期末退订，撤回续费同意，不提前取消本期服务。系统无自动扣款行为，即使允许续费也须另签新订单。期满导出单期权益与事件，再以 archive 记录交付和保留依据。归档后不再接收该期新事件，未处理差异应先核清。未自动删除或认证第三方副本。
+
+| 验收 | 技能 | 可复验范围 |
+| --- | --- | --- |
+| 1 | openchrono:verify | blueprint_subscription_signed_daily_cycle_reconciles_across_clients 用合成双方签名和实际 Mongo，前 15 天 10、后 15 天 20，换档点相同，合计 450 |
+| 2 | openchrono:verify | subscription_posts_only_exact_daily_terms_and_late_adjustments 用量 5 × 3 封账，原事件重投拒绝，迟到 2 × 3 另列 |
+| 3 | openchrono:implement | 同一控制时间样本走 #46 真实过账逻辑，试用、宽限、未付暂停、收款恢复、冲销失权、确认收入后部分退款 10，现金 440。未联调真实续费处理商 |
+| 4 | openchrono:interrogate、frontend-design、app-frameworks | 客户端无收费动作。双端同键退订回执同值，导出仅含本单状态和事件。退出保留依据为人工记录 |
+| 5 | openchrono:verify | verify.blueprint 的 service_access 与 usage_event 核对时间和事件边界，外部表计、切主和生产待验 |
+
 ## #71 风险控制、独立复测与保密分派
 
 最小反例是一次失败的抽检被原执行人自己改成成功，或管理者从公共快照还原举报人。参考 [COSO 内控框架](https://www.coso.org/internal-control) 的控制活动和持续监督、[FRC 治理准则](https://www.frc.org.uk/library/standards-codes-policy/corporate-governance/uk-corporate-governance-code/) 的独立审查和 [NIST AI RMF](https://www.nist.gov/itl/ai-risk-management-framework) 的风险处置。条款、适用期、证据与风险偏好由本公司提供，系统无法替监管者确认其真实性。
@@ -743,3 +777,63 @@ Handle 报告信号 --> 去重并按动作停发 --> 提议交班 --> 已授权�
 | 5 | deploy-local、ship-change 对照 blueprint_incident_three_impacts_verify_independent_correction、双端拒绝与重放、真实 MongoDB 及 Chrome 合成回放 |
 
 仅覆盖既有三种合成动作。服务健康、复演与通知范围由有权人提供，未发送消息、未验证外部送达。跨系统和最后一次核验后并发外发仍需逐项清点。交接接受时实时核权，不保证会后岗位仍有效。真实身份、切主及生产未验。
+
+## #75 集团关系、暂停与退出
+
+同一人看到两家公司目录，不能凭此查对方的员工、账或客户。依 [NyxID 组织合同](https://github.com/ChronoAIProject/NyxID/blob/e8d1253c3f46266a55b720b2ca1ba1793a129096/docs/site/shared/concepts/organizations.md) 保留每个发行方和组织 UUID。蓝图中的集团关系与公司退出或 getOrbitLifecycle、commitOrbitLifecycle、getOrbitRelationship 使用年度 lifecycle 个人授权。orbitLifecycle 在一家公司共用一个槽位，下一年不能绕过暂停。明细只对相应年度可见。
+
+```text
+#40 双方独立动议 --> 各自 #42 指定执行人本人 Approve --> 本地决议历史
+   +-- 两侧业务授权、代号、期限均匹配 --> 只给授权映射和两侧动议号
+   +-- 有一侧未准、撤回、换章或暂停 --> 404
+本方动议暂停 --> 新动作停止，原键可查询
+   +-- 复业 --> 跳过过期时段
+   +-- 清算 --> 经办登记，独立复查，核对服务未结项 --> 归档或保持待核
+```
+
+| 原项 | 技能、严格 verify.blueprint 和验收 |
+| --- | --- |
+| 1 | prd-development、architect 沿 #15 一次验原请求，逐侧查绑定、#48 consolidate.consult、lifecycle Handle。exit_mandate、succession_scope、succession_match 绑定年度、修订、决议与双向许可。前端展示动议原文，双方各用自己的对方 UUID。单边、伪造和撤权均拒绝 |
+| 2 | app-frameworks、interrogate 保留原组织、账和工作区，按来源、接收、许可和截止时间配对。两组织分别演练集团、分拆、合并，原件只存本方。提供继承映射，不移交账号或复制员工和原始资料 |
+| 3 | implement、verify 由 operating_change、company_operating、skip_slot 约束暂停和恢复。#36 新派工未入库，#45 已占用原键原文返回，新键被拒。#17 认领、#38 首发、#47 模拟发送、#73 试用及排程接同一判断。保留查证、纠正和结清。复业秒及之前的时段只消费，不创建新单 |
+| 4 | interrogate、implement 由 exit_entry、exit_clear、departure_pending、exit_complete 检查八类清单、责任人、账龄、独立核实和保留期。核对 #23 交接、未查证外部权限、未结订单、占用、凭证、税务和保全。合成测试先以缺项和未结预算阻断，再结清并归档。原绑定仍可读，另一公司仍营业 |
+| 5 | deploy-local、ship-change 见 blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work、lifecycle_resume_consumes_old_slots_without_starting_work、前端主体错配及 Chrome 合成撤权回放。匿名缺参最初返回 400，改为先鉴权后原发现测试通过 |
+
+### 暂停与同库首发（#75 第 3 项及 #38）
+
+在 cd24675 上，首发已经通过检查。独立执行人按动议暂停公司，代理看到 paused r1、未决订单和占用，接收方还没有记录。放行首发后却新增了一条服务记录，订单变为 confirmed，结算限制也被解除。
+
+```text
+recover 原键查证
+  + 已有原件 --> 核对绑定、登记结果，暂停期间也可查证
+  + 无原件且获准首发 --> 发送标记和月账保护先持久化
+     --> 同库副本集事务，按公司顺序核对工作区修订、营业状态、当前租约和授权
+         + 暂停先提交 --> 中止事务，保留未决、占用和责任人
+         + 首发先占用修订 --> 另一请求看不到未提交的效果，暂停冲突后按原键核实
+             --> 首发提交，原键暂停成功，原件可查证、冲销和结清
+```
+
+openchrono:interrogate、openchrono:implement 和 openchrono:deploy-local 对应 blueprint_pause_orders_local_delivery。既有章程指定的经办人获得个人授权，另一人按动议执行暂停。订单和盲发在暂停后都没有新增记录，盲发保持冻结。丢回包的订单按原键查证时只有一条服务记录。新增占用 1 被拒，原预占按原文回放。冲销另有凭据并引用原结果。
+
+openchrono:verify 对应 verify.blueprint 中的 local_delivery_transaction、company_operating、effect_authority、delivery_ready 和 verify.budget 中的 reserve_transaction。MongoDB 的 hello、事务写冲突、回滚和可见性由真实单机和单节点副本集演练核对。单机沿用多数写和预检，无法提交停业决议。拓扑未知或事务失败时不得改走普通首发。仅同库合成原始动作与本公司营业状态共用事务。无跨服务原子保证，未验证真实外发、身份服务、进程崩溃、切主或生产。
+
+### 暂停、清点和新增预算占用（#75 第 3、4 项及 #45）
+
+在 165ff09 上，代理的占用通过预检后尚未写月账。独立执行人提交暂停，网页已读到 paused r4，代理仍读到月账 r2 和占用 10。放行原写后却返回 200，月账变为 r3 和占用 20。复现用 Rust 任务局部通知停在真实写入前。仅收到驱动的命令事件不能证明先后。
+
+```text
+已核权的 #45 新占用 --> 月账按原修订暂写 --> 同一事务核对本公司 orbitLifecycle 主键
+  +-- 暂停或清算先提交 --> 状态已停或旧快照写冲突 --> 回滚月账，核对原键
+  +-- 占用先提交 --> 暂停可重试 --> 未结占用进入清单，结清前拒绝归档
+原键原文、查证、结算、退款 --> 仍要求原权限和原凭证，不增加占用
+```
+
+公司范围由签发方和组织共同确定。guard_operating 必须使用调用方已启动的事务，失败须整笔中止。已有决议时临时增加修订再还原。没有决议时只在同一事务内占用主键并移除，不写 records、动议或权限。首次决议仍从 r0 开始。清点前拒绝未来修订，旧回执仍按原键和现场授权核对。PurchaseBook::fund 在同一采购事务里仅对预占净增加调用 guard_operating，缩额和解保继续按原采购合同处理。
+
+普通 TEST_MONGODB_URI 可为单机。只有 hello 确认是独立可写节点时才走原月账条件写，事务故障不能转走该路径。单机不能提交 #75 的决议事务，实测暂停 503 后仍为 r0，不能视为已停业。TEST_MONGODB_STREAM_URI 提供真实副本集，缺省时用支持事务的 TEST_MONGODB_URI。两个入口不增加部署要求。
+
+interrogate、implement、verify 对应 blueprint_budget_first_pause_conflicts_with_inflight_reserve、blueprint_budget_ordinary_server_preserves_monthly_cas 和 blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work。verify.budget 的 reserve_transaction 与 verify.blueprint 的 company_operating、next_revision、revision_guard、temporary_key_removed、inventory_observed 验证判断条件。驱动、事务写冲突和实际回滚由 MongoDB 行为核对。只验证本地单机和单节点副本集、合成身份的双端请求。procurement_pause_after_preflight_cannot_increase_reserved_funds 在采购通过预检后写入暂停状态，旧实现仍批准并预占 1000。修复后返回 409，月账和采购原件未变。复业后同键批准，暂停后原键仍可查，收货后取消余量，预占由 1000 降至 800。未验切主、在线改变拓扑、分片或生产。
+
+柜内决议与治理版本受事务保护。其他服务须在受理新动作前调用 admit_new 并独立维护原键回查。外部发送与最后读数之间仍有并发窗口。未知外部撤权与申报保留未决，人工清单不能证明所有外部事实。没有实际迁移资料、解散法人、删除资源或验证生产退出。
+
+联合验证补充（openchrono:implement、openchrono:verify）。暂停曾允许新开工并返回 r2。operations_paused_keeps_receipts_but_cannot_issue_or_reserve 复验同键仍返回原回执，新开批、预留和新采购批准均拒绝。采购申请与匹配、设备预约、移库、发运、复机也在受理前检查。blueprint_subscription_signed_daily_cycle_reconciles_across_clients 复验暂停后原签单回读仍为 r5，新派工、履约启动和新增用量返回 409 company_paused，期末退订仍可办理。新报价、签单和预约同样受限，暂停或终止合同的签署只根据该次条件写所读的原报价判定。上述入口不保证跨集合并发停业时的原子性。
