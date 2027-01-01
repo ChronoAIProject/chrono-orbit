@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { rememberDesk, takeDeskReturn, docPath, languageLocation, isPortalPath, localized, pageHref, portalPages, resolveRoute } from './locale.ts'
+import { prepareDeskRenewal, rememberDesk, takeDeskReturn, docPath, languageLocation, isPortalPath, localized, pageHref, portalPages, resolveRoute } from './locale.ts'
 import { compileGuide } from './guideMarkdown.ts'
 
 test('the first visit uses English and a returning visit uses the saved language', () => {
@@ -101,7 +101,7 @@ function bookmark(path: string, owner: string | null = 'person-A') {
     removeItem: (key: string) => { data.delete(key) },
   })
   rememberDesk(new URL(site + path), owner, storage, 3000)
-  return { data, read: (user: string | null = 'person-A', path = 'account', now = 4000) =>
+  return { data, storage, read: (user: string | null = 'person-A', path = 'account', now = 4000) =>
     takeDeskReturn(new URL(site + path), user, storage, now) }
 }
 
@@ -119,6 +119,41 @@ test('a desk sign-in restores only the selected view and row once, with no arbit
   assert.equal(bookmark(library + delivery).read(), '/zh/' + library + delivery)
   assert.equal(bookmark(library + '#output-bad').read(), '/zh/' + library)
   assert.equal(bookmark(library + delivery).read('another'), null)
+})
+
+test('local desk sign-in starts once per tab window and only returns to the same verified account', () => {
+  const url = new URL('http://localhost:24604/zh/'+desk+'&view=items'+record)
+  const b = bookmark(desk)
+  b.data.clear()
+  assert.equal(prepareDeskRenewal(url,'person-A',b.storage,3000),true)
+  assert.equal(b.read(),'/zh/'+desk+'&view=items'+record)
+  assert.equal(prepareDeskRenewal(url,'person-A',b.storage,5000),false)
+  assert.equal(prepareDeskRenewal(url,'person-B',b.storage,5000),false)
+  assert.equal(b.read(),null)
+  assert.equal(prepareDeskRenewal(url,'person-A',b.storage,603000),true)
+  assert.equal(b.read('person-B','account',603001),null)
+  assert.equal(prepareDeskRenewal(url,'person-B',b.storage,603002),false)
+})
+
+test('renewal leaves production, ambiguous routes, outstanding operations and unavailable storage alone', () => {
+  const b = bookmark(desk)
+  b.data.clear()
+  const local = 'http://127.0.0.1:24604/zh/'
+  const url = new URL(local+desk)
+  for (const path of [site+desk,local+'companies?studio=1',local+'blueprint?studio=0',
+    local+desk+'&organization='+org,local+desk+'&lifecycle=1',local+desk+'&submit=1',
+    local+'blueprint?studio=1&organization=bad']) {
+    assert.equal(prepareDeskRenewal(new URL(path),'person-A',b.storage,3000),false)
+  }
+  assert.equal(prepareDeskRenewal(url,'',b.storage,3000),false)
+  assert.equal(prepareDeskRenewal(url,'person-A',()=>{throw Error('storage blocked')},3000),false)
+  assert.equal(b.data.size,0)
+  b.data.set('orbit:blueprint:'+JSON.stringify(['person-A',org]),'pending-request')
+  assert.equal(prepareDeskRenewal(url,'person-A',b.storage,3000),false)
+  assert.deepEqual([...b.data.values()],['pending-request'])
+  assert.equal(prepareDeskRenewal(new URL(local+'blueprint?studio=1'),'person-A',b.storage,3000),true)
+  assert.equal(b.read(),'/zh/blueprint?studio=1')
+  assert.deepEqual([...b.data.values()].filter(value=>value==='pending-request'),['pending-request'])
 })
 
 test('cancellation, a different identity, expired or corrupted bookmarks never restore the prior desk', () => {

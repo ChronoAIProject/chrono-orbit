@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { LogIn, ShieldCheck, Plus, Settings2, Building2, ChevronRight, FileDown, FileUp, GitBranch, Play, RotateCw } from 'lucide-react'
 import { messages } from '../messages'
 import { signInHref } from '../account'
-import { pageHref, rememberDesk } from '../locale'
+import { deskPendingKey, pageHref, prepareDeskRenewal, rememberDesk } from '../locale'
 import { CompanyError, listCompanies, readCompany } from '../companies'
 import type { CompanyDetail, Organization } from '../companies'
 import { dispatches } from '../dispatch'
@@ -53,6 +53,13 @@ function loginRequired(error: unknown) {
     (error.message === 'organization_sign_in_required' || error.message === 'sign_in_required')
 }
 
+function renewLocalDesk(error: unknown, subject: string, locale: string) {
+  if (!import.meta.env.DEV || document.hidden || !loginRequired(error) ||
+      !(error instanceof Error) || error.message!=='organization_sign_in_required' ||
+      !prepareDeskRenewal(new URL(location.href),subject)) return
+  location.replace(signInHref(locale))
+}
+
 export function BlueprintPage({ locale, subject, hosted, checking }: Props) {
   const t = messages(locale, 'blueprint')
   const organization = new URLSearchParams(location.search).get('organization')
@@ -95,6 +102,7 @@ function ChooseCompany({ subject, locale, t }: { subject: string; locale: string
       if (!controller.signal.aborted) setCompanies(directory.organizations.filter(org => org.company))
     }).catch(error => {
       if (controller.signal.aborted) return
+      renewLocalDesk(error,subject,locale)
       setExpired(loginRequired(error))
       setCompanies(null)
     })
@@ -179,7 +187,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   const [waiting, setWaiting] = useState<number>()
   const [expired, setExpired] = useState(false)
   const [retry, setRetry] = useState(0)
-  const pendingKey = 'orbit:blueprint:' + JSON.stringify([subject, org])
+  const pendingKey = deskPendingKey(subject, org)
   const [unresolved, setUnresolved] = useState(() => {
     try { return sessionStorage.getItem(pendingKey) }
     catch { return null }
@@ -231,7 +239,11 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       if (controller.signal.aborted) return
       setData(workspace)
       showVersion(workspace.versions.at(-1))
-    }).catch(error => { if (!controller.signal.aborted) report(error) })
+    }).catch(error => {
+      if (controller.signal.aborted) return
+      if (retry===0) renewLocalDesk(error,subject,locale)
+      report(error)
+    })
       .finally(() => { if (!controller.signal.aborted) setBusy(false) })
     return () => controller.abort()
   }, [subject, hosted, org, retry])

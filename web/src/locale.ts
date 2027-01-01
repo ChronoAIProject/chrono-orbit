@@ -81,6 +81,8 @@ export function docPath(path: string, locale: Locale): string {
 }
 
 const deskBookmark = 'orbit:desk-login'
+const deskRenewal = 'orbit:desk-reauth-at'
+const deskWindow = 600_000
 type TabStorage = () => Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 const tabStorage: TabStorage = () => sessionStorage
 
@@ -104,7 +106,35 @@ export function rememberDesk(url: URL, subject: string | null, storage = tabStor
     if (organization !== null && !uuid(organization)) return
     const selection = organization ? deskSelection(q.get('view'), url.hash, q.get('section')) : {}
     tab.setItem(deskBookmark, JSON.stringify({ at, subject, organization, ...selection }))
+    return true
   } catch { /* With storage disabled the regular account page remains the destination. */ }
+}
+
+export function deskPendingKey(subject: string, org: string) {
+  return 'orbit:blueprint:' + JSON.stringify([subject, org])
+}
+
+// Called only on an initial local development read with an expired organization grant.
+// Keep the cooldown across the OAuth return, even on cancellation or account change.
+export function prepareDeskRenewal(url: URL, subject: string, storage = tabStorage, at = Date.now()) {
+  const q = url.searchParams
+  const org = q.get('organization')
+  const {locale} = resolveRoute(url,null)
+  if (!subject || url.protocol!=='http:' || !['localhost','127.0.0.1','[::1]'].includes(url.hostname) ||
+      url.pathname!==pageHref(locale,'blueprint') || q.get('studio')!=='1' || (org!==null && !uuid(org))) return false
+  let invalid = false
+  q.forEach((_,key)=>{
+    if (!['studio','organization','view','section'].includes(key) || q.getAll(key).length!==1) invalid = true
+  })
+  if (invalid) return false
+  try {
+    const tab = storage()
+    if (org && tab.getItem(deskPendingKey(subject,org))!==null) return false
+    const last = tab.getItem(deskRenewal)
+    if (last!==null && (!Number.isSafeInteger(Number(last)) || at-Number(last)<deskWindow)) return false
+    tab.setItem(deskRenewal,String(at))
+    return rememberDesk(url,subject,storage,at)===true
+  } catch { return false }
 }
 
 export function takeDeskReturn(url: URL, subject: string | null, storage = tabStorage, now = Date.now()) {
@@ -117,7 +147,7 @@ export function takeDeskReturn(url: URL, subject: string | null, storage = tabSt
     if (!subject || url.pathname !== pageHref(locale, 'account') || url.search || url.hash) return null
     const b = JSON.parse(raw)
     // Same lifetime as the OAuth flow. Rebuild a local path from validated fields only.
-    if (!Number.isSafeInteger(b.at) || b.at > now || now - b.at >= 600_000 ||
+    if (!Number.isSafeInteger(b.at) || b.at > now || now - b.at >= deskWindow ||
         (b.subject !== subject && b.subject !== null)) return null
     const base = pageHref(locale, 'blueprint') + '?studio=1'
     if (b.organization === null) return base
