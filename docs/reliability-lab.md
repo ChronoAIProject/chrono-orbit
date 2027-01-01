@@ -6,11 +6,13 @@
 
 Use a dedicated local Docker engine with synthetic work only. Verify the private NyxBot service, owner and service address in the shared network first. Keep its port unpublished. Worker identity, tool grants and publication approval remain separate.
 
-Under the original `APP_DEV_PORT_BASE`, put the five non-secret settings in `.chrono-harness/state/app-dev/$APP_DEV_PORT_BASE/nyxbot.json`. Substitute the verified local image ID, approved model and registered service settings. The exercised NyxAgent source revision was `8ff25cbdd82ead0607a8f9e9510cb9ebc4e961a8`. The HTTPS URL must match the named provider in the local Codex configuration exactly. This entry point supports double-quoted top-level `model_provider` and the corresponding `[model_providers.…]` section.
+Under the original `APP_DEV_PORT_BASE`, put the six non-secret settings in `.chrono-harness/state/app-dev/$APP_DEV_PORT_BASE/nyxbot.json`. Substitute the verified local image ID, approved model and registered service settings. The exercised NyxAgent source revision was `8ff25cbdd82ead0607a8f9e9510cb9ebc4e961a8`. The HTTPS URL must match the named provider in the local Codex configuration exactly. This entry point supports double-quoted top-level `model_provider` and the corresponding `[model_providers.…]` section.
 
 ```json
-{"image":"sha256:<64 hex digits>","model":"<approved model>","baseUrl":"https://provider.example/","slug":"<registered slug>","port":8495}
+{"image":"sha256:<64 hex digits>","model":"<approved model>","reasoningEffort":"high","baseUrl":"https://provider.example/","slug":"<registered slug>","port":8495}
 ```
+
+Set `reasoningEffort` to a supported level of `low`, `medium` or `high`. For existing installations, add the current value first. Preserve the original receipts before stopping and restarting with a different policy. Readiness confirms the configured policy. Verify the accepted model and usage against the turn receipt.
 
 ```sh
 mise run app-dev model-up

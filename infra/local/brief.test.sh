@@ -3,6 +3,7 @@
 set -eu
 umask 077
 original_path=$PATH
+unset ORBIT_CODEX_MODEL ORBIT_CODEX_EFFORT
 program=$PWD/infra/local/brief.sh
 mkdir -p .chrono-harness/state/brief
 d=$(mktemp -d "$PWD/.chrono-harness/state/brief/test.XXXXXXXX")
@@ -19,6 +20,10 @@ case "$*" in
     *) exit 44 ;;
 esac
 root=${0%/bin/codex}
+case "$*" in
+    *"--model gpt-6.2-sol --effort high "*|*"--model example --effort medium "*) ;;
+    *) echo 'Unexpected model settings' >&2; exit 46 ;;
+esac
 echo run >> "$root/calls"
 while [ "$1" != -o ]; do shift; done
 cat > "$root/model-input"
@@ -56,7 +61,12 @@ reject first '.work_item.goal="private"'
 reject first '.work_item.input.fields.synthetic="false"'
 reject first '.work_item.fence=2'
 test ! -e calls
+if envelope first | ORBIT_CODEX_EFFORT=unsupported "$program" --mcp-config private >out 2>err; then exit 1; fi
+test ! -e 1
+test ! -e calls
 send first > original
+test "$(cat 1/model)" = gpt-6.2-sol
+test "$(cat 1/effort)" = high
 send first > repeat
 cmp original repeat
 jq -se 'length==2 and .[0].isReplay and .[1].result=="draft one" and .[1].usage.output_tokens==29 and (.[1]|has("total_cost_usd")|not)' original >/dev/null
@@ -70,7 +80,12 @@ reject second '.asks[0].answer.feedback="private"'
 reject second '.asks[0].body.run_id="wrong"'
 reject second '.asks[0].answer.verdict="approve"'
 test "$(cat calls)" = run
-send second > updated
+envelope second | ORBIT_CODEX_MODEL=example ORBIT_CODEX_EFFORT=medium "$program" --mcp-config private > updated
+test "$(cat 2/model)" = example
+test "$(cat 2/effort)" = medium
+send second > replayed
+cmp updated replayed
+test "$(cat 2/effort)" = medium
 jq -se '.[1].result=="draft two"' updated >/dev/null
 test "$(wc -l < calls)" -eq 2
 for problem in interrupt unexpected; do

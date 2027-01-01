@@ -23,9 +23,9 @@ model_provider() {
 model_policy() {
     # The packaged defaults can be root-readable. Do not elevate the worker.
     docker cp "$id:/app/config/policy.json" - | tar -xOf - |
-        jq -ces --arg base "$base_url" --arg model "$model" '
+        jq -ces --arg base "$base_url" --arg model "$model" --arg effort "$effort" '
             select(length==1) | .[0] | .profiles={chat:{source:"direct",model:$model,
-                baseUrl:$base,credentialEnv:"PLATFORM_MODEL_API_KEY",reasoningEffort:"low",
+                baseUrl:$base,credentialEnv:"PLATFORM_MODEL_API_KEY",reasoningEffort:$effort,
                 webSearch:false,imageInput:false}} | .defaultProfile="chat" | .maxTurnSeconds=180 | .maxToolCalls=1'
 }
 
@@ -82,7 +82,8 @@ model_service() {
     esac
     config=$APP_DEV_STATE/nyxbot.json
     receipt=$APP_DEV_STATE/nyxbot.id
-    cfg=$(jq -ces 'select(length==1)|.[0]|select(keys==["baseUrl","image","model","port","slug"]
+    cfg=$(jq -ces 'select(length==1)|.[0]|select(keys==["baseUrl","image","model","port","reasoningEffort","slug"]
+        and (.reasoningEffort|IN("low","medium","high"))
         and (.image|test("\\Asha256:[0-9a-f]{64}\\z"))
         and (.baseUrl|test("\\Ahttps://[a-zA-Z0-9.-]+(/[A-Za-z0-9._/-]*)?\\z"))
         and (.model|test("\\A[a-zA-Z0-9._-]+\\z")) and (.slug|test("\\A[a-z0-9_-]+\\z"))
@@ -93,6 +94,7 @@ model_service() {
     slug=$(printf '%s' "$cfg" | jq -r .slug)
     base_url=$(printf '%s' "$cfg" | jq -r .baseUrl)
     model=$(printf '%s' "$cfg" | jq -r .model)
+    effort=$(printf '%s' "$cfg" | jq -r .reasoningEffort)
     network=$(docker inspect --type container "$COMPOSE_PROJECT_NAME-nyxid-1" |
         jq -er --arg owner "$COMPOSE_PROJECT_NAME" 'select(length==1)|.[0]|
             select(.Config.Labels["com.docker.compose.project"]==$owner and
@@ -146,7 +148,7 @@ exec /usr/local/bin/nyxagent'
         'length==1 and .[0]==$expected' >/dev/null || fail_model 'Active model policy differs'
     docker exec "$network" curl -q --noproxy '*' -fsS --max-time 5 "http://127.0.0.1:$port/readyz" |
         jq -es 'length==1 and .[0].status=="ready"' >/dev/null || fail_model 'Model service not ready'
-    echo "Local model ready ($model). No model request was sent."
+    echo "Local model ready ($model, $effort). No model request was sent."
 }
 
 model_service "$@"

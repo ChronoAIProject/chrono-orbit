@@ -34,16 +34,16 @@ EOF
     client=isolated site=http://localhost:4004 tenant=a slot=1 samples=/dev/null
     curl() {
         [ "$*" = '-q --noproxy * --globoff -sS --max-time 8 -H @isolated/browser.header -H Origin: http://localhost:4004 -H Content-Type: application/json -o isolated/reply -w %{http_code} %{time_total} http://localhost:4001/budget --data-binary @input' ] || return 97
-        echo "$response"
+        echo "$timed_response"
         return "$rc"
     }
-    response='200 0.012345' rc=0
+    timed_response='200 0.012345' rc=0
     url=http://localhost:4001
     timed_request write http://localhost:4001/budget --data-binary @input
     [ "$url" = http://localhost:4001 ]
-    response='429 0.005000'
+    timed_response='429 0.005000'
     if timed_request write http://localhost:4001/budget --data-binary @input; then exit 1; else [ "$?" = 1 ]; fi
-    response='200 8.000000' rc=28
+    timed_response='200 8.000000' rc=28
     if timed_request write http://localhost:4001/budget --data-binary @input; then exit 1; else [ "$?" = 2 ]; fi
     echo 'Capacity quantiles, transport, missing and duplicate receipt checks passed.'
 )
@@ -53,7 +53,7 @@ EOF
     clock_gate 0 0
     clock_gate 300 3600
     for times in '301 1' '1 3601' '-1 1' '1 -1'; do
-        if clock_gate $times; then exit 1; fi
+        if clock_gate "${times% *}" "${times#* }"; then exit 1; fi
     done
     fixture_status DELETE 204
     if fixture_status DELETE 200 || fixture_status POST 204; then exit 1; fi
@@ -147,7 +147,7 @@ work=/mock
 curl() {
     case "$*" in
         "-q --noproxy * -sS --max-time 20 -b /mock/cookie -H Origin: http://localhost:65535 -H Idempotency-Key: orbit-local-first -H Content-Type: application/json -X POST http://localhost:65535/v1/orders -w %{http_code} -o /mock/body --data-binary @/mock/input")
-            printf %s "$response"; return "$transport" ;;
+            printf %s "$order_response"; return "$order_transport" ;;
         *) exit 99 ;;
     esac
 }
@@ -159,8 +159,8 @@ mv() {
     esac
 }
 for pair in 201:0 403:0 409:0 503:0 000:28; do
-    response=${pair%:*}
-    transport=${pair#*:}
+    order_response=${pair%:*}
+    order_transport=${pair#*:}
     saved=no
     rc=0
     guild_api POST first orders --data-binary @/mock/input >/dev/null || rc=$?
@@ -189,7 +189,7 @@ echo 'Guild request, status, timeout and receipt checks passed.'
     guild_exchange() {
         case "$*" in
             'POST orbit-lease-submit-second workspaces/ws/runs/run2/submit -H Acting-As: worker -H Fencing-Token: 2 --data-binary @/mock/recovery/second-result.json')
-                printf %s "$response"; return "$transport" ;;
+                printf %s "$response"; return "$recovery_transport" ;;
             *) return 99 ;;
         esac
     }
@@ -198,14 +198,14 @@ echo 'Guild request, status, timeout and receipt checks passed.'
         saved=yes
     }
     for name in accepted replay; do
-        transport=0 response=200 saved=no
+        recovery_transport=0 response=200 saved=no
         recovery_submit second "$name" 200 >/dev/null
         [ "$saved" = yes ]
     done
     name=denied
     for pair in 409:0 200:0 503:0 000:28; do
         response=${pair%:*}
-        transport=${pair#*:}
+        recovery_transport=${pair#*:}
         saved=no rc=0
         recovery_submit second "$name" 409 >/dev/null || rc=$?
         case $pair in
@@ -309,7 +309,7 @@ echo 'Guild request, status, timeout and receipt checks passed.'
     printf '%s\n' 'model_provider = "selected"' '[model_providers.selected]' 'base_url = "https://model.test/"' >"$HOME/.codex/config.toml"
     mock_id=$(printf '%064d' 1)
     printf '%s\n' "$mock_id" >"$model_temp/nyxbot.id"
-    jq -n --arg image "sha256:$mock_id" '{model:"example",baseUrl:"https://model.test/",image:$image,slug:"demo",port:8495}' >"$model_temp/nyxbot.json"
+    jq -n --arg image "sha256:$mock_id" '{model:"example",reasoningEffort:"high",baseUrl:"https://model.test/",image:$image,slug:"demo",port:8495}' >"$model_temp/nyxbot.json"
     # Never pass even the synthetic credential as a CLI argument or log line.
     key_fixture=only-for-initialization
     docker() {
@@ -363,9 +363,16 @@ echo 'Guild request, status, timeout and receipt checks passed.'
     [ ! -e "$model_temp/inputs" ]
     run_model model-up
     phase=running
+    jq -e '.profiles.chat.model=="example" and .profiles.chat.reasoningEffort=="high"' "$model_temp/policy" >/dev/null
     rm "$HOME/.codex/auth.json"
     run_model model-up
     run_model model-check
+    cp "$model_temp/nyxbot.json" "$model_temp/known"
+    jq '.reasoningEffort="low"' "$model_temp/known" >"$model_temp/nyxbot.json"
+    refused_model model-check 'Active model policy differs'
+    jq '.reasoningEffort="unsupported"' "$model_temp/known" >"$model_temp/nyxbot.json"
+    refused_model model-up 'Invalid local model configuration'
+    cp "$model_temp/known" "$model_temp/nyxbot.json"
     (readiness='{"status":"starting"}'; refused_model model-check 'service not ready')
     echo '{}' >"$model_temp/policy"
     refused_model model-up 'Active model policy differs'

@@ -6,11 +6,13 @@
 
 这一步只启动本机 NyxBot 的模型服务。只在本人的专用 Docker 引擎和合成工作区使用。先核对已登记的私有服务、端口、服务标识和允许使用模型的本人。服务地址为共享网络内的 `http://localhost:<port>`，不要向宿主发布这个端口。工单身份、业务服务权限和发帖授权各自独立。
 
-在原 `APP_DEV_PORT_BASE` 对应的 `.chrono-harness/state/app-dev/$APP_DEV_PORT_BASE/nyxbot.json` 中只保存以下五项。将示例值换成当前受信配置。镜像使用已核对的本机 NyxAgent 镜像完整 ID，使用过的源码修订是 `8ff25cbdd82ead0607a8f9e9510cb9ebc4e961a8`。只支持 Codex 顶层 `model_provider` 和同名 `[model_providers.…]` 节中的双引号 HTTPS 地址。模型由本机指定，服务地址必须逐字相同。
+在原 `APP_DEV_PORT_BASE` 对应的 `.chrono-harness/state/app-dev/$APP_DEV_PORT_BASE/nyxbot.json` 中只保存以下六项。将示例值换成当前受信配置。镜像使用已核对的本机 NyxAgent 镜像完整 ID，使用过的源码修订是 `8ff25cbdd82ead0607a8f9e9510cb9ebc4e961a8`。只支持 Codex 顶层 `model_provider` 和同名 `[model_providers.…]` 节中的双引号 HTTPS 地址。模型由本机指定，服务地址必须逐字相同。
 
 ```json
-{"image":"sha256:<本机镜像的64位十六进制ID>","model":"<已核模型>","baseUrl":"https://provider.example/","slug":"<已登记的服务标识>","port":8495}
+{"image":"sha256:<本机镜像的64位十六进制ID>","model":"<已核模型>","reasoningEffort":"high","baseUrl":"https://provider.example/","slug":"<已登记的服务标识>","port":8495}
 ```
+
+`reasoningEffort` 选择模型支持的 `low`、`medium` 或 `high`。已有配置先补入当前实际值。策略变化时先保全运行回执，再按下述停机和启动流程切换。就绪只确认运行策略，模型接受的参数和本次用量须以调用原件另核。
 
 ```sh
 mise run app-dev model-up
