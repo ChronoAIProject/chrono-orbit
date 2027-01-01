@@ -757,6 +757,219 @@ fn work_case(money: bool) -> (Workspace, Value, Value) {
     (w, change, summary)
 }
 
+fn portable_case(money: bool) -> (Workspace, Value, Value) {
+    let (origin, request, _) = work_case(money);
+    let mut definition = serde_json::to_value(&origin.published().unwrap().definition).unwrap();
+    let mut graph = serde_json::to_value(&origin.workflows.versions.last().unwrap().graph).unwrap();
+    graph["triggers"] = json!(["manual"]);
+    let role = &graph["nodes"][0]["action"]["role"];
+    let output = &request["request"]["output"];
+    let first = json!({"workflow":graph["key"],"label":"Start","role":role,"view":"select",
+            "fields":request["request"]["fields"],"output":output,"skill":"study","skillVersion":"v2"});
+    let follow = json!({"workflow":"follow","fromWorkflow":graph["key"],"label":"Follow","role":role,
+            "view":"continue","fields":definition["views"][1]["columns"],"output":output,"skill":"check","skillVersion":"1"});
+    definition["roles"] = json!([role]);
+    definition["handoffs"] = json!([follow, first]);
+    let mut next = graph.clone();
+    next["key"] = json!("follow");
+    let package = json!({"format":"orbit.work/1","definition":definition,"workflows":[next,graph]});
+    (origin, request, package)
+}
+
+#[test]
+fn portable_work_requires_a_complete_unbound_graph_before_any_publication() {
+    for money in [true, false] {
+        let (origin, request, package) = portable_case(money);
+        let install = |w: &mut Workspace, package: Value| {
+            work_change(w, json!({"kind":"installWork","package":package}))
+        };
+        for (path, value) in [
+            ("/format", json!("orbit.work/2")),
+            ("/definition/handoffs", Value::Null),
+            ("/definition/handoffs/0/fromWorkflow", json!("follow")),
+            ("/definition/handoffs/1/fields", json!(["not_visible"])),
+            ("/workflows/0/key", package["workflows"][1]["key"].clone()),
+            ("/workflows/1/key", json!("missing")),
+            ("/workflows/0/nodes/0/action/role", json!("other")),
+            ("/workflows/0/nodes/0/action/parent", json!("foreign")),
+            ("/workflows/1/nodes/0/action/blockers", json!(["foreign"])),
+            ("/workflows/1/nodes/0/action/failed", json!("done")),
+            ("/workflows/1/triggers", json!(["daily"])),
+        ] {
+            let mut broken = package.clone();
+            *broken.pointer_mut(path).unwrap() = value;
+            let mut w = Workspace::default();
+            let before = serde_json::to_value(&w).unwrap();
+            assert!(
+                matches!(install(&mut w, broken), Err(Failure::Invalid(_))),
+                "{path}"
+            );
+            assert_eq!(before, serde_json::to_value(w).unwrap(), "{path}");
+        }
+        let mut foreign = package.clone();
+        foreign["credential"] = json!("never-copy");
+        assert!(
+            serde_json::from_value::<Command>(json!({"expectedRevision":0,
+            "change":{"kind":"installWork","package":foreign}}))
+            .is_err()
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert("content-type", "application/json".parse().unwrap());
+        let mut malformed = package.clone();
+        malformed["workflows"][1]["limits"]["starts"] = json!("one");
+        let bytes = Bytes::from(
+            serde_json::to_vec(&json!({"expectedRevision":0,
+                "change":{"kind":"installWork","package":malformed}}))
+            .unwrap(),
+        );
+        let Err(Failure::Invalid(errors)) = parse::<Command>(&headers, &bytes) else {
+            panic!("invalid graph should point to the offending input");
+        };
+        assert_eq!(errors[0].path, "/change/package/workflows/1/limits/starts");
+        let mut w = Workspace::default();
+        let receipt = install(&mut w, package.clone()).unwrap();
+        assert_eq!((receipt.revision, receipt.version, w.revision), (6, 6, 6));
+        assert_ne!(
+            origin.published().unwrap().namespace,
+            w.published().unwrap().namespace
+        );
+        assert!(w.instances.is_empty() && w.workflows.runs.is_empty());
+        assert_eq!(
+            w.workflows.versions.iter().filter(|v| v.published).count(),
+            2
+        );
+        let reload = mongodb::bson::serialize_to_document(&w).unwrap();
+        let mut w: Workspace = mongodb::bson::deserialize_from_document(reload).unwrap();
+        let before = serde_json::to_value(&w).unwrap();
+        assert!(matches!(
+            install(&mut w, package),
+            Err(Failure::Conflict("work_package_conflict"))
+        ));
+        assert_eq!(before, serde_json::to_value(&w).unwrap());
+        let created = work_change(
+            &mut w,
+            json!({"kind":"create","version":receipt.version,"record":origin.instances[0].record}),
+        )
+        .unwrap();
+        let mut task = request;
+        task["request"]["source"] = json!(created.instance);
+        task["request"]["version"] = json!(receipt.version);
+        task["request"]["workflow"] = json!(w.workflows.versions.last().unwrap().revision);
+        work_change(&mut w, task).unwrap();
+        assert_eq!(w.workflows.runs.len(), 1);
+    }
+}
+
+async fn check_package_race(one: Value, two: Value) {
+    use crate::store::Store;
+    let env = crate::Settings::from([
+        (
+            "MONGODB_URI".into(),
+            std::env::var("TEST_MONGODB_URI").unwrap(),
+        ),
+        (
+            "MONGODB_DATABASE".into(),
+            format!("blueprint_package_{}", instance_id()),
+        ),
+    ]);
+    let store = Store::new(&env).await.unwrap();
+    let peer = Store::new(&env).await.unwrap();
+    let a = Ledger {
+        store: &store,
+        issuer: "https://issuer.test",
+        organization: "a",
+        author: "owner",
+    };
+    let b = Ledger { store: &peer, ..a };
+    let command = |package: &Value| -> Command {
+        serde_json::from_value(
+            json!({"expectedRevision":0,"change":{"kind":"installWork","package":package}}),
+        )
+        .unwrap()
+    };
+    let mut broken = one.clone();
+    broken["workflows"][1]["limits"]["depth"] = json!(0);
+    assert!(matches!(
+        a.commit("invalid", command(&broken)).await,
+        Err(Failure::Invalid(_))
+    ));
+    let empty = b.load().await.unwrap();
+    assert_eq!(empty.revision, 0);
+    assert!(
+        empty.operations.is_empty()
+            && empty.versions.is_empty()
+            && empty.workflows.versions.is_empty()
+    );
+    let (left, right) = tokio::join!(
+        a.commit("one", command(&one)),
+        b.commit("two", command(&two))
+    );
+    let (key, accepted, rejected) = match (left, right) {
+        (Ok(_), Err(Failure::Conflict("revision_conflict"))) => ("one", one, two),
+        (Err(Failure::Conflict("revision_conflict")), Ok(_)) => ("two", two, one),
+        results => panic!("expected a single writer, got {results:?}"),
+    };
+    // Discard the acknowledgement and resolve through a fresh client.
+    let reopened = Store::new(&env).await.unwrap();
+    let c = Ledger {
+        store: &reopened,
+        ..a
+    };
+    let saved = c.load().await.unwrap();
+    assert_eq!(saved.operations.len(), 1);
+    assert!(saved.operation("another", key).is_none());
+    let original = &saved.operation("owner", key).unwrap().receipt;
+    assert_eq!(
+        (saved.revision, original.revision, original.version),
+        (6, 6, 6)
+    );
+    assert_eq!(
+        serde_json::to_value(&saved.published().unwrap().definition).unwrap(),
+        accepted["definition"]
+    );
+    let graphs: Vec<_> = saved
+        .workflows
+        .versions
+        .iter()
+        .filter(|v| v.published)
+        .map(|v| &v.graph)
+        .collect();
+    assert_eq!(serde_json::to_value(graphs).unwrap(), accepted["workflows"]);
+    assert!(saved.instances.is_empty() && saved.workflows.runs.is_empty());
+    assert_eq!(&c.commit(key, command(&accepted)).await.unwrap(), original);
+    assert!(matches!(
+        c.commit(key, command(&rejected)).await,
+        Err(Failure::Conflict("idempotency_conflict"))
+    ));
+    let other = Ledger {
+        organization: "b",
+        ..b
+    };
+    let second = Ledger {
+        store: &store,
+        ..other
+    };
+    let (x, y) = tokio::join!(
+        other.commit(key, command(&accepted)),
+        second.commit(key, command(&accepted))
+    );
+    assert_eq!(x.unwrap(), y.unwrap());
+    let copy = other.load().await.unwrap();
+    assert_eq!(copy.operations.len(), 1);
+    assert_ne!(
+        copy.published().unwrap().namespace,
+        saved.published().unwrap().namespace
+    );
+    assert_eq!(c.load().await.unwrap().operations.len(), 1);
+    store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn portable_work_publication_is_atomic_across_clients() {
+    check_package_race(portable_case(false).2, portable_case(true).2).await;
+}
+
 fn observed_work(job: Dispatch, answer: Value) -> ObservedDispatch {
     use ring::digest::{digest, SHA256};
     let result = json!({"summary":answer.to_string()});

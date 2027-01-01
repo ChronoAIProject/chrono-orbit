@@ -20,6 +20,12 @@
 .blueprint .bp-tabs button[aria-pressed=true] { color: var(--fg); border-color: var(--text-accent); }
 .bp-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: clamp(20px, 4vw, 64px); }
 .bp-grid > * { min-width: 0; overflow-wrap: anywhere; }
+.bp-package ul { list-style:none; padding:0; margin:14px 0; }
+.bp-package li { padding:9px 14px; border-inline-start:3px solid var(--text-accent); background:var(--wash); }
+.bp-package li + li { margin-top:6px; }
+.bp-package li div { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+.bp-package li div b { color:var(--text-accent); }
+.bp-package small { display:block; margin-top:4px; color:var(--muted); }
 .bp-records { grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr); }
 .bp-grid section, .bp-grid details { padding-block: 16px; border-bottom: 1px solid var(--line); }
 .bp-grid details summary { cursor: pointer; }

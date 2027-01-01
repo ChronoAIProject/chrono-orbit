@@ -63,6 +63,40 @@ pub fn can_publish(draft: bool, latest: bool) -> bool {
     draft && latest
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (definitions == 0 && flows == 0 && instances == 0 && runs == 0 && schedules == 0)
+))]
+pub fn empty_work_target(
+    definitions: usize,
+    flows: usize,
+    instances: usize,
+    runs: usize,
+    schedules: usize,
+) -> bool {
+    definitions == 0 && flows == 0 && instances == 0 && runs == 0 && schedules == 0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (format && count > 0 && count <= 64 && unique == count && handoffs == count)
+))]
+pub fn package_size(format: bool, count: usize, unique: usize, handoffs: usize) -> bool {
+    format && (1..=64).contains(&count) && unique == count && handoffs == count
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (first && role_matches && local && manual_only && reviewed && root_reachable)
+))]
+pub fn portable_handoff(
+    first: bool,
+    role_matches: bool,
+    local: bool,
+    manual_only: bool,
+    reviewed: bool,
+    root_reachable: bool,
+) -> bool {
+    first && role_matches && local && manual_only && reviewed && root_reachable
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures valid == (bytes <= 8_388_608)))]
 pub fn fits_workspace(bytes: usize) -> bool {
     bytes <= 8_388_608

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { LogIn, ShieldCheck, Plus, Settings2, Building2, ChevronRight, FileDown, FileUp, GitBranch, Play, RotateCw } from 'lucide-react'
 import { messages } from '../messages'
 import { signInHref } from '../account'
@@ -9,14 +9,14 @@ import { dispatches } from '../dispatch'
 import type { Queue } from '../dispatch'
 import { organizationChart } from '../chart'
 import type { ChartView } from '../chart'
-import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, recordInput, emptyDefinition, viewPresentation } from './client'
+import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, portableWork, previewWork, recordInput, emptyDefinition, viewPresentation } from './client'
 import { Lifecycle } from './Lifecycle'
 import { Controls } from './Controls'
 import { Governance } from './Governance'
 import { Upgrade } from './Upgrade'
 import { Workflow } from './Workflow'
 import { Planner } from './Planner'
-import type { Change, Field, Instance, Pending, Preview, Problem, Receipt, Version, Workspace } from './client'
+import type { Change, Field, Instance, Pending, Preview, Problem, Receipt, Version, WorkPackage, Workspace } from './client'
 import './blueprint.css'
 
 const StudioPanel = lazy(() => import('./WorkPanel').then(m => ({default:m.StudioPanel})))
@@ -134,6 +134,26 @@ function Problems({ items, t }: { items: Problem[]; t: Copy }) {
   if (!items.length) return null
   return <ul className="bp-problems" role="alert">{items.map(({ path, code }, i) =>
     <li key={i}>{path && <code>{path} </code>}{t[code] ?? code}</li>)}</ul>
+}
+
+function PackageSummary({pack,t}: {pack:WorkPackage; t:Copy}) {
+  const {objects,views,handoffs} = pack.definition
+  const steps = handoffs!
+  return <section className="bp-package">
+    <h3><GitBranch size={17}/>{t.packagePreview} · {steps.length}</h3>
+    <ul>{steps.map(step => {
+      const from = steps.find(s=>s.workflow===step.fromWorkflow)
+      const input = views.find(v=>v.key===step.view)!.object
+      return <li key={step.workflow}>
+        <div><span>{from?.label ?? objects.find(o=>o.key===input)!.label}</span>
+          <ChevronRight size={14}/><b>{step.label}</b><ChevronRight size={14}/>
+          <span>{objects.find(o=>o.key===step.output)!.label}</span></div>
+        <small>{t.packageRole} <b>{step.role}</b> · {t.workSkill} {step.skill} / {step.skillVersion}</small>
+        <small>{t.workInput} · {step.view} · {step.fields.join(' · ')}</small>
+      </li>
+    })}</ul>
+    <p>{t.packageScope}</p>
+  </section>
 }
 
 function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: boolean; org: string; locale: string; t: Copy }) {
@@ -283,7 +303,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       } else if (op?.body.change.kind === 'template') {
         const selected = workspace.versions.find(v => v.revision === result.version)
         if (selected && !unsaved) showVersion(selected)
-      } else if (!op || ['draft', 'import', 'publish', 'edit', 'revisePlan'].includes(op.body.change.kind)) {
+      } else if (!op || ['draft', 'import', 'installWork', 'publish', 'edit', 'revisePlan'].includes(op.body.change.kind)) {
         showVersion(workspace.versions.find(v => v.revision === result.version))
       }
     } catch (error) {
@@ -326,6 +346,16 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
 
   const version = data?.versions.find(v => v.revision === selected)
   const latest = data?.versions.at(-1)
+  const file = useMemo(() => {
+    const pack = data && tab === 'model' && portableWork(data)
+    return pack ? JSON.stringify(pack) : null
+  }, [data,tab])
+  const pack = useMemo(() => previewWork(definition), [definition])
+  const hasContent = data && Boolean(data.versions.length || data.instances.length || data.workflows.versions.length ||
+    data.workflows.runs.length || data.workflows.schedules.length)
+  const tooLarge = pack && new TextEncoder().encode(JSON.stringify({
+    expectedRevision:data?.revision,change:{kind:'installWork',package:pack}
+  })).length > 128 * 1024
   const locked = busy || Boolean(unresolved) || Boolean(waiting)
   const pristine = version && portable(version) === definition && !importing
   const unsaved = version ? !pristine : importing || definition !== initial()
@@ -414,23 +444,37 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
                 event.target.value = ''
                 try {
                   if (file.size > 128 * 1024) throw new BlueprintError('blueprint_capacity', 413)
-                  const graph = JSON.parse(await file.text())
-                  setDefinition(JSON.stringify(graph, null, 2))
+                  const text = await file.text()
+                  const graph = JSON.parse(text)
+                  setDefinition(previewWork(text) === undefined ? JSON.stringify(graph, null, 2) : text)
                   setImporting(true)
+                  setProblems([])
                   setPreview(undefined)
                 } catch (error) { report(error) }
               }} />
             </label>
             {version && <a download={'definition-v' + version.revision + '.json'}
               href={'data:application/json;charset=utf-8,' + encodeURIComponent(portable(version))}><FileDown size={16} />{t.export} v{version.revision}</a>}
+            {published && file && <a download={'work-v' + published.revision + '.json'}
+              href={'data:application/json;charset=utf-8,' + encodeURIComponent(file)}><FileDown size={16}/>{t.exportPackage} v{published.revision}</a>}
+            {published?.definition.handoffs?.length && !file ? <small>{t.packageUnavailable}</small> : null}
           </div>
-          <label>{importing ? t.importDraft : t.definition}
-            <textarea className="bp-code" spellCheck={false} value={definition} readOnly={busy || !!waiting} onChange={event => {
+          {pack && <PackageSummary pack={pack} t={t}/>}
+          {pack === null && <p role="alert">{t.invalid_work_package}</p>}
+          {pack && hasContent && <p role="alert">{t.work_package_conflict}</p>}
+          {tooLarge && <p role="alert">{t.blueprint_capacity}</p>}
+          {pack !== undefined && <div className="bp-toolbar">
+            <button className="primary-button" disabled={locked || !pack || hasContent || !!tooLarge}
+              onClick={() => pack && write({kind:'installWork',package:pack})}>{t.installPackage}</button>
+            <button disabled={locked} onClick={() => showVersion(version)}>{t.cancelPackage}</button>
+          </div>}
+          <label>{pack !== undefined ? t.packageSource : importing ? t.importDraft : t.definition}
+            <textarea className="bp-code" spellCheck={false} value={definition} readOnly={locked} onChange={event => {
               setDefinition(event.target.value)
               setPreview(undefined)
             }} />
           </label>
-          <div className="bp-toolbar">
+          {pack === undefined && <div className="bp-toolbar">
             <button disabled={locked} onClick={() => {
               try {
                 const graph = JSON.parse(definition)
@@ -442,7 +486,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
             <button className="primary-button" disabled={locked || !pristine || version !== latest || version.draft !== null || version.source === 'upgradeDraft'
                 || (version.source === 'template' && !!data.published) || data.templates.retired.some(r => r.version === version.revision)}
               onClick={() => version && write({ kind: 'publish', draft: version.revision })}>{t.publish}</button>
-          </div>
+          </div>}
         </div>
         <aside>
           <h2>{t.versions}</h2>

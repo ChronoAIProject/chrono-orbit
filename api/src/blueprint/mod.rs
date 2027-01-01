@@ -227,7 +227,7 @@ fn ledger<'a>(a: &'a App, member: &'a CompanyMember) -> Ledger<'a> {
     }
 }
 
-// verus-boundary 1d07bc3f80bce0348708c26a625e43cf63886fef80826cfb96db58b28f308fff mechanical: decodes HTTP content type and JSON bytes while retaining nested graph error locations.
+// verus-boundary f220abde41d641bf529efdeb84053c3ec2b2497dbffb76ee7234dc42b79e41f4 mechanical: decodes HTTP content type and JSON bytes while retaining nested graph error locations.
 fn parse<T: DeserializeOwned>(headers: &HeaderMap, bytes: &Bytes) -> Outcome<T> {
     if !headers
         .get("content-type")
@@ -244,6 +244,9 @@ fn parse<T: DeserializeOwned>(headers: &HeaderMap, bytes: &Bytes) -> Outcome<T> 
         serde_json::from_slice(bytes).map_err(|_| Failure::Auth(crate::invalid("invalid_json")))?;
     // Internally tagged command enums buffer their payload. Decode the nested graph
     // separately to retain the precise array index of a bad rule.
+    if let Some(package) = data.pointer("/change/package") {
+        decode::<WorkPackage>(package, "/change/package")?;
+    }
     if let Some(graph) = data.pointer("/change/definition") {
         decode::<Definition>(graph, "/change/definition")?;
     }
@@ -308,7 +311,7 @@ fn request_key(h: &HeaderMap) -> Outcome<&str> {
         .ok_or_else(|| Failure::Auth(crate::invalid("invalid_idempotency_key")))
 }
 
-/// Commit one revision as administrator. Proxy calls require personal account:read delegation.
+/// Commit one command as administrator. Proxy calls require personal account:read delegation.
 #[utoipa::path(post, path="/api/v1/companies/{organization}/blueprint", operation_id="commitOrbitBlueprint",
     params(("organization"=String, Path, description="NyxID organization UUID"),("Idempotency-Key"=String, Header, description="Stable key for the same command and actor")),
     security(("NyxIDProxy"=[]), ("BrowserSession"=[])), request_body=Command,
@@ -475,7 +478,7 @@ async fn preview_upgrade(
     Calendar,Schedule,FlowRun,Frame,Vote,Trace,Signal,DispatchReport,DispatchState,
     WorkRequest,WorkBinding,WorkArtifact,WorkSource,
     PlanRequest, PlanMode, Outline, GeneratedPlan, PlanUsage, PlanJob, PlanWork,
-    Command, Change, Definition, BlueprintObject, Field, FieldType, Edge, View, Node, Condition, Transition,
+    Command, Change, WorkPackage, Definition, BlueprintObject, Field, FieldType, Edge, View, Node, Condition, Transition,
     RecordInput, Link, Version, Instance, Step, Receipt, Scenario, Preview, Problem, BlueprintSnapshot, BlueprintView, BlueprintRow
 )), servers((url="/")))]
 pub(crate) struct BlueprintApi;

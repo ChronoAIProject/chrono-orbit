@@ -58,6 +58,7 @@ export type Workspace = {
   views: { key: string; counts: Record<string, number>; rows: { id: string; state: string; values: Record<string, unknown> }[] }[]
 }
 export type Change =
+  | { kind: 'installWork'; package: WorkPackage }
   | { kind: 'requestWork'; request: WorkRequest }
   | { kind: 'flow'; action: FlowAction }
   | { kind: 'template'; action: TemplateAction }
@@ -338,17 +339,80 @@ export function newWorkflow(kind: 'decision' | 'blank' | 'work'): FlowGraph {
     limits: { depth: 4, starts: 16, budgetMinor: 0 }, nodes }
 }
 
-export function workFlows(versions: FlowVersion[]) {
-  const current = new Map(versions.filter(v => v.published).map(v => [v.graph.key, v]))
-  return [...current.values()].filter(({graph}) => {
-    const entry = graph.nodes.find(n => n.key === graph.entry)?.action
-    if (entry?.kind !== 'guild' || !graph.triggers.includes('manual') || graph.fields.length ||
-        graph.nodes.some(n => n.action.kind === 'call')) return false
-    return ['completed','failed','rejected','canceled','timeout'].every(edge => {
-      const end = graph.nodes.find(n => n.key === entry[edge])?.action
-      return end?.kind === 'exit' && end.ok === (edge === 'completed')
-    })
+function workGraph(graph: FlowGraph) {
+  const entry = graph.nodes.find(n => n.key === graph.entry)?.action
+  if (entry?.kind !== 'guild' || !graph.triggers.includes('manual') || graph.fields.length ||
+      graph.nodes.some(n => n.action.kind === 'call')) return false
+  return ['completed','failed','rejected','canceled','timeout'].every(edge => {
+    const end = graph.nodes.find(n => n.key === entry[edge])?.action
+    return end?.kind === 'exit' && end.ok === (edge === 'completed')
   })
+}
+
+export function workFlows(versions: FlowVersion[]) {
+  const current = new Map<string,FlowVersion>()
+  for (const v of versions) {
+    const prior = current.get(v.graph.key)
+    if (v.published && (!prior || prior.revision < v.revision)) current.set(v.graph.key,v)
+  }
+  return [...current.values()].filter(({graph}) => workGraph(graph))
+}
+
+export type WorkPackage = {format:'orbit.work/1'; definition:Definition; workflows:FlowGraph[]}
+
+// Check references used in the preview. Only the server can authorize and validate a publication.
+function linkedWork(pack: WorkPackage) {
+  const {definition:d, workflows} = pack
+  const steps = d.handoffs
+  if (pack.format !== 'orbit.work/1' || Object.keys(pack).length !== 3 ||
+      !Array.isArray(steps) || !steps.length || steps.length > 64 ||
+      !Array.isArray(workflows) || workflows.length !== steps.length ||
+      ![d.views,d.roles,d.objects,d.edges].every(Array.isArray)) return false
+  const text = (value:unknown) => typeof value === 'string' && !!value.trim()
+  const byKey = uniqueBy(workflows,g=>g.key)
+  const jobs = uniqueBy(steps,s=>s.workflow)
+  const objects = uniqueBy(d.objects,o=>o.key)
+  const views = uniqueBy(d.views,v=>v.key)
+  return steps.every(s => {
+    const graph = byKey.get(s.workflow)
+    const view = views.get(s.view)
+    if (!graph || !view || ![s.workflow,s.view,s.role,s.label,s.skill,s.skillVersion,s.output,
+        objects.get(view.object)?.label, objects.get(s.output)?.label].every(text) ||
+        !d.roles?.includes(s.role) || !Array.isArray(view.columns) || !Array.isArray(s.fields) ||
+        !s.fields.length || new Set(s.fields).size !== s.fields.length ||
+        !s.fields.every(k => text(k) && view.columns.includes(k)) ||
+        !Array.isArray(graph.triggers) || graph.triggers.length !== 1 || !Array.isArray(graph.fields) ||
+        !Array.isArray(graph.nodes) || !workGraph(graph)) return false
+    const entry = graph.nodes.find(n => n.key === graph.entry)!.action
+    if (entry.role !== s.role || entry.parent != null || !Array.isArray(entry.blockers) || entry.blockers.length ||
+        graph.nodes.some(n => n.key !== graph.entry && n.action.kind !== 'exit')) return false
+    const seen = new Set<string>()
+    let key: string | null | undefined = s.workflow
+    while (key != null) {
+      const job = jobs.get(key)
+      if (!job || seen.has(key)) return false
+      seen.add(key)
+      key = job.fromWorkflow
+    }
+    return s.fromWorkflow == null || jobs.get(s.fromWorkflow)?.output === view.object
+  })
+}
+
+// undefined leaves a plain definition in the normal editor. A bad envelope cannot fall back to a draft.
+export function previewWork(text:string): WorkPackage | null | undefined {
+  let value
+  try { value = JSON.parse(text) } catch { return undefined }
+  if (!value || typeof value !== 'object' || !('format' in value || 'workflows' in value || 'definition' in value)) return undefined
+  try { return linkedWork(value) ? value : null } catch { return null }
+}
+
+export function portableWork(data: Pick<Workspace,'published'|'versions'|'workflows'>): WorkPackage | null {
+  const definition = data.versions.find(v => v.revision === data.published)?.definition
+  if (!definition?.handoffs?.length) return null
+  const keys = new Set(definition.handoffs.map(step=>step.workflow))
+  const workflows = workFlows(data.workflows.versions).filter(v => keys.has(v.graph.key)).map(v=>v.graph)
+  const pack: WorkPackage = {format:'orbit.work/1',definition,workflows}
+  return linkedWork(pack) ? pack : null
 }
 
 type WorkInput = { id: string; version: number; view: string; object: string; artifact: boolean; fields: Field[] }

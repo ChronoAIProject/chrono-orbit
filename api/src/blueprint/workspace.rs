@@ -1,7 +1,7 @@
 use super::{flow::*, model::*, planning::*, policy, upgrade::*, Failure, Outcome};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use utoipa::ToSchema;
 
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
@@ -11,9 +11,21 @@ pub struct Command {
     pub change: Change,
 }
 
+/// A portable schema and its reviewed work graphs, without tenant credentials or assignments.
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkPackage {
+    pub format: String,
+    pub definition: Definition,
+    pub workflows: Vec<FlowGraph>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 #[serde(tag = "kind", deny_unknown_fields, rename_all = "camelCase")]
 pub enum Change {
+    InstallWork {
+        package: WorkPackage,
+    },
     RequestWork {
         request: super::WorkRequest,
     },
@@ -211,7 +223,7 @@ impl Workspace {
         }
     }
 
-    // verus-boundary 8d2001c3ac5bea3da2026cfc0bd9617e654ad48a632afb3e190a0d2d58020f97 Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
+    // verus-boundary f210ea41f2c76b4014307a6bbe838e38fa5fba533b98a1657cbd34f02e29dfef Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
     pub fn apply(&mut self, author: &str, command: Command) -> Outcome<Receipt> {
         let revision = policy::next_revision(self.revision, command.expected_revision)
             .ok_or(Failure::Conflict("revision_conflict"))?;
@@ -223,6 +235,7 @@ impl Workspace {
         let imported = matches!(command.change, Change::Import { .. });
         self.templates.guard(&command.change)?;
         match command.change {
+            Change::InstallWork { package } => return self.install_work(author, package),
             Change::RequestWork { request } => {
                 self.request_work(author, request, &mut receipt, crate::identity::now())?
             }
@@ -461,6 +474,126 @@ impl Workspace {
             }
         }
         self.revision = revision;
+        Ok(receipt)
+    }
+
+    // verus-boundary 0805069ffe47a878951ca48204e10d9684c33ee5d3db3f6f63d3c46f5ef7d72b Resolve package-local graph references and extract entry facts for policy::package_size, policy::empty_work_target and policy::portable_handoff. Stage existing commands privately before replacing the caller's workspace.
+    fn install_work(&mut self, author: &str, package: WorkPackage) -> Outcome<Receipt> {
+        if !policy::empty_work_target(
+            self.versions.len(),
+            self.workflows.versions.len(),
+            self.instances.len(),
+            self.workflows.runs.len(),
+            self.workflows.schedules.len(),
+        ) {
+            return Err(Failure::Conflict("work_package_conflict"));
+        }
+        let invalid = |path: String| {
+            Failure::Invalid(vec![issue(
+                format!("/change/package/{path}"),
+                "invalid_work_package",
+            )])
+        };
+        let steps = package.definition.handoffs.as_deref().unwrap_or_default();
+        let graphs: BTreeMap<_, _> = package.workflows.iter().map(|g| (&g.key, g)).collect();
+        if !policy::package_size(
+            package.format == "orbit.work/1",
+            package.workflows.len(),
+            graphs.len(),
+            steps.len(),
+        ) {
+            return Err(invalid(
+                if package.format == "orbit.work/1" {
+                    "workflows"
+                } else {
+                    "format"
+                }
+                .into(),
+            ));
+        }
+        let mut staged = self.clone();
+        let mut apply = |change| {
+            staged.apply(
+                author,
+                Command {
+                    expected_revision: staged.revision,
+                    change,
+                },
+            )
+        };
+        let rebase = |err, prefix: &str| match err {
+            Failure::Invalid(mut problems) => {
+                for p in &mut problems {
+                    p.path = format!(
+                        "/change/package/{prefix}{}",
+                        p.path.strip_prefix("/graph").unwrap_or(&p.path)
+                    );
+                }
+                Failure::Invalid(problems)
+            }
+            other => other,
+        };
+        let draft = apply(Change::Import {
+            definition: package.definition.clone(),
+        })
+        .map_err(|err| rebase(err, "definition"))?;
+        let mut upstream = BTreeMap::new();
+        for step in steps {
+            upstream.insert(&step.workflow, step.from_workflow.as_ref());
+        }
+        let mut used = BTreeSet::new();
+        for (i, step) in steps.iter().enumerate() {
+            let path = || format!("definition/handoffs/{i}");
+            let graph = graphs.get(&step.workflow).ok_or_else(|| invalid(path()))?;
+            let mut chain = BTreeSet::new();
+            let mut cursor = Some(&step.workflow);
+            while let Some(name) = cursor {
+                if !chain.insert(name) {
+                    break;
+                }
+                cursor = *upstream.get(name).ok_or_else(|| invalid(path()))?;
+            }
+            let entry = graph.node(&graph.entry).map_err(|_| invalid(path()))?;
+            let Action::Guild {
+                role,
+                parent,
+                blockers,
+                ..
+            } = &entry.action
+            else {
+                return Err(invalid(path()));
+            };
+            if !policy::portable_handoff(
+                used.insert(&step.workflow),
+                role == &step.role,
+                parent.is_none()
+                    && blockers.is_empty()
+                    && graph
+                        .nodes
+                        .iter()
+                        .all(|n| n.key == graph.entry || matches!(n.action, Action::Exit { .. })),
+                graph.triggers == [Trigger::Manual],
+                Self::reviewed_entry(graph, &step.skill, &step.skill_version).is_ok(),
+                cursor.is_none(),
+            ) {
+                return Err(invalid(path()));
+            }
+        }
+        for (i, graph) in package.workflows.into_iter().enumerate() {
+            let saved = apply(Change::Flow {
+                action: FlowAction::Save { base: None, graph },
+            })
+            .map_err(|err| rebase(err, &format!("workflows/{i}")))?;
+            apply(Change::Flow {
+                action: FlowAction::Publish {
+                    draft: saved.version,
+                },
+            })?;
+        }
+        let receipt = apply(Change::Publish {
+            draft: draft.version,
+        })?;
+        *self = staged;
         Ok(receipt)
     }
 

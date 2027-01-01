@@ -233,16 +233,8 @@ impl Workspace {
         .to_string())
     }
 
-    // verus-boundary bc4a397ee245ff5ff1546a58e65d59b42f96f621ed9b55c04380d540e24de69f Bind one current manual graph to an explicit source. work_entry requires a single review with terminal exits, no inherited form or nested run. The original workflow owns the key, limits, deadline and role.
-    pub(super) fn request_work(
-        &mut self,
-        author: &str,
-        request: WorkRequest,
-        receipt: &mut Receipt,
-        at: u64,
-    ) -> Outcome<()> {
-        let (_, source_revision, _) = self.work_source(author, &request)?;
-        let graph = self.workflows.latest(request.workflow)?;
+    // verus-boundary 86022fb31f85e467d653ac2871d7815eecdc8fc51804c7e122278f7fc92a78dd Read the entry and terminal edge facts from a graph for policy::work_entry at installation and at dispatch.
+    pub(super) fn reviewed_entry(graph: &FlowGraph, skill: &str, version: &str) -> Outcome<()> {
         let entry = graph.node(&graph.entry)?;
         let Action::Guild {
             role,
@@ -277,10 +269,24 @@ impl Workspace {
                 .iter()
                 .any(|node| matches!(node.action, Action::Call { .. })),
             entry.cost_minor <= graph.limits.budget_minor,
-            label(role) && label(&request.skill) && label(&request.skill_version),
+            label(role) && label(skill) && label(version),
         ) {
             return Err(invalid_work("invalid_work_flow"));
         }
+        Ok(())
+    }
+
+    // verus-boundary 04817eeedb36dc585c06ed8311258bf3d89cb5acfe6b672dd437c22ff28cac9c mechanical: resolve the source and current graph, delegate to reviewed_entry and work_packet, then attach the binding to the new run.
+    pub(super) fn request_work(
+        &mut self,
+        author: &str,
+        request: WorkRequest,
+        receipt: &mut Receipt,
+        at: u64,
+    ) -> Outcome<()> {
+        let (_, source_revision, _) = self.work_source(author, &request)?;
+        let graph = self.workflows.latest(request.workflow)?;
+        Self::reviewed_entry(graph, &request.skill, &request.skill_version)?;
         self.workflows.change(
             author,
             FlowAction::Start {

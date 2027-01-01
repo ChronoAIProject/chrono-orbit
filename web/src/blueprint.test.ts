@@ -78,6 +78,55 @@ test('a state transition alone requires review even with identical visible colum
   assert.deepEqual(change.before?.values,change.after?.values)
 })
 
+import { newWorkflow, portableWork, previewWork } from './blueprint/client.ts'
+
+function packageSource() {
+  const {object} = listView()
+  const step = {view:'entry',role:'team',fields:['ref'],label:'Review',workflow:'run',output:object.key,skill:'read',skillVersion:'1'}
+  const definition = {roles:['team'],objects:[object],edges:[],handoffs:[step],
+    views:[{key:step.view,object:object.key,columns:['ref'],countByState:false}]}
+  const graph = newWorkflow('work')
+  graph.key = step.workflow
+  Object.assign(graph.nodes[0].action,{role:step.role,goal:'Read',acceptance:'Cite'})
+  const current = {graph,revision:5,published:true,base:4,author:'local-only'}
+  const version = {revision:2,namespace:'local-only',author:'local-only',source:'published',draft:1,definition}
+  return {published:2,versions:[version],workflows:{versions:[current],effects:[],runs:[],schedules:[]}}
+}
+
+test('a work export uses the publication, excluding drafts, other graphs and tenant metadata', () => {
+  const data = packageSource()
+  const current = data.workflows.versions[0]
+  const other = {...current,graph:{...current.graph,key:'unrelated'}}
+  const stale = structuredClone(current)
+  stale.revision = 3
+  stale.graph.nodes[0].action.parent = 'local-only'
+  data.workflows.versions.push(other,stale,{...stale,published:false,revision:6})
+  const pack = portableWork(data)!
+  assert.deepEqual(pack,{format:'orbit.work/1',definition:data.versions[0].definition,workflows:[current.graph]})
+  assert.equal(JSON.stringify(pack).includes('local-only'),false)
+  assert.deepEqual(previewWork(JSON.stringify(pack)),pack)
+  assert.equal(previewWork(JSON.stringify(pack.definition)),undefined)
+  assert.equal(portableWork({...data,published:null}),null)
+  data.workflows.versions.push({...stale,revision:7})
+  assert.equal(portableWork(data),null)
+})
+
+test('missing, foreign, cyclic and malformed graphs never become a valid package preview', () => {
+  const pack = portableWork(packageSource())!
+  const step = pack.definition.handoffs![0]
+  for (const value of [{...pack,format:'orbit.work/2'},{...pack,credential:'secret'},{...pack,workflows:[]},
+      {...pack,workflows:[null]}, {...pack,definition:{...pack.definition,objects:[null]}},
+      ...[{fromWorkflow:step.workflow},{fromWorkflow:'other'},{role:'other'},{label:{}},{fields:['hidden']}]
+      .map(change=>({...pack,definition:{...pack.definition,handoffs:[{...step,...change}]}}))]) {
+    assert.equal(previewWork(JSON.stringify(value)),null)
+  }
+  for (const change of [{parent:'local-only'},{blockers:['other']},{role:'other'},{failed:'done'}]) {
+    const data = packageSource()
+    Object.assign(data.workflows.versions[0].graph.nodes[0].action,change)
+    assert.equal(portableWork(data),null)
+  }
+})
+
 test('company and account are explicit and ambiguous writes use the original scoped receipt', async () => {
   const paths: string[] = []
   const op: Pending = { key: 'original-key', body: { expectedRevision: 3, change: { kind: 'publish', draft: 3 } } }
