@@ -620,6 +620,8 @@
 .staff-turns,.staff-turns > span,.bp-studio .staff-intake { display:flex; align-items:center; gap:5px; flex-wrap:wrap; }
 .staff-turns { margin-top:5px; gap:12px; min-height:19px; color:#52576a; font-size:12px; }
 .staff-turns b { width:18px; line-height:18px; border-radius:50%; text-align:center; color:#5b38ba; background:#ede9ff; }
+.staff-route { margin:7px 3px 0; color:var(--ink); font-weight:550; }
+.staff-route b { background:white; color:var(--ink); }
 .bp-studio .staff-intake { border:1px solid #0001; padding:3px 7px; background:#fff9; border-radius:6px; color:#565c6c; }
 .staff-intake[data-ready=false] { color:#915014; background:#fff8eb; }
 .staff-card .staff-intake { margin-top:6px; }

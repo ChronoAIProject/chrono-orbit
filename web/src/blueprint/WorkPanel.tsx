@@ -673,7 +673,7 @@ export function businessRoutes(views: StudioView[], newest: FlowRun[], subject: 
   })
 }
 
-type StaffDetails = { key?: KeyView; snapshot?: {backend:string;model:string} }
+type StaffDetails = { key?: KeyView; snapshot?: {backend:string;model:string} | null }
 type Participants = {holder?:Staff; reviewer?:Staff}
 
 export function workParticipants(runs:FlowRun[], staff:Staff[], queue?:Queue|null, company?:CompanyDetail|null) {
@@ -766,19 +766,29 @@ function DepartmentCards({roster,selected,select,t,runs,name,detailed,participan
           title={name(a.role)+' · '+(a.ready ? t.staffOnList : t.deskUnavailable)}>
           <CircleDashed size={12}/>{a.ready ? t.staffChecked : t.staffPaused}
         </small>
+        const duties = shared ? steps.flatMap((s,j)=>s.workflow && s.spec.role===primary.role ? [
+          <span key={j}><b>{j+1}</b>{s.spec.label}</span>] : []) : []
         return <section key={i} className="staff-unit">
         <header>
           <Network size={19}/><h2>{g.name}</h2>
           {shared ? intake(primary) : !g.staff.some(p=>p.assigned) && <small className="staff-intake">{t.staffPlan}</small>}
           <span><Users size={14}/>{g.staff.length}</span>
         </header>
+        {shared && (duties.length>0 || g.name!==name(primary.role)) && <div className="staff-route staff-turns">
+          {g.name!==name(primary.role) && <span><Route size={14}/>{name(primary.role)}</span>}
+          {duties}
+        </div>}
         {detailed && g.mission && <p>{g.mission}</p>}
         <div className="staff-people">
           {g.staff.map(p=>{
             const execution = executionFor(p,runs,roster)
-            const snapshot = roster.details.get(staffIdentity(p))?.snapshot
-            const backend = execution?.backend || snapshot?.backend || (p.self ? t.staffSelf : t.staffUnknown)
-            const model = execution?.model || snapshot?.model || t.staffUnknown
+            const details = roster.details.get(staffIdentity(p))
+            const snapshot = details?.snapshot
+            const unknown = !details ? t.loading : snapshot===null ? t.staffUnknown : t.staffPending
+            const backend = execution?.backend || snapshot?.backend || (p.self ? t.staffSelf : unknown)
+            const model = execution?.model || snapshot?.model || unknown
+            const basis = execution ? t.staffRun+' · '+shortDate(execution.at) :
+              snapshot ? t.staffSnapshot : snapshot===null ? t.staffNoRun : unknown
             const person = name(p.node)
             const turns = steps.flatMap(({run,spec},i)=>{
               const team = run && participants.get(run)
@@ -798,9 +808,10 @@ function DepartmentCards({roster,selected,select,t,runs,name,detailed,participan
               {detailed ? <span className="staff-engine">
                 <span><Bot size={15}/>{t.staffBackend}<b>{backend}</b></span>
                 <span><Cpu size={14}/>{t.staffModel}<b>{model}</b></span>
-                <small>{execution ? t.staffRun+' · '+shortDate(execution.at) : snapshot ? t.staffSnapshot : t.staffNoRun}</small>
-              </span> : <span className="staff-engine" title={execution ? t.staffRun+' · '+shortDate(execution.at) : snapshot ? t.staffSnapshot : t.staffNoRun}>
-                <span><Bot size={15}/>{backend} · {execution || snapshot ? model : t.staffMissing}</span>
+                <small>{basis}</small>
+              </span> : <span className="staff-engine" title={basis}>
+                <span><Bot size={15}/>{execution || snapshot ? backend+' · '+model :
+                  (p.self ? backend+' · ' : '')+(snapshot===null ? t.staffMissing : t.staffModel+' · '+unknown)}</span>
               </span>}
               <AccessRows roster={roster} person={p} t={t} detailed={detailed}/>
               {detailed && <span className="staff-foot">
@@ -910,7 +921,7 @@ function useRoster(chart: ChartView | null | undefined, company: CompanyDetail |
         } catch (error) { if (!signal.aborted) accessFailed?.(error) }
         if (!executionFor(person,data.workflows.runs,{queue,company:company!}) && !signal.aborted) try {
           const last = (await profileHistory(employee,signal)).receipts.at(-1)?.edit.change
-          if (last?.kind==='snapshot') row.snapshot = {backend:last.backend,model:last.model}
+          row.snapshot = last?.kind==='snapshot' ? {backend:last.backend,model:last.model} : null
         } catch (error) { if (!signal.aborted) accessFailed?.(error) }
         details.set(identity,row)
         publish()
@@ -1377,7 +1388,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           chooseScope({company,chart,workspaceId,role})
         }}>
           <label>{t.staffUnit}<select name="unit" defaultValue={lookup?.role ?? planned.find(id=>!roster?.people.has(id)) ?? planned[0]}>
-            {targets.map(n=><option key={n.id} value={n.id}>{n.label} · {n.kind}</option>)}
+            {targets.map(n=><option key={n.id} value={n.id}>{n.label} · {n.kind}{
+              targets.some(v=>v.id!==n.id && v.label===n.label && v.kind===n.kind) && ' · '+n.id}</option>)}
           </select></label>
           <label>{chartCopy.keyWorkspace}<input name="workspace" required list="team-spaces" autoComplete="off"
             pattern="wsp_[0-7][0-9a-hjkmnp-tv-z]{25}" placeholder="wsp_…"
