@@ -214,6 +214,11 @@ if [ "$dynamic" = 1 ]; then
             if $schema.kind=="text" then type=="string" and test("\\S") and utf8bytelength<=2000
             else type=="string" and (. as $value | ($schema.options|index($value))!=null) end;
         ($job[0].item.input.fields._work|fromjson) as $q | $q.output.fields as $fields
+        # The only number in an answer is its integer source version. Check
+        # its spelling before jq normalizes exponents or a lone surrogate.
+        | select(($raw | gsub("\"(?:[^\"\\\\]|\\\\.)*\"";" ") | gsub("[\\s,:\\[\\]{}]";""))==($q.source.version|tostring))
+        | select($raw | gsub("\\\\\\\\|\\\\u[dD][89aAbB][0-9a-fA-F]{2}\\\\u[dD][c-fC-F][0-9a-fA-F]{2}";" ")
+            | test("\\\\u[dD][8-9a-fA-F][0-9a-fA-F]{2}") | not)
         | ($raw|fromjson) | select([inputs]==[tostream])
         | select(keys==["source","values"]
             and (.source|keys==["fields","id","version"] and .id==$q.source.id and .version==$q.source.version
