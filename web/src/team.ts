@@ -58,8 +58,24 @@ export function directoryFor(d: Directory, company: CompanyDetail, version: numb
   } catch { return false }
 }
 
-export type Assignment = Pick<Department,'workspaceId'|'departmentId'|'revision'> & { agentId: string; leader: boolean }
+export type Assignment = Pick<Department,'workspaceId'|'departmentId'|'revision'|'ready'> & {
+  agentId: string; leader: boolean; relation: string; role: string
+}
 export type Group = { name: string; mission: string; staff: (Person & { workspaceId: string; assigned?: Assignment })[] }
+export type Staff = Group['staff'][number]
+
+// Details belong to an employee in this company's roster. A chart node may
+// represent different employees, and one employee can have several duties.
+export function staffIdentity(p: Staff) {
+  return JSON.stringify([p.workspaceId,p.agentId])
+}
+
+export function staffAt(staff: Staff[], ticket: Pick<Department,'workspaceId'|'departmentId'> | undefined, id: string) {
+  if (!ticket?.workspaceId || !ticket.departmentId) return
+  const candidates = staff.filter(p=>p.assigned?.departmentId===ticket.departmentId &&
+    p.workspaceId===ticket.workspaceId && p.agentId===id)
+  if (candidates.length===1) return candidates[0]
+}
 
 export function staffGroups(chart: ChartView, assignments: Map<string,Map<string,Assignment>>, directory?: Directory): Group[] {
   const nodes = new Map(chart.active?.nodes.map(n=>[n.id,n.label]))
@@ -69,8 +85,8 @@ export function staffGroups(chart: ChartView, assignments: Map<string,Map<string
     const staff = group.staff.flatMap(p=>{
       if (!nodes.has(p.node)) return []
       const rows = [...assignments.values()].flatMap(map=>map.get(p.node) ?? [])
-      if (rows.some(a=>a.workspaceId!==directory.workspaceId || a.agentId!==p.agentId)) return []
-      const assigned = rows.length===1 ? rows[0] : undefined
+      if (rows.length>1 || rows.some(a=>a.workspaceId!==directory.workspaceId || a.agentId!==p.agentId)) return []
+      const assigned = rows[0]
       const r = p.readback
       const readback = r && assigned?.departmentId===r.departmentId && assigned.revision===r.revision ? r : undefined
       used.add(p.node)
@@ -82,9 +98,10 @@ export function staffGroups(chart: ChartView, assignments: Map<string,Map<string
   for (const [role,members] of assignments) {
     const staff = [...members].flatMap(([node,assigned])=>{
       if (used.has(node) || !nodes.has(node)) return []
-      const edge = chart.active?.edges.find(e=>e.source===node && e.target===role)
+      const edges = chart.active?.edges.filter(e=>e.source===node && e.target===role && e.kind===assigned.relation)
+      const edge = edges?.length===1 ? edges[0] : undefined
       return [{node,assigned,agentId:assigned.agentId,workspaceId:assigned.workspaceId,
-        position:edge?.label || edge?.kind || '',duty:edge?.scope || ''}]
+        position:edge?.label || assigned.relation,duty:edge?.scope || ''}]
     })
     if (staff.length) groups.push({name:nodes.get(role)!,mission:'',staff})
   }

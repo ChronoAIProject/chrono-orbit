@@ -3,7 +3,7 @@ import { EventEmitter, once } from 'node:events'
 import { createServer, get } from 'node:http'
 import test from 'node:test'
 import { apiProxy, deliveryReads, teamDirectory } from './vite.config.ts'
-import { serviceSummary, staffGroups } from './src/team.ts'
+import { serviceSummary, staffGroups, staffAt, staffIdentity } from './src/team.ts'
 
 test('space local delivery reads across tabs without delaying a write or retaining a disconnected reader', t => {
   t.mock.timers.enable({apis: ['setTimeout']})
@@ -189,4 +189,31 @@ test('department and agent identity constrain local reads even if display names 
     assert.equal(linked(patch)[0].staff[0].readback,undefined)
   assert.equal(staffGroups(chart,new Map(),data)[0].staff[0].readback,undefined)
   assert.equal(linked({},null)[0].name,'Department')
+})
+
+test('a shared chart node cannot transfer another assignment, service or task',()=>{
+  const chart={active:{nodes:[{id:node,label:'Editor'}, {id:'a',label:'A'}, {id:'b',label:'B'}],
+    edges:[{source:node,target:'a',kind:'assist',scope:'Other'}, {source:node,target:'a',kind:'lead',scope:'Sign off'}]}}
+  const original={agentId,workspaceId,departmentId:'d',relation:'lead',revision:4,leader:true}
+  const other={...original,agentId:'second',workspaceId:'another',departmentId:'e'}
+  const groups=(next:typeof other)=>staffGroups(chart,new Map([
+    ['a',new Map([[node,original]])],['b',new Map([[node,next]])]
+  ]),directory).flatMap(g=>g.staff)
+  const entries=groups(other)
+  assert.equal(entries[0].duty,'Sign off')
+  assert.notEqual(staffIdentity(entries[0]),staffIdentity(entries[1]))
+  for(const [i,ticket] of [original,other].entries()){
+    assert.equal(staffAt(entries,ticket,ticket.agentId),entries[i])
+    assert.equal(staffAt(entries,{...ticket,workspaceId:'elsewhere'},ticket.agentId),undefined)
+    assert.equal(staffAt(entries,{...ticket,departmentId:'elsewhere'},ticket.agentId),undefined)
+    assert.equal(staffAt(entries,ticket,entries[1-i].agentId),undefined)
+    assert.equal(staffAt(entries,undefined,ticket.agentId),undefined)
+    assert.equal(staffAt([...entries,entries[i]],ticket,ticket.agentId),undefined)
+  }
+  const both=groups({...original,departmentId:'e'})
+  assert.equal(both.length,2)
+  assert.equal(staffIdentity(both[0]),staffIdentity(both[1]))
+  assert.equal(staffAt(both,original,agentId),both[0])
+  assert.equal(staffAt(both,{...original,departmentId:'e'},agentId),both[1])
+  assert.equal(staffAt(staffGroups(chart,new Map(),directory)[0].staff,original,agentId),undefined)
 })

@@ -580,6 +580,12 @@
 .staff-name strong { font-size:17px; font-weight:650; }
 .staff-name em,.staff-scopes em { padding:2px 6px; border-radius:5px; background:var(--tint); color:var(--ink); font:550 12px/1.4 var(--font); }
 .staff-position { margin-top:7px; font-size:14px; color:var(--ink); }
+.staff-turns,.staff-turns > span,.bp-studio .staff-intake { display:flex; align-items:center; gap:5px; flex-wrap:wrap; }
+.staff-turns { margin-top:5px; gap:12px; min-height:19px; color:#52576a; font-size:12px; }
+.staff-turns b { width:18px; line-height:18px; border-radius:50%; text-align:center; color:#5b38ba; background:#ede9ff; }
+.bp-studio .staff-intake { border:1px solid #0001; padding:3px 7px; background:#fff9; border-radius:6px; color:#565c6c; }
+.staff-intake[data-ready=false] { color:#915014; background:#fff8eb; }
+.staff-card .staff-intake { margin-top:6px; }
 .staff-duty { margin-top:4px; color:#565c6c; flex:1; min-height:6em; }
 .staff-engine,.staff-service { display:grid; gap:4px; margin-top:9px; padding-top:9px; border-top:1px solid var(--line); color:var(--muted); }
 .staff-engine b,.staff-service b,.staff-foot b { color:var(--fg); font-weight:600; }
@@ -588,7 +594,8 @@
 .staff-service .staff-scopes { gap:5px; flex-wrap:wrap; }
 .staff-scopes em { color:#434960; background:#eff1f7; }
 .staff-service small { color:#956114; margin-top:3px; }
-.staff-service small:is([data-state=verified],[data-state=observed]) { color:#117360; }
+.staff-service small[data-state=verified] { color:#117360; }
+.staff-service small[data-state=observed] { color:#52576a; }
 .staff-foot { font-size:12px; padding-top:12px; justify-content:space-between; flex-wrap:wrap; color:var(--muted); }
 .staff-foot b { font-variant-numeric:tabular-nums; }
 .staff-foot span:last-child { color:var(--ink); }

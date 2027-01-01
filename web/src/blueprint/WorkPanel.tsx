@@ -6,7 +6,7 @@ import type { CompanyDetail } from '../companies'
 import { CompanyError, companyCall, companyPath } from '../companies'
 import { employeeKey, type KeyView } from '../employeeKeys'
 import { profileHistory } from '../employeeProfile'
-import { directoryFor, serviceSummary, staffGroups, type Assignment, type Directory, type Group } from '../team'
+import { directoryFor, serviceSummary, staffAt, staffGroups, staffIdentity, type Assignment, type Directory, type Group, type Staff } from '../team'
 import { department, departmentRoster } from '../departments'
 import { readDelivery, submissionCost, submissionTokens } from '../dispatch'
 import type { Delivery, Queue } from '../dispatch'
@@ -673,9 +673,21 @@ export function businessRoutes(views: StudioView[], newest: FlowRun[], subject: 
 }
 
 type StaffDetails = { key?: KeyView; snapshot?: {backend:string;model:string} }
-type Staff = Group['staff'][number]
+type Participants = {holder?:Staff; reviewer?:Staff}
 
-export function executionFor(p: Staff, runs: FlowRun[], roster: Roster) {
+export function workParticipants(runs:FlowRun[], staff:Staff[], queue?:Queue|null, company?:CompanyDetail|null) {
+  const result = new Map<FlowRun,Participants>()
+  for (const run of runs) {
+    const a = run.work?.artifact
+    if (!a || a.holder===a.reviewer) continue
+    const ticket = studioTicket(run,queue,company)
+    if (!ticket) continue
+    result.set(run,{holder:staffAt(staff,ticket,a.holder),reviewer:staffAt(staff,ticket,a.reviewer)})
+  }
+  return result
+}
+
+export function executionFor(p: Staff, runs: FlowRun[], roster: Pick<Roster,'company'|'queue'>) {
   const e = p.execution
   if (!e || e.at>Date.now()/1000) return
   const matches = runs.filter(run=>run.work?.artifact?.run===e.run)
@@ -687,11 +699,13 @@ export function executionFor(p: Staff, runs: FlowRun[], roster: Roster) {
 }
 
 function AccessRows({person,roster,t,detailed}: {person:Staff;roster:Roster;t:Record<string,string>;detailed:boolean}) {
-  const details = roster.details.get(person.node)
+  const details = roster.details.get(staffIdentity(person))
   const [clock,expire] = useState(0)
   const observed = person.readback
   const now = Date.now()/1000
-  const saved = details?.key && serviceSummary(details.key,roster.directory?.services ?? [],now)
+  const directory = roster.directory
+  const names = directory?.workspaceId===person.workspaceId ? directory.services : []
+  const saved = details?.key && serviceSummary(details.key,names,now)
   const next = Math.min(...[saved?.until,observed?.until].filter((n):n is number=>!!n && n>now))
   useEffect(()=>{
     if (!Number.isFinite(next)) return
@@ -705,7 +719,7 @@ function AccessRows({person,roster,t,detailed}: {person:Staff;roster:Roster;t:Re
     <span className="staff-service staff-brief" key={service.id+'-'+at} title={t['staffStatus_'+state]}>
       <span><Blocks size={14}/>{service.label}</span>
       <small data-state={state}>
-        {state==='verified' || state==='observed' ? <CircleCheck size={13}/> : <Clock3 size={13}/>}
+        {state==='verified' ? <CircleCheck size={13}/> : <Clock3 size={13}/>}
         {state==='observed' ? t.staffPast : state==='verified' ? t.staffBound : state==='unused' ? t.staffPending : t['staffStatus_'+state]}
         {' · '}{service.operations.map(op=>op.label).join(' / ')}
       </small>
@@ -717,7 +731,7 @@ function AccessRows({person,roster,t,detailed}: {person:Staff;roster:Roster;t:Re
     <b>{details ? t['staffStatus_'+(saved?.state ?? 'unconfirmed')] : t.loading}</b>
   </span>
   return <>{services.map(({service,state,at,until})=><span className="staff-service" key={service.id+'-'+at}>
-    <span><Blocks size={14}/>{['unused','verified','observed'].includes(state) ? t.staffBound : t.staffService}</span>
+    <span><Blocks size={14}/>{state==='verified' ? t.staffBound : t.staffService}</span>
     <b>{service.label}</b>
     <span className="staff-scopes"><KeyRound size={13}/>{t.staffScope}
       {service.operations.map(op=><em key={op.id}>{op.label}</em>)}
@@ -733,9 +747,10 @@ function shortDate(at:number) {
   return new Date(at*1000).toLocaleString(undefined,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
 }
 
-function DepartmentCards({roster,selected,select,t,runs,name,detailed}: {
+function DepartmentCards({roster,selected,select,t,runs,name,detailed,participants,steps}: {
   detailed:boolean
-  roster:Roster;selected:string;select:(id:string)=>void;t:Record<string,string>;runs:FlowRun[];name:(id:string)=>string
+  roster:Roster;selected?:Staff;select:(p:Staff)=>void;t:Record<string,string>;runs:FlowRun[];name:(id:string)=>string
+  participants: Map<FlowRun,Participants>; steps: ReturnType<typeof businessRoutes>[number]
 }) {
   return <section className="staff-tree" data-mode={detailed?'detail':'simple'} aria-label={t.deskDuties}>
     <div className="staff-root">
@@ -743,25 +758,41 @@ function DepartmentCards({roster,selected,select,t,runs,name,detailed}: {
       <span>{roster.groups.length} {t.staffDepts}</span>
     </div>
     <div className="staff-branches">
-      {roster.groups.map((g,i)=><section key={i} className="staff-unit">
+      {roster.groups.map((g,i)=>{
+        const primary = g.staff[0].assigned
+        const shared = primary && g.staff.every(p=>p.assigned?.role===primary.role && p.workspaceId===primary.workspaceId)
+        const intake = (a:Assignment)=><small className="staff-intake" data-ready={a.ready}
+          title={name(a.role)+' · '+(a.ready ? t.staffOnList : t.deskUnavailable)}>
+          <CircleDashed size={12}/>{a.ready ? t.staffChecked : t.staffPaused}
+        </small>
+        return <section key={i} className="staff-unit">
         <header>
           <Network size={19}/><h2>{g.name}</h2>
+          {shared ? intake(primary) : !g.staff.some(p=>p.assigned) && <small className="staff-intake">{t.staffPlan}</small>}
           <span><Users size={14}/>{g.staff.length}</span>
         </header>
         {detailed && g.mission && <p>{g.mission}</p>}
         <div className="staff-people">
           {g.staff.map(p=>{
             const execution = executionFor(p,runs,roster)
-            const snapshot = roster.details.get(p.node)?.snapshot
+            const snapshot = roster.details.get(staffIdentity(p))?.snapshot
             const backend = execution?.backend || snapshot?.backend || (p.self ? t.staffSelf : t.staffUnknown)
             const model = execution?.model || snapshot?.model || t.staffUnknown
             const person = name(p.node)
-            return <button key={p.node} type="button" className="staff-card" aria-pressed={p.node===selected}
-              onClick={()=>select(p.node)} title={person+' · '+p.position+' · '+t.deskJobs}>
+            const turns = steps.flatMap(({run,spec},i)=>{
+              const team = run && participants.get(run)
+              const duty = team?.holder===p ? t.deskOwner : team?.reviewer===p ? t.deskReview : ''
+              return duty ? [<span key={i} title={spec.label+' · '+duty}><b>{i+1}</b>{duty}</span>] : []
+            })
+            return <button key={p.node} type="button" className="staff-card" aria-pressed={p===selected}
+              onClick={()=>select(p)} title={person+' · '+p.position+' · '+t.deskJobs}>
               <span className="staff-name"><Portrait label={person}/><strong>{person}</strong>
                 {p.assigned?.leader && <em>{t.staffLead}</em>}<ArrowUpRight size={15}/>
               </span>
               <b className="staff-position">{p.position}</b>
+              {!!steps.length && <span className="staff-turns">
+                {turns.length ? turns : <small>{t.staffOther}</small>}
+              </span>}
               {detailed && <span className="staff-duty">{p.duty}</span>}
               {detailed ? <span className="staff-engine">
                 <span><Bot size={15}/>{t.staffBackend}<b>{backend}</b></span>
@@ -772,13 +803,14 @@ function DepartmentCards({roster,selected,select,t,runs,name,detailed}: {
               </span>}
               <AccessRows roster={roster} person={p} t={t} detailed={detailed}/>
               {detailed && <span className="staff-foot">
-                <span>{t.deskOwner} <b>{runs.filter(r=>r.work?.artifact?.holder===p.agentId).length}</b>　{t.deskReview} <b>{runs.filter(r=>r.work?.artifact?.reviewer===p.agentId).length}</b></span>
-                {p.assigned ? <span>{t.staffOnList}</span> : <span>{t.staffPlan}</span>}
+                <span>{t.deskOwner} <b>{runs.filter(r=>participants.get(r)?.holder===p).length}</b>　{t.deskReview} <b>{runs.filter(r=>participants.get(r)?.reviewer===p).length}</b></span>
+                {p.assigned && <span>{t.staffOnList} · {name(p.assigned.role)}</span>}
               </span>}
+              {!shared && p.assigned && intake(p.assigned)}
             </button>
           })}
         </div>
-      </section>)}
+      </section>})}
     </div>
   </section>
 }
@@ -788,8 +820,8 @@ type Roster = {chart:ChartView;queue?:Queue|null;company:CompanyDetail; data:Wor
   groups:Group[]; details:Map<string,StaffDetails>}
 
 function useRoster(chart: ChartView | null | undefined, company: CompanyDetail | null | undefined,
-  queue: Queue | null | undefined, data: Workspace, enabled: boolean, accessFailed?: (error:unknown)=>void) {
-  const [checked, setChecked] = useState<Roster>()
+  queue: Queue | null | undefined, data: Workspace, enabled: boolean, cards:boolean, accessFailed?: (error:unknown)=>void) {
+  const [checked, setChecked] = useState<Roster & {cards:boolean}>()
   useEffect(()=>{
     setChecked(undefined)
     if (!enabled || !chart?.active || company?.role!=='admin' || chart.subject!==company.subject ||
@@ -823,6 +855,7 @@ function useRoster(chart: ChartView | null | undefined, company: CompanyDetail |
             const agents = new Map<string,Assignment>()
             for (const party of snapshot.mapping!.parties) if (party.id.startsWith('agt_')) {
               agents.set(party.node,{agentId:party.id,leader:party.id===snapshot.leader!.id,
+                role,relation:members.get(party.node)!,ready:snapshot.ready,
                 workspaceId:snapshot.workspaceId,departmentId:snapshot.departmentId,revision:snapshot.revision})
             }
             assignments.set(role,agents)
@@ -831,7 +864,7 @@ function useRoster(chart: ChartView | null | undefined, company: CompanyDetail |
         } catch (error) { if (!signal.aborted) accessFailed?.(error) }
       }
       let directory: Directory | undefined
-      if (import.meta.env.DEV && chart!.version && !signal.aborted) {
+      if (cards && import.meta.env.DEV && chart!.version && !signal.aborted) {
         try {
           const d = await companyCall(companyPath(company!.organizationId)+'/team/'+chart!.version,company!.subject,signal,fetch)
           if (directoryFor(d,company!,chart!.version)) directory = d
@@ -839,29 +872,32 @@ function useRoster(chart: ChartView | null | undefined, company: CompanyDetail |
       }
       const groups = staffGroups(chart!,assignments,directory)
       const details = new Map<string,StaffDetails>()
-      const publish = ()=>{ if (!signal.aborted) setChecked({company:company!,chart:chart!,queue,data,people,
+      const publish = ()=>{ if (!signal.aborted) setChecked({company:company!,chart:chart!,queue,data,people,cards,
         unavailable,directory,groups,details:new Map(details)}) }
       publish()
+      if (!cards) return
       for (const person of groups.flatMap(g=>g.staff)) {
         if (signal.aborted) return
+        const identity = staffIdentity(person)
+        if (details.has(identity)) continue
         const {agentId,workspaceId} = person
         const employee = {...company!,workspaceId,agentId}
         const row: StaffDetails = {}
         try {
           row.key = await employeeKey(employee,signal)
         } catch (error) { if (!signal.aborted) accessFailed?.(error) }
-        if (!person.execution && !signal.aborted) try {
+        if (!executionFor(person,data.workflows.runs,{queue,company:company!}) && !signal.aborted) try {
           const last = (await profileHistory(employee,signal)).receipts.at(-1)?.edit.change
           if (last?.kind==='snapshot') row.snapshot = {backend:last.backend,model:last.model}
         } catch (error) { if (!signal.aborted) accessFailed?.(error) }
-        details.set(person.node,row)
+        details.set(identity,row)
         publish()
       }
     }
     void read()
     return ()=>controller.abort()
-  },[chart,company,queue,data,enabled,accessFailed])
-  return enabled && checked && checked.company===company && checked.chart===chart && checked.queue===queue &&
+  },[chart,company,queue,data,enabled,cards,accessFailed])
+  return enabled && checked?.cards===cards && checked.company===company && checked.chart===chart && checked.queue===queue &&
     checked.data===data ? checked : undefined
 }
 
@@ -952,7 +988,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     setSelection({key, hash})
     if (!hash) window.scrollTo(0,0)
   }
-  const [node, highlight] = useState('')
+  const [focus, highlight] = useState<string | Staff>('')
   const [detailed,setDetailed] = useState(false)
   const map = useRef<HTMLDetailsElement>(null)
   const [mapOpen,setMapOpen] = useState(false)
@@ -1012,10 +1048,39 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   const team = page === 'team'
   const jobs = page === 'jobs'
   const roles = published?.definition.roles ?? []
-  const roster = useRoster(chart,company,queue,data,(team || home) && company?.subject===subject && !refreshing && !recordsUnavailable,accessFailed)
+  const roster = useRoster(chart,company,queue,data,company?.subject===subject && !refreshing && !recordsUnavailable,team || home,accessFailed)
   const staff = roster?.groups.flatMap(g=>g.staff) ?? []
-  const activeId = staff.find(p=>p.node===node)?.agentId ?? node
-  const personNode = (id:string)=>staff.find(p=>p.agentId===id)?.node ?? id
+  // A card is a specific assignment in the current roster. A new roster
+  // invalidates it, even if a new employee occupies the same chart node.
+  const active = typeof focus!=='string' && staff.includes(focus) ? focus : undefined
+  const node = typeof focus==='string' ? focus : active?.node ?? ''
+  const participants = workParticipants(mine,staff,queue,company)
+  type Side = keyof Participants
+  function actorName(run:FlowRun,side:Side) {
+    const person = participants.get(run)?.[side]
+    return person ? name(person.node) : '…'+run.work!.artifact![side].slice(-6)
+  }
+  function actorButton(run:FlowRun,side:Side) {
+    const person = participants.get(run)?.[side]
+    const label = actorName(run,side)
+    return <button type="button" disabled={!person} aria-pressed={!!person && active===person}
+      onClick={()=>{if (person) selectPerson(person)}}>
+      <Portrait label={label}/>{label}<small>{side==='holder'?t.deskOwner:t.deskReview}</small>
+    </button>
+  }
+  function selectPerson(p:Staff) {
+    if (home) openPage('team')
+    highlight(active===p ? '' : p)
+  }
+  function selectNode(id:string) {
+    if (home) openPage('team')
+    const matches = staff.filter(p=>p.node===id)
+    highlight(node===id ? '' : matches.length===1 ? matches[0] : id)
+  }
+  function involved(run:FlowRun) {
+    const pair = participants.get(run)
+    return !!active && (pair?.holder===active || pair?.reviewer===active)
+  }
   const routes = home || team ? businessRoutes(views,mine,subject) : []
   const [routeIndex, chooseRoute] = useState(0)
   const route = routes[routeIndex] ?? routes[0]
@@ -1030,13 +1095,14 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   const taskCount = (k: WorkFilter) => k === 'all' ? mine.length : mine.filter(r => workState(r) === k).length
   const visible = mine.filter(r => {
     const a = r.work?.artifact
-    if (team && node && a?.holder !== activeId && a?.reviewer !== activeId) {
+    if (team && active) return involved(r)
+    if (team && node) {
       const graph = data.workflows.versions.find(v => v.revision === r.work?.request.workflow)?.graph
       if (graph?.nodes.find(n => n.key === graph.entry)?.action.role !== node) return false
     }
     if (!jobs) return true
     return (filter === 'all' || filter === workState(r)) &&
-      [titleOf(r), r.flow, ...(a ? [name(a.holder),name(a.reviewer)] : [])]
+      [titleOf(r), r.flow, ...(a ? [actorName(r,'holder'),actorName(r,'reviewer')] : [])]
         .some(v => v.toLowerCase().includes(query.trim().toLowerCase()))
   })
   function openPage(next: 'home'|'team'|'jobs', state: WorkFilter = 'all') {
@@ -1050,6 +1116,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     showMenu(false)
     setFilter(state)
     setPage(next)
+    if (next==='team' && page!=='team' && map.current) map.current.open = true
     highlight('')
     search('')
     window.scrollTo(0,0)
@@ -1084,10 +1151,10 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     ['completed',CircleCheck],['failed',CircleX],['canceled',CircleDashed],['rejected',CircleX],
   ])
   const done = taskCount('completed')
-  const active = taskCount('active')
+  const inProgress = taskCount('active')
   const arc = (n:number) => mine.length ? (100*n/mine.length)+'%' : '0%'
   const ring = mine.length
-    ? 'conic-gradient(#138670 '+arc(done)+',#efad52 0 '+arc(done+active)+',#dc7370 0)'
+    ? 'conic-gradient(#138670 '+arc(done)+',#efad52 0 '+arc(done+inProgress)+',#dc7370 0)'
     : 'var(--line)'
   return <div className={'bp-studio desk-' + page}>
     <nav className="desk-rail" aria-label={t.studioViews} onKeyDown={event=>{
@@ -1146,8 +1213,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         {route.map(({spec,run,task,output,workflow},i)=>{
           const a = run?.work?.artifact
           const target = views.find(v=>v.object.key===spec.output && v.rows.some(r=>r.origin===run && r.id===a?.id))
-          return <div className="desk-step" key={i} data-related={!!node && (node===spec.role ||
-            a?.holder===activeId || a?.reviewer===activeId) || undefined}>
+          return <div className="desk-step" key={i} data-related={(active ? run && involved(run) : node===spec.role) || undefined}>
             <ArrowRight size={18}/>
             <div>
               <header><h3><b>{i+1}</b>{spec.label}</h3>
@@ -1161,9 +1227,9 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
               </div>}
               {run ? <div className="desk-actors">
                 {a ? <>
-                  <button type="button" aria-pressed={team && activeId===a.holder} onClick={()=>{if (home) openPage('team');highlight(activeId===a.holder?'':personNode(a.holder))}}><Portrait label={name(personNode(a.holder))}/>{name(personNode(a.holder))}<small>{t.deskOwner}</small></button>
+                  {actorButton(run,'holder')}
                   <ArrowRight size={14}/>
-                  <button type="button" aria-pressed={team && activeId===a.reviewer} onClick={()=>{if (home) openPage('team');highlight(activeId===a.reviewer?'':personNode(a.reviewer))}}><Portrait label={name(personNode(a.reviewer))}/>{name(personNode(a.reviewer))}<small>{t.deskReview}</small></button>
+                  {actorButton(run,'reviewer')}
                 </> : <span>{run.result==null ? t.workPending : t.workStopped}</span>}
                 <button type="button" onClick={()=>{setDestination(run.id);openPage('jobs');setJump(run.id)}}>{t.deskOpen}<ChevronRight size={14}/></button>
               </div> : <small>{t.deskNoRun}</small>}
@@ -1203,8 +1269,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           const a = r.work?.artifact
           const target = views.find(v => v.rows.some(row => row.origin === r))
           return <div key={r.id}>
-            {a ? <Portrait label={name(a.holder)}/> : <Clock3 size={18}/>}
-            <div><b>{titleOf(r)}</b><small>{a ? name(a.holder)+' → '+name(a.reviewer) : t.workPending}</small></div>
+            {a ? <Portrait label={actorName(r,'holder')}/> : <Clock3 size={18}/>}
+            <div><b>{titleOf(r)}</b><small>{a ? actorName(r,'holder')+' → '+actorName(r,'reviewer') : t.workPending}</small></div>
             {a && target ? recordLink(target,a.id,t.deskRead,true) : <a href={'#work-'+r.id}>{t.deskOpen}<ChevronRight size={15}/></a>}
           </div>
         })}
@@ -1240,8 +1306,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
               setJump(r.id)
             }}>
               <strong>{titleOf(r)}<ArrowUpRight size={14}/></strong>
-              {owner ? <span><Portrait label={name(owner.holder)}/>{name(owner.holder)}
-                <ArrowRight size={14}/>{name(owner.reviewer)}</span> : <span>{r.result == null ? t.workPending : t.workStopped}</span>}
+              {owner ? <span><Portrait label={actorName(r,'holder')}/>{actorName(r,'holder')}
+                <ArrowRight size={14}/>{actorName(r,'reviewer')}</span> : <span>{r.result == null ? t.workPending : t.workStopped}</span>}
               <small>{started != null ? new Date(started*1000).toLocaleString() : r.id.slice(-6)}</small>
             </button>
           </div>
@@ -1251,16 +1317,12 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     {home && current && <header className="staff-toolbar">
       <h2><Network size={17}/>{t.deskTeam}</h2><ChartMode t={chartCopy} detailed={detailed} change={setDetailed}/>
     </header>}
-    {!!roster?.groups.length && <DepartmentCards roster={roster} selected={node} name={name} runs={mine} t={t} detailed={detailed}
-      select={id=>{
-        if (home) openPage('team')
-        highlight(node===id ? '' : id)
-      }}/>}
+    {(home || team) && !!roster?.groups.length && <DepartmentCards roster={roster} selected={active} name={name} runs={mine} t={t}
+      detailed={detailed} select={selectPerson} participants={participants} steps={route ?? []}/>}
     {!jobs && <div className="bp-studio-content" ref={content}>
       {team && node && <div className="desk-row-count desk-person">
             <strong>{name(node)} · {t.deskAll} {visible.length}</strong>
-            {mine.some(r=>r.work?.artifact?.holder===activeId || r.work?.artifact?.reviewer===activeId) &&
-              <span>{t.deskOwner} {mine.filter(r=>r.work?.artifact?.holder===activeId).length} · {t.deskReview} {mine.filter(r=>r.work?.artifact?.reviewer===activeId).length}</span>}
+            {active && <span>{t.deskOwner} {visible.filter(r=>participants.get(r)?.holder===active).length} · {t.deskReview} {visible.filter(r=>participants.get(r)?.reviewer===active).length}</span>}
             <button onClick={()=>highlight('')}>{t.deskClear}</button>
           </div>}
       <details className="bp-studio-chart" ref={map} key={home || team ? 'organization' : page} open={home || team}
@@ -1270,11 +1332,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           {(team || home) && company ? <TeamMap key={chart.revision + '-' + chart.at} chart={chart} company={company}
             roles={roles} roster={roster?.people ?? new Map()} detailed={detailed}
             compare={mapOpen}
-            t={t} node={node} select={id=>{if (home) openPage('team'); highlight(node === id ? '' : id)}} chartCopy={chartCopy} accessFailed={accessFailed}/> :
-          <ChartMap chart={current} roles={roles} roster={roster?.people} detailed={detailed} t={chartCopy} selected={node} select={id=>{
-            if (home) openPage('team')
-            highlight(node === id ? '' : id)
-          }} />}
+            t={t} node={node} select={selectNode} chartCopy={chartCopy} accessFailed={accessFailed}/> :
+          <ChartMap chart={current} roles={roles} roster={roster?.people} detailed={detailed} t={chartCopy} selected={node} select={selectNode} />}
           <small>{chartCopy.chartActive} · {new Date(chart.at * 1000).toLocaleString()} · {t.studioMapHint}</small>
         </> : <section className="desk-placeholder">
           <Network size={38} aria-hidden="true" />
@@ -1336,7 +1395,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
             className={selection.hash==='#'+anchor ? 'is-located' : undefined}>
             <header><small title={row.id}>{view.object.label} · {row.id.slice(-6)}</small><strong>{row.origin ? t.deskReviewed : row.state}</strong></header>
             {row.origin && row.origin.work?.artifact && <>
-              <div className="desk-pair"><Portrait label={name(row.origin.work.artifact.holder)}/>{name(row.origin.work.artifact.holder)}<ArrowRight size={15}/><Portrait label={name(row.origin.work.artifact.reviewer)}/>{name(row.origin.work.artifact.reviewer)}</div>
+              <div className="desk-pair"><Portrait label={actorName(row.origin,'holder')}/>{actorName(row.origin,'holder')}<ArrowRight size={15}/><Portrait label={actorName(row.origin,'reviewer')}/>{actorName(row.origin,'reviewer')}</div>
               {company && ticket && <DeliveryPanel key={JSON.stringify([ticket.key,ticket.revision,data.revision])}
                 company={company} ticket={ticket} accessFailed={accessFailed} run={row.origin} view={view} t={t} chartCopy={chartCopy}/>}
             </>}
@@ -1387,8 +1446,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
             <strong className={'desk-badge is-' + workState(run)}>{artifact ? t.deskCompleted : run.result == null ? (ticket ? movement(ticket.status) : t.workPending) : t.workStopped}</strong>
           </header>
           {artifact && <div className="desk-pair">
-            <Portrait label={name(artifact.holder)}/><span>{name(artifact.holder)}<small>{t.deskOwner}</small></span>
-            <ArrowRight size={17}/><Portrait label={name(artifact.reviewer)}/><span>{name(artifact.reviewer)}<small>{t.deskReview}</small></span>
+            <Portrait label={actorName(run,'holder')}/><span>{actorName(run,'holder')}<small>{t.deskOwner}</small></span>
+            <ArrowRight size={17}/><Portrait label={actorName(run,'reviewer')}/><span>{actorName(run,'reviewer')}<small>{t.deskReview}</small></span>
           </div>}
           <div className="desk-jump">
             {input && recordLink(input, request.source, t.deskSource)}
