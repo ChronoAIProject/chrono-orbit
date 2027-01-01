@@ -2171,3 +2171,247 @@ pub fn handover_allowed(
 ) -> bool {
     complete && count > 0 && count == accepted && paid_basis == total && documented
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (personal && !withdrawn && !held && supplied && now<until)))]
+pub fn personal_copy(
+    personal: bool,
+    withdrawn: bool,
+    held: bool,
+    supplied: bool,
+    now: u64,
+    until: u64,
+) -> bool {
+    personal && !withdrawn && !held && supplied && now < until
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (readable && verified && author && territory && matching && at<expires)))]
+pub fn license_permits(
+    readable: bool,
+    verified: bool,
+    author: bool,
+    territory: bool,
+    matching: bool,
+    at: u64,
+    expires: u64,
+) -> bool {
+    readable && verified && author && territory && matching && at < expires
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (requested && !held && !destroyed && now>=retain_until)))]
+pub fn dispose_field(
+    requested: bool,
+    held: bool,
+    destroyed: bool,
+    now: u64,
+    retain_until: u64,
+) -> bool {
+    requested && !held && !destroyed && now >= retain_until
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (allowed && same_owner && version && authentic && !outside_manifest)))]
+pub fn restore_field(
+    allowed: bool,
+    same_owner: bool,
+    version: bool,
+    authentic: bool,
+    outside_manifest: bool,
+) -> bool {
+    allowed && same_owner && version && authentic && !outside_manifest
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (independent && held != freeze && !gone && authority && cause)))]
+pub fn hold_field(
+    independent: bool,
+    held: bool,
+    freeze: bool,
+    gone: bool,
+    authority: bool,
+    cause: bool,
+) -> bool {
+    independent && held != freeze && !gone && authority && cause
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (known && complete && distinct && at<access && access<=253402300799 && retention<=253402300799)))]
+pub fn data_terms(
+    known: bool,
+    complete: bool,
+    distinct: bool,
+    at: u64,
+    access: u64,
+    retention: u64,
+) -> bool {
+    known
+        && complete
+        && distinct
+        && at < access
+        && access <= 253402300799
+        && retention <= 253402300799
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (erased && !third_party && !held)))]
+pub fn cleared_field(erased: bool, third_party: bool, held: bool) -> bool {
+    erased && !third_party && !held
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (independent && !blocked && supplied && same_terms && now<expiry && expiry<=authorized)))]
+pub fn issue_license(
+    independent: bool,
+    blocked: bool,
+    supplied: bool,
+    same_terms: bool,
+    now: u64,
+    expiry: u64,
+    authorized: u64,
+) -> bool {
+    independent && !blocked && supplied && same_terms && now < expiry && expiry <= authorized
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (readable && source && cache && index)))]
+pub fn projected_content(readable: bool, source: bool, cache: bool, index: bool) -> bool {
+    readable && source && cache && index
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (base>0 && base<candidate && current==candidate && min>0 && min<=100 && ms>0 && budget>0 && unique)))]
+pub fn freeze_quality(
+    base: i64,
+    candidate: i64,
+    current: i64,
+    min: u32,
+    ms: u32,
+    budget: u32,
+    unique: bool,
+) -> bool {
+    base > 0
+        && base < candidate
+        && current == candidate
+        && min > 0
+        && min <= 100
+        && ms > 0
+        && budget > 0
+        && unique
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (n==32 && ordered && source && independent && empty && same)))]
+pub fn sample_set(
+    n: usize,
+    ordered: bool,
+    source: bool,
+    independent: bool,
+    empty: bool,
+    same: bool,
+) -> bool {
+    n == 32 && ordered && source && independent && empty && same
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == ((restricted || invalid) && disclosed)))]
+pub fn critical_release(restricted: bool, invalid: bool, disclosed: bool) -> bool {
+    (restricted || invalid) && disclosed
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (critical==0 && correct<=32 && (correct as int)*100 >= (threshold as int)*32 && (ms as int)<=(limit as int)*32 && known && affordable)))]
+pub fn quality_ready(
+    critical: u32,
+    correct: u32,
+    threshold: u32,
+    ms: u64,
+    limit: u32,
+    known: bool,
+    affordable: bool,
+) -> bool {
+    critical == 0
+        && correct <= 32
+        && u64::from(correct) * 100 >= u64::from(threshold) * 32
+        && ms <= u64::from(limit) * 32
+        && known
+        && affordable
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (active && unique && parent && amount>0 && (used as int)+(amount as int)<=budget as int)))]
+pub fn admit_trial(
+    active: bool,
+    unique: bool,
+    parent: bool,
+    amount: u32,
+    used: u64,
+    budget: u32,
+) -> bool {
+    active
+        && unique
+        && parent
+        && amount > 0
+        && used <= u64::from(budget)
+        && used + u64::from(amount) <= u64::from(budget)
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (stopped && restored && fresh && original && active==baseline)))]
+pub fn confirmed_restore(
+    stopped: bool,
+    restored: bool,
+    fresh: bool,
+    original: bool,
+    active: i64,
+    baseline: i64,
+) -> bool {
+    stopped && restored && fresh && original && active == baseline
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (baseline && observed && under && fast && clean)))]
+pub fn compare_receipts(
+    baseline: bool,
+    observed: bool,
+    under: bool,
+    fast: bool,
+    clean: bool,
+) -> bool {
+    baseline && observed && under && fast && clean
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (started<=at && at<=due)))]
+pub fn incident_window(started: u64, at: u64, due: u64) -> bool {
+    started <= at && at <= due
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (valid && known && customers>0 && customers<=100 && distinct && effects>0 && effects<=100 && level>=1 && level<=3)))]
+pub fn response_setup(
+    valid: bool,
+    known: bool,
+    customers: usize,
+    distinct: bool,
+    effects: usize,
+    level: u32,
+) -> bool {
+    valid
+        && known
+        && customers > 0
+        && customers <= 100
+        && distinct
+        && effects > 0
+        && effects <= 100
+        && (1..=3).contains(&level)
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (named && distinct && eligible && prior && active)))]
+pub fn response_take(
+    named: bool,
+    distinct: bool,
+    eligible: bool,
+    prior: bool,
+    active: bool,
+) -> bool {
+    named && distinct && eligible && prior && active
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (proof && (corrected || (verified && !required)))))]
+pub fn recovered_effect(verified: bool, corrected: bool, required: bool, proof: bool) -> bool {
+    proof && (corrected || (verified && !required))
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (resolved && escalated && authorized && health && owner && until>at && until<=253402300799)))]
+pub fn incident_review(
+    resolved: bool,
+    escalated: bool,
+    authorized: bool,
+    health: bool,
+    owner: bool,
+    until: u64,
+    at: u64,
+) -> bool {
+    resolved && escalated && authorized && health && owner && until > at && until <= 253402300799
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (passed && independent && resolved && live && !trigger)))]
+pub fn rehearsal_clear(
+    passed: bool,
+    independent: bool,
+    resolved: bool,
+    live: bool,
+    trigger: bool,
+) -> bool {
+    passed && independent && resolved && live && !trigger
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (active && affected && original)))]
+pub fn response_stop(active: bool, affected: bool, original: bool) -> bool {
+    active && affected && original
+}

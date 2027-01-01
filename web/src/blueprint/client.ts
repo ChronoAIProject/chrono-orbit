@@ -315,6 +315,12 @@ export function blueprintClient(subject: string, organization: string, signal: A
     return view
   }
   return {
+    privacy:(year:number)=>annual<PrivacyView>('/privacy',year),
+    commitPrivacy:(key:string,cmd:PrivacyCommand)=>send<Receipt>('/privacy',cmd,key),
+    quality:(year:number)=>annual<QualityView>('/quality',year),
+    commitQuality:(key:string,cmd:QualityCommand)=>send<Receipt>('/quality',cmd,key),
+    incident:(year:number)=>annual<IncidentView>('/incident',year),
+    commitIncident:(key:string,cmd:IncidentCommand)=>send<Receipt>('/incident',cmd,key),
     integrity:(year:number)=>annual<IntegrityView>('/integrity',year),
     commitIntegrity:(key:string,cmd:IntegrityCommand)=>send<Receipt>('/integrity',cmd,key),
     improvement:(year:number)=>annual<ImprovementView>('/improvement',year),
@@ -899,5 +905,90 @@ export function integrityAction(f:FormData):IntegrityAction {
   case 'retest':return {kind,key,evidence,passed:value('passed')==='yes'}
   case 'repair':case 'execute':case 'close':return {kind,key,evidence}
   default:throw new BlueprintError('risk_pending',422)
+ }
+}
+
+type DataInput={field:string;purpose:string;basis:string;region:string;classification:string;locations:string[];until:number;retainUntil:number}
+type UseLicense={instrument:string;author:string;region:string;purpose:string;expires:number}
+export type CopyImage={id:number;generation:number;organizationId:string;issuer:string;subject:string;year:number;value:string}
+export type DataAccess={id:number;generation:number;terms:DataInput;held:boolean;withdrawn:boolean;cleared:boolean;externalPending:boolean;license:UseLicense|null;image:CopyImage|null}
+export type PrivacyView=AnnualView&{roles:string[];items:DataAccess[];history:{revision:number;edition:number;at:number;actor:string;item:number;action:string;reference:string|null}[]}
+export type PrivacyAction=
+ | {kind:'collect';terms:DataInput;value:string}
+ | {kind:'correct';id:number;value:string}
+ | {kind:'withdraw';id:number}
+ | {kind:'hold';id:number;freeze:boolean;reference:string}
+ | {kind:'license';id:number;permit:UseLicense}
+ | {kind:'checkUse';id:number;region:string;purpose:string}
+ | {kind:'restore';image:CopyImage}
+ | {kind:'sweep'}
+export type PrivacyCommand={year:number;edition:number;expectedRevision:number;action:PrivacyAction}
+export function privacyAction(f:FormData,id:number):PrivacyAction{
+ const text=(k:string)=>String(f.get(k)??'').trim()
+ const dt=(k:string)=>text(k)?Date.parse(text(k)+'Z')/1000:0
+ const kind=text('kind'),purpose=text('purpose'),region=text('region')
+ switch(kind){
+ case 'collect':return {kind,value:text('value'),terms:{field:text('field'),purpose,region,basis:text('basis'),classification:text('classification'),locations:['original',...f.getAll('locations').map(String)],until:dt('until'),retainUntil:dt('retainUntil')}}
+ case 'correct':return {kind,id,value:text('value')}
+ case 'hold':case 'release':return {kind:'hold',id,freeze:kind==='hold',reference:text('reference')}
+ case 'withdraw':return {kind,id}
+ case 'checkUse':return {kind,id,purpose,region}
+ case 'license':return {kind,id,permit:{purpose,region,instrument:text('instrument'),author:text('author'),expires:dt('expires')}}
+ case 'sweep':return {kind}
+ default:throw new BlueprintError('privacy_pending',422)
+ }
+}
+
+type QualityTarget={workspace:string;agent:string;baseline:number;candidate:number}
+type TestPlan={target:QualityTarget;risk:string;minAccuracy:number;maxMs:number;budget:number}
+type Reading={id:number;output:number|null;ms:number;cost:number|null}
+type Pair={baseline:Reading;candidate:Reading}
+type Stats={class:string;count:number;correct:number;critical:number;refused:number;totalMs:number;cost:number|null}
+export type QualityRun={id:number;plan:TestPlan;pin:{revision:number;candidateDigest:string;baselineDigest:string};revision:string;frozen:number;evaluated:number|null;stop:string|null;confirmed:number|null;rollback:number|null;owner:string;reviewer:string|null;
+ samples:{id:number;class:string;operand:number;expected:number|null}[];rows:Pair[];before:Stats[];after:Stats[];
+ charges:{task:string;parent:string|null;reserved:number;actual:number|null}[]}
+export type QualityView=AnnualView&{runs:QualityRun[];roles:string[]}
+export type QualityCommand={year:number;edition:number;expectedRevision:number;action:
+ |{kind:'freeze';plan:TestPlan}|{kind:'evaluate';id:number;rows:Pair[]}|{kind:'confirmRestore';id:number}
+ |{kind:'reserve';id:number;task:string;parent:string|null;amount:number}
+ |{kind:'measure';id:number;task:string;actual:number|null}}
+export function qualityInput(f:FormData,id:number):QualityCommand['action']{
+ const v=(s:string)=>String(f.get(s)??'').trim()
+ const n=(s:string)=>Number(v(s))
+ switch(v('kind')){
+ case 'freeze':return {kind:'freeze',plan:{target:{workspace:v('workspace'),agent:v('agent'),baseline:n('baseline'),candidate:n('candidate')},risk:v('risk'),minAccuracy:n('minAccuracy'),maxMs:n('maxMs'),budget:n('budget')}}
+ case 'reserve':return {kind:'reserve',id,task:v('task'),parent:v('parent')||null,amount:n('amount')}
+ case 'measure':return {kind:'measure',id,task:v('task'),actual:v('actual')?n('actual'):null}
+ case 'evaluate':{
+  const rows=JSON.parse(v('rows'))
+  if(!Array.isArray(rows)||rows.length!==32||rows.some((r,i)=>r?.baseline?.id!==i+1||r?.candidate?.id!==i+1||[r.baseline,r.candidate].some(m=>!('output' in m&&'cost' in m))))throw Error('quality_pending')
+  return {kind:'evaluate',id,rows}
+ }
+ default:throw Error('quality_pending')
+ }
+}
+
+type Damage='outage'|'misdirection'|'misuse'
+type IncidentPlan={task:string;due:number;owner:string;factors:string}
+type IncidentRow={key:string;impact:Damage;level:number;customers:string[];started:number;due:number;commander:string;offer:string|null;escalated:boolean;notice:string|null;healthy:boolean;closed:boolean;followUp:IncidentPlan|null;lines:{key:string;owner:string;resolved:boolean;reference:string|null}[];timeline:{at:number;who:string;action:string;note:string;onTime:boolean|null}[]}
+type IncidentView=AnnualView&{roles:string[];cases:IncidentRow[]}
+export type IncidentCommand={year:number;edition:number;expectedRevision:number;action:{key:string}&(
+ |{kind:'signal';impact:Damage;level:number;customers:string[];effects:string[];evidence:string}
+ |{kind:'offer';successor:string}|{kind:'take'|'reconcile'}|{kind:'escalate';evidence:string}
+ |{kind:'authorize';notice:string}|{kind:'health';healthy:boolean;evidence:string}
+ |{kind:'reviewCase';followUp:IncidentPlan}|{kind:'rehearse';passed:boolean;evidence:string})}
+export function incidentInput(f:FormData,key:string,owner:string):IncidentCommand['action']{
+ const v=(k:string)=>String(f.get(k)??'').trim()
+ const kind=v('kind'),evidence=v('evidence')
+ switch(kind){
+ case 'signal':return {kind,key:v('key'),impact:v('impact') as Damage,level:Number(v('level')),customers:v('customers').split(/[,， ]+/),effects:v('effects').split(/[,， ]+/),evidence}
+ case 'offer':return {kind,key,successor:v('successor')}
+ case 'take':case 'reconcile':return {kind,key}
+ case 'escalate':return {kind,key,evidence}
+ case 'authorize':return {kind,key,notice:v('notice')}
+ case 'health':return {kind,key,healthy:v('result')==='yes',evidence}
+ case 'reviewCase':return {kind,key,followUp:{task:v('task'),owner,factors:v('factors'),due:new Date(v('due')).getTime()/1000}}
+ case 'rehearse':return {kind,key,passed:v('result')==='yes',evidence}
+ default:throw Error('incident_pending')
  }
 }

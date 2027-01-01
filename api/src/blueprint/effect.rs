@@ -369,13 +369,14 @@ impl Ledger<'_> {
     }
 
     // The provider owns a separate majority record. It cannot mutate the Orbit intent.
-    // verus-boundary 5d04200505240df402cf948f9b57506180f065f1173b51e30fe627ad719288c2 Reads current rights and lease for delivery_ready and inserts a majority-acknowledged document in the synthetic service collection.
+    // verus-boundary f87f4d12d0de53d43025a2bb4e083ab37f93374f0d8496b1c83a83dd48f5d2fb Reads current rights and lease for delivery_ready and inserts a majority-acknowledged document in the synthetic service collection.
     pub(super) async fn simulate_delivery(
         &self,
         item: &EffectIntent,
         lease: &Attempt,
         clock: impl FnOnce() -> u64,
     ) -> Outcome<()> {
+        super::incident::admit_effect(self, item, lease.step).await?;
         let w = self.load().await?;
         let book = &w.workflows;
         let at = clock();
@@ -535,7 +536,7 @@ impl Ledger<'_> {
             .map(|_| ())
     }
 
-    // verus-boundary fb4b01268c94a3b439fd3b5154f7fc1a1fc64c0306249e6b610b6f5aa7c97816 Performs the provider query, durable pre-send marker, delivery and independent readback around fenced effect_transition writes.
+    // verus-boundary 72f0dd1f95192e020efa7d092f2746d531d9648acd0979650364edab6007e6cc Performs the provider query, durable pre-send marker, delivery and independent readback around fenced effect_transition writes.
     pub(super) async fn drive_effect(&self, item: &EffectIntent, lease: &Attempt) -> Outcome<()> {
         let observed = if item.provider.queryable() {
             match self.probe_effect(item).await? {
@@ -549,6 +550,7 @@ impl Ledger<'_> {
         } else {
             Observation::NoContract
         };
+        super::incident::admit_effect(self, item, lease.step).await?;
         self.effect_transition(item, lease, observed, now).await?;
         self.simulate_delivery(item, lease, now).await?;
         if item.provider.queryable() {

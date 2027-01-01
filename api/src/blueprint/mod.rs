@@ -150,8 +150,23 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 pub(crate) use storage::guard_revision;
 use storage::Ledger;
+mod incident;
 mod integrity;
+mod privacy;
 mod private;
+use incident::*;
+#[cfg(test)]
+#[path = "../../tests/blueprint_incident.rs"]
+pub(crate) mod incident_tests;
+mod quality;
+use quality::*;
+#[cfg(test)]
+#[path = "../../tests/blueprint_quality.rs"]
+pub(crate) mod quality_tests;
+use privacy::*;
+#[cfg(test)]
+#[path = "../../tests/blueprint_privacy.rs"]
+pub(crate) mod privacy_tests;
 use integrity::*;
 #[cfg(test)]
 #[path = "../../tests/blueprint_integrity.rs"]
@@ -205,7 +220,7 @@ impl IntoResponse for Failure {
     }
 }
 
-// verus-boundary c47faef1021b5fa635c6a6193970466371e385ae85b339869d052db4e2b01283 mechanical: mounts the blueprint Axum operations with their request body limit.
+// verus-boundary 359aa8cffe32019e9bdcd630a8352acb52d6db79db27285dccf1e9764c031ced mechanical: mounts the blueprint Axum operations with their request body limit.
 pub fn routes() -> Router<App> {
     Router::new()
         .route(
@@ -223,6 +238,18 @@ pub fn routes() -> Router<App> {
         .route(
             "/api/v1/companies/{organization}/blueprint/controls",
             get(control_read).post(control_write),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/privacy",
+            get(privacy_read).post(privacy_write),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/quality",
+            get(quality_read).post(quality_write),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/incident",
+            get(incident_read).post(incident_write),
         )
         .route(
             "/api/v1/companies/{organization}/blueprint/integrity",
@@ -551,8 +578,11 @@ async fn preview_upgrade(
 }
 
 #[derive(OpenApi)]
-#[openapi(paths(read,sales_write,integrity_read,integrity_write,improvement_read,improvement_write,improvement_preview,reporting_read,reporting_write,reporting_preview,consolidation,settlement_read,settlement_write,accounting_read,accounting_write, strategy_read,strategy_write,strategy_preview,control_read,control_write,governance_read,governance_write, read_desk, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
+#[openapi(paths(read,sales_write,incident_read,incident_write,quality_read,quality_write,privacy_read,privacy_write,integrity_read,integrity_write,improvement_read,improvement_write,improvement_preview,reporting_read,reporting_write,reporting_preview,consolidation,settlement_read,settlement_write,accounting_read,accounting_write, strategy_read,strategy_write,strategy_preview,control_read,control_write,governance_read,governance_write, read_desk, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
     TemplateAction,TemplateBook,Origin,Retirement,UpgradePlan,Choice,Disposition,Phase,UpgradeJob,UpgradeReport,Difference,MemberRow,UpgradeProblem,
+    PrivacyCommand,PrivacyView,PrivacyAction,DataClass,Location,DataInput,CopyImage,UseLicense,PrivacyEvent,DataAccess,
+    QualityCommand,QualityView,QualityAction,QualityTarget,TestPlan,Probe,Measured,Comparison,TrialCharge,QualityRun,Scoring,QualityPin,QualityClass,
+    IncidentCommand,IncidentView,IncidentAction,Damage,IncidentLine,IncidentRow,IncidentPlan,ResponseEvent,
     IntegrityCommand,IntegrityView,IntegrityAction,ConfidentialConcern,ConcernFinding,ControlRisk,RiskRow,RiskDecision,RiskAssessment,AuditResult,AuditSample,RiskNote,ObligationInput,ConcernKind,RiskTreatment,RiskState,
     Cadence,MetricVerdict,Learning,ImprovementAction,RevenueEvent,SampleWindow,MeasureRule,RevenueGoal,Measure,TrialOrder,TrialOutcome,Experiment,Improvement,TrialStatus,ImprovementView,ImprovementCommand,
     Intercompany,ReportCommand,CashScenario,CashFlow,Stress,Closure,MonthlyReport,Financials,AccountTrace,ReportView,GroupReport,

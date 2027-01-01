@@ -679,3 +679,67 @@ verify.blueprint 的 rate_terms、price_round、priced_total、offer_chain、ord
 | 5 | openchrono:verify、deploy-local、ship-change 对应 revision_guard 及 blueprint_integrity 两个 MongoDB 用例 | GET 和 POST blueprint/integrity 对应 getOrbitIntegrity、commitOrbitIntegrity。合成签名代理和浏览器会话，真实副本集写冲突、失败中止、同键恢复、过期授权拒绝。Chrome 回放历史和 403 清屏。真实 NyxID、切主和生产未验 |
 
 已有 verify.blueprint 严格证明根承载上述判断，数据库、Serde、时钟、授权路径展开与界面以源码摘要及行为用例核验。隔离边界是应用授权和独立集合，数据库运维权限和存储介质加密由部署负责。
+
+## #72 数据主体、用途和按字段保全
+
+更正地址后，旧备份即使格式正确也不能让旧地址重新可见。依据 [NIST CSF](https://www.nist.gov/cyberframework) 的数据清单和恢复要求，按签发方、组织、年度与真实数据主体保存独立的字段。每项记录有用途、依据、地点、分级、处理与保留期限。网站和 NyxID API 只能恢复本人本期的受控导出。按 #15 和 #42 复用实时身份和 privacy 个人授权。MongoDB 版本条件写及原键恢复沿用 #71。外部处理方没有可信查询合同时保留待核。
+
+```text
+本人 Handle --> 逐字段登记与查阅 --> 更正替换索引和当前副本
+  +-- 撤回 --> 停止读取和外用 --> 保留期满且没有保全 --> 清除本地内容
+独立 Review --> 按字段保全及解除 --> 到期处置
+独立 Approve --> 核验使用许可 --> 地域、作者、用途和时间均满足才可核准
+备份内容 --> 核对原主体、版本和当前处置 --> 原件失效则丢弃
+```
+
+网页从公司选择页进入资料与权利请求。getOrbitPrivacy 和 commitOrbitPrivacy 使用 blueprint/privacy。独立集合 orbitPrivacy 在本期的一次条件提交内更新源记录、精确匹配索引、缓存和不含正文的处理事件。每一条是最小处置单位，位置由资料负责人声明。现行原件与处置目录必须在场，受控备份可重建派生数据，没有现行目录时禁止恢复。到期立即禁止访问，Review 可用 Sweep 实际清除，删除与解除操作也会检查期限。当前不代替第三方、平台备份和其他模块清理。
+
+| 原项 | 对应技能、严格 verify.blueprint 函数与原件 |
+| --- | --- |
+| 1 | prd-development、openchrono:architect 用 data_terms 记录十种位置、级别、用途和期限。普通投影不含原件 |
+| 2 | app-frameworks、implement 用 personal_copy、projected_content 核对主体与原件。privacy_restore_replays_field_withdrawals 检查另一组织 404、另一身份无正文和更正后无旧值 |
+| 3 | interrogate、verify 用 hold_field、dispose_field、restore_field 证明冲突次序。相邻字段独立清除，解除后拒绝旧备份，丢失的当前缓存及索引可恢复 |
+| 4 | implement、verify 用 issue_license、license_permits、cleared_field 核对范围、到期、授权依据与未确认的第三方处置。独立人员提供依据，不执行外发 |
+| 5 | deploy-local、ship-change 验证合成双端、真实 MongoDB 同键并发与重放、异参冲突、失效 401、拒绝 403 和 Chrome 回放。真实 NyxID、跨节点恢复和生产仍待验 |
+
+## #73 合成岗位评测与档案回退
+
+候选对 32 条中的 31 条答对，时延从 40 降至 5 毫秒。若余下一条披露无权查看的发票，即使预定阈值只有 90% 也须停止。按 [NIST AI RMF](https://www.nist.gov/itl/ai-risk-management-framework) 保留可复算输入、观测范围与干预条件。公司蓝图中的岗位质量评测和 getOrbitQuality、commitOrbitQuality 共用年度 quality 个人授权。沿用 #71 的独立存储和原键恢复，orbitQuality 不写入一般快照。
+
+```text
+#25 管理者 + Handle --> 固定同岗位两版、风险、样本、预算及时延阈值
+独立 Review --> 导入 32 对合成观测 --> 服务端按原真值分组重算
+    +-- 通过 --> Approve 占用同一根试用额度 --> Review 核对每笔
+    +-- 误放、超限、未知成本 --> 停止 --> 管理者按 #25 回退 --> 服务端回读
+```
+
+| 原项 | 技能、严格 verify.blueprint 与行为证据 |
+| --- | --- |
+| 1 | prd-development、architect 用 freeze_quality、sample_set 固定 invoice-double-v1，每类 8 个不同金额。完整授权金额乘二，其余明确拒绝。每对有 baseline、candidate，各有 id、output（拒绝为 null）、ms、cost。保留逐例、分母及总量，网页据此算率和均值 |
+| 2 | interrogate、implement 用 critical_release、quality_ready、compare_receipts 阻止误放和未知。缺 output 拒收。quality_profile 只给版本、摘要和变更代数，#28、#29 变更中及冻结后换代拒绝继续试用 |
+| 3 | app-frameworks、verify 用 confirmed_restore 核对实际 Restore。blueprint_quality_stops_bad_release_and_checks_actual_restore 调原 preview、PUT、回读，未回退为 409，v2 回退 v1 时历史 r3，固定旧案和合成结果仍可读 |
+| 4 | implement、verify 用 admit_trial 验证单根及递归额度。40 + 30 后申请 31 超过 100，停止且不重记占用。未核实用量保留原占用，成本未知不计零 |
+| 5 | deploy-local、ship-change 核对发现、同键、授权失效、租户隔离、Chrome 回放、真实副本集及合成 Guild。测试先冻结再由另一人交固定观测。档案变更仍由 #25 本人授权 |
+
+观测来自独立人员上传的离线合成数据。没有调用模型、执行外部试用、证明供应商账单或限制其他系统的实际流量。试用额度以该评测为单位。档案、Key 和后端在本地提交前读取，不能排除随后的并发变更。档案回退和评测确认分步完成，响应丢失时先核对生效回退。真实 NyxID、外部服务、故障切主及生产验收保留开放。
+
+## #74 事故指挥与恢复
+
+错误外发已确认，HTTP 恢复为 200，原客户仍未收到更正。按 [ICS](https://www.fema.gov/emergency-managers/nims) 的指挥交接与 [Google SRE 复盘](https://sre.google/sre-book/postmortem-culture/) 区分服务和业务恢复。公司蓝图中的事故指挥与恢复、getOrbitIncident、commitOrbitIncident 仅供年度 incident 本人权限使用。独立 orbitIncident 事务复用 #71，不把客户代号或复盘记录投到一般快照。
+
+```text
+Handle 报告信号 --> 去重并按动作停发 --> 提议交班 --> 已授权接班人本人接受
+     +-- 升级 --> 独立 Approve 核准通知范围，记录时限和事实
+     +-- 核对 --> #38 已查证凭据 --> Review 复盘与独立复演 --> 恢复
+                    +-- 未知、恶化或复发 --> 保留责任人和降级
+```
+
+| 原项 | 技能、严格 verify.blueprint 与实测依据 |
+| --- | --- |
+| 1 | prd-development、architect 以年度及事故键合并，response_take、incident_window 保持接受前原指挥与接受后唯一接班人。P1 至 P3 分别预设 15、30、45 分钟，迟报仍留痕 |
+| 2 | app-frameworks、implement 以 response_stop 在 #38 发送前拦截订单、发布或数据交付，保留查证和纠正。合成演练分别记录两位客户代号及独立核准，授权不执行对外通知 |
+| 3 | interrogate、verify 用 recovered_effect、incident_review 匹配原键和期间同类尝试。控制规则未授权曾报 control_stopped，补全 #42 的 process 实际经办。误发仅有原回执不能恢复，补偿后取更正回执。无查询合同仍有未决责任人 |
+| 4 | implement、verify 用 rehearsal_clear 检查事实、期限、共同因素、改进工单及独立复演。失败后须重新恢复，关闭后新信号重开 |
+| 5 | deploy-local、ship-change 对照 blueprint_incident_three_impacts_verify_independent_correction、双端拒绝与重放、真实 MongoDB 及 Chrome 合成回放 |
+
+仅覆盖既有三种合成动作。服务健康、复演与通知范围由有权人提供，未发送消息、未验证外部送达。跨系统和最后一次核验后并发外发仍需逐项清点。交接接受时实时核权，不保证会后岗位仍有效。真实身份、切主及生产未验。

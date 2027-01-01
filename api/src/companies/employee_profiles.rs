@@ -267,14 +267,9 @@ impl Journal {
         }
         Ok(())
     }
-    // verus-boundary e42f7b749757aa3d3d72ae73739c3d468d4a4ccdbbe19e23968ac76909785536 Majority read from MongoDB. A missing journal identifies a new employee profile.
+    // verus-boundary 270aa47c898a4225ae96940e57271d2462bbcb3dfa3490d00aca69c0bb423d80 Majority read from MongoDB. A missing journal identifies a new employee profile.
     async fn read(&self) -> Result<ProfileHistory> {
-        Ok(self
-            .rows
-            .clone_with_type::<ProfileHistory>()
-            .find_one(doc! {"_id":&self.id})
-            .await?
-            .unwrap_or_default())
+        read_history(&self.rows, &self.id).await
     }
     // verus-boundary 13ab1b80cb6c3e57aa3b3bdbc5d8fe19eb941f4059acac55b2e9fb396459ad98 Persist the version and receipt in one conditional majority write. Resolve uncertain writes by exact key only.
     async fn append(
@@ -391,4 +386,86 @@ pub(super) async fn commit(
     let checked = Journal::open(&app, &headers, &Method::PUT, &target).await?;
     checked.check(&row.edit)?;
     checked.append(book, row, employed).await.map(Json)
+}
+
+// verus-boundary 0449663d6bf3758df90f666d3301942683ea33d71871b6b8f78b63f1da7053cb Shared majority lookup of the exact tenant and employee key for history and authorized offline sampling.
+async fn read_history(rows: &Collection<Document>, id: &Document) -> Result<ProfileHistory> {
+    Ok(rows
+        .clone_with_type::<ProfileHistory>()
+        .find_one(doc! {"_id":id})
+        .await?
+        .unwrap_or_default())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct QualityPin {
+    pub revision: i64,
+    pub active: i64,
+    pub baseline_digest: String,
+    pub candidate_digest: String,
+    pub key_revision: i64,
+    pub backend_revision: i64,
+    pub restored: bool,
+}
+
+// verus-boundary 4b13c8aec1d04d34d019393298f8c936004e0241058514addf85a8a43c03876e Reads only local generation and pending state, never a key, external credential or backend body.
+async fn generation(rows: &Collection<Document>, id: &Document) -> Result<i64> {
+    let Some(doc) = rows
+        .find_one(doc! {"_id":id})
+        .projection(doc! {"revision":1,"pending":{"$ne":[{"$ifNull":["$pending",null]},null]}})
+        .await?
+    else {
+        return Ok(0);
+    };
+    if !matches!(doc.get_bool("pending"), Ok(false)) {
+        return Err(CONFLICTING);
+    }
+    doc.get_i64("revision").map_err(|_| UNCERTAIN)
+}
+
+// verus-boundary 322ef1c314d260250d9d247bd8f7563541c24b54ff348b2286e7b30afb4b8285 Authorized version pins from the existing lookup, using the live #25 management action only on initial selection and restore. Reviewers may compare only an already frozen target in their restricted ledger.
+pub(crate) async fn quality_profile(
+    app: &App,
+    member: &CompanyMember,
+    workspace: &str,
+    agent: &str,
+    baseline: i64,
+    candidate: i64,
+    selecting: bool,
+) -> Result<QualityPin> {
+    if selecting
+        && !company_policy::allowed(
+            CompanyAction::Manage,
+            member.role == "admin",
+            member.role == "member",
+            member.role == "viewer",
+        )
+    {
+        return Err(DENIED);
+    }
+    if !guild::employee_ids(workspace, agent) {
+        return Err(MISSING);
+    }
+    let id = doc! {"issuer":&member.issuer,"organizationId":&member.organization_id,"workspaceId":workspace,"agentId":agent};
+    let history = read_history(&app.store.durable_collection("employeeProfiles"), &id).await?;
+    let left = history.lookup(baseline)?;
+    let right = history.lookup(candidate)?;
+    let current = history.receipts.last().ok_or(CONFLICTING)?;
+    if left.rendered.position != right.rendered.position {
+        return Err(CONFLICTING);
+    }
+    let key_revision = generation(app.store.employee_keys().await?, &id).await?;
+    let backend_revision =
+        generation(&app.store.durable_collection("employeeBackends"), &id).await?;
+    Ok(QualityPin {
+        revision: history.revision,
+        active: current.version,
+        baseline_digest: left.digest.clone(),
+        candidate_digest: right.digest.clone(),
+        key_revision,
+        backend_revision,
+        restored: matches!(current.edit.change,ProfileChange::Restore{version} if version==baseline)
+            && current.digest == left.digest,
+    })
 }

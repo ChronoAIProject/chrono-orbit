@@ -171,3 +171,50 @@ impl Cabinet<'_> {
         Ok(receipt)
     }
 }
+
+pub(super) struct Officer<'a> {
+    pub member: &'a CompanyMember,
+    pub year: u32,
+    pub workspace: &'a Workspace,
+    pub at: u64,
+    pub action: &'static str,
+}
+impl Officer<'_> {
+    // verus-boundary 5935b6e8651ddda50a1750742369c824a0071e4e7f7b22b6f69d1ee35ddb8a3e Resolves the effective personal annual_duty chain for a named operation, including current stop orders.
+    pub fn grant(&self, role: super::DutyRole) -> Outcome<i64> {
+        self.workspace
+            .annual_duty(
+                &self.member.subject,
+                &self.member.role,
+                super::AnnualDuty {
+                    action: self.action,
+                    year: self.year,
+                    role: Some(role),
+                    amount: 0,
+                    at: self.at,
+                },
+            )
+            .map(|v| v.0)
+    }
+    // verus-boundary 0fb3070b9d517996d6b15c2228a5c56f96da63f2d6adaec2a156d62135a24ee8 Projects live annual_duty choices into the requested restricted view and refuses absent authority.
+    pub fn roles(&self) -> Outcome<(i64, Vec<super::DutyRole>)> {
+        use super::DutyRole::*;
+        let mut roles = vec![];
+        let mut edition = None;
+        for role in [Handle, Approve, Review] {
+            if let Ok(current) = self.grant(role) {
+                edition = Some(current);
+                roles.push(role)
+            }
+        }
+        Ok((edition.ok_or(Failure::Auth(crate::DENIED))?, roles))
+    }
+    // verus-boundary ec8a4270d588b26a2aa3f0680c1c7ee22c69e5d937830c582bd9ec363922ba84 Compares the original charter edition to a fresh annual_duty lookup before any private operation or recovery.
+    pub fn authorize(&self, role: super::DutyRole, edition: i64) -> Outcome<()> {
+        if policy::current_publication(self.grant(role)?, edition) {
+            Ok(())
+        } else {
+            Err(Failure::Auth(crate::DENIED))
+        }
+    }
+}
