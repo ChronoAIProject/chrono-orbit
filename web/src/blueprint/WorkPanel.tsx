@@ -6,7 +6,7 @@ import { readDelivery, submissionCost } from '../dispatch'
 import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal, Undo2, ClipboardCheck, CircleX, Play, Timer, Hourglass,
-  ChevronsUpDown, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
+  ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
 import { workFlows, workInputs, workRequest, studioViews, studioRequest, formatField } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field } from './client'
 
@@ -328,12 +328,15 @@ function Portrait({label}: {label: string}) {
 export function StudioPanel({data, company, queue, changeCompany, settings, refresh, refreshing, initialView, initialHash, subject, published, companyHref, locked, t, write, navigate, recordForm, chart, chartCopy}:
   Props & {changeCompany?: string; settings?: React.ReactNode; refresh?: () => void; refreshing?: boolean; initialView?: string; initialHash?: string; company?: CompanyDetail | null; queue?: Queue | null; chart: ChartView | null | undefined; chartCopy: Record<string, string>; recordForm: (object: string) => React.ReactNode}) {
   const [selection, setSelection] = useState({key: initialView ?? '', hash: initialHash ?? ''})
+  const [menu, showMenu] = useState(false)
+  const menuToggle = useRef<HTMLButtonElement>(null)
   const content = useRef<HTMLDivElement>(null)
   function select(key: string, hash = '') {
     const url = new URL(location.href)
     url.searchParams.set('view', key)
     url.hash = hash
     history.replaceState(history.state, '', url)
+    showMenu(false)
     setPage('view')
     highlight('')
     setSelection({key, hash})
@@ -422,6 +425,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     url.hash = ''
     history.replaceState(history.state, '', url)
     setSelection({key:'',hash:''})
+    showMenu(false)
     setFilter(state)
     setPage(next)
     highlight('')
@@ -442,10 +446,18 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     ? 'conic-gradient(#138670 '+arc(done)+',#efad52 0 '+arc(done+active)+',#dc7370 0)'
     : 'var(--line)'
   return <div className={'bp-studio desk-' + page}>
-    <nav className="desk-rail" aria-label={t.studioViews}>
+    <nav className="desk-rail" aria-label={t.studioViews} onKeyDown={event=>{
+      if (menu && event.key === 'Escape') {
+        showMenu(false)
+        menuToggle.current?.focus()
+      }
+    }}>
       <a href={changeCompany} className="desk-company" title={t.companies}>
         <Building2 size={18}/><b>{companyName}</b><ChevronsUpDown size={15}/>
       </a>
+      <button className="desk-menu" ref={menuToggle} aria-expanded={menu} onClick={()=>showMenu(!menu)}>
+        {menu ? <X/> : <Menu/>}{t.deskMenu}
+      </button>
       <button type="button" aria-current={home ? 'page' : undefined} onClick={() => openPage('home')}><LayoutDashboard/>{t.deskHome}</button>
       <button type="button" aria-current={jobs ? 'page' : undefined} onClick={() => openPage('jobs')}><ListChecks/>{t.deskJobs}</button>
       <button type="button" aria-current={team ? 'page' : undefined} onClick={() => openPage('team')}><Users/>{t.deskTeam}</button>
