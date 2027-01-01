@@ -317,7 +317,7 @@ function Activity({runs, t}: {runs: FlowRun[]; t: Labels}) {
 }
 
 function Portrait({label}: {label: string}) {
-  return <span aria-hidden="true" className={'desk-face tone-' + ((label.codePointAt(0) ?? 0) % 5)}>
+  return <span aria-hidden="true" className={'desk-face tone-' + (Array.from(label).reduce((n,c) => (n*31 + c.codePointAt(0)!) % 5,0))}>
     {Array.from(label)[0] || '·'}</span>
 }
 

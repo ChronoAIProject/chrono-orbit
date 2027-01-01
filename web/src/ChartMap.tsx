@@ -18,12 +18,34 @@ export function ChartMap({ chart, t, selected, select }: {
   const nodes = new Map(chart.nodes.map(n => [n.id, n]))
   const id = selected ?? choice
   const levels = chartLevels(chart)
+  // Place each independent root just above its earliest destination. Peers
+  // connecting to a later row then share a tier without implied reporting lines.
+  if (levels.length > 2) {
+    const depth = new Map(levels.flatMap((row,i)=>row.map(key=>[key,i] as const)))
+    const earliest = new Map<string, number>()
+    for (const {source,target} of chart.edges) {
+      earliest.set(source,Math.min(earliest.get(source) ?? levels.length, depth.get(target) ?? 0))
+    }
+    const roots = levels[0]
+    levels[0] = []
+    for (const key of roots) {
+      const row = Math.max(0, (earliest.get(key) ?? 1) - 1)
+      levels[row].push(key)
+    }
+  }
   if (!levels.length) return null
   const columns = Math.max(...levels.map(row => row.length))
   const cell = Math.max(116, Math.min(168, Math.floor((available || columns * 168) / columns)))
   const width = columns * cell
   const points = new Map(levels.flatMap((row, i) => row.map((key, j) =>
     [key, { x: (j + .5) * width / row.length, y: 48 + i * 132 }] as const)))
+  const incoming = new Map(chart.nodes.map(n => [n.id, [] as Chart['edges']]))
+  for (const edge of chart.edges) incoming.get(edge.target)?.push(edge)
+  const ports = new Map<string, number>()
+  for (const inputs of incoming.values()) {
+    inputs.sort((u,v) => (points.get(u.source)?.x ?? 0) - (points.get(v.source)?.x ?? 0))
+    inputs.forEach((edge,i) => ports.set(edge.id,(cell-48)*((i+.5)/inputs.length-.5)))
+  }
   const connections = chart.edges.filter(e => e.source === id || e.target === id)
   return <section className="org-map" aria-label={t.chartMap}>
     <div className="org-scroll" ref={viewport} tabIndex={0} aria-label={t.chartSelection}>
@@ -35,12 +57,20 @@ export function ChartMap({ chart, t, selected, select }: {
           {chart.edges.map(e => {
             const a = points.get(e.source), b = points.get(e.target)
             if (!a || !b) return null
-            const middle = (a.y + b.y) / 2
-            const path = b.y > a.y
-              ? 'M' + a.x + ' ' + (a.y + 34) + ' V' + middle + ' H' + b.x + ' V' + (b.y - 38)
-              : 'M' + (a.x + 32) + ' ' + (a.y - 34) + ' V' + (a.y - 44) + ' H' + (b.x + cell / 2 - 4) + ' V' + b.y + ' H' + (b.x + cell / 2 - 10)
+            // Separate incoming arrows and keep long edges outside intervening rows.
+            const end = b.x + (ports.get(e.id) ?? 0)
+            const middle = a.y + 66
+            const side = a.x < width/2 ? 6 : width-6
+            const path = b.y === a.y + 132
+              ? `M${a.x} ${a.y+34} V${middle} H${end} V${b.y-38}`
+              : b.y > a.y
+                ? `M${a.x} ${a.y+34} V${a.y+52} H${side} V${b.y-52} H${end} V${b.y-38}`
+                : `M${a.x+22} ${a.y-34} V${a.y-43} H${side} V${b.y-46} H${end} V${b.y-38}`
             return <path d={path} key={e.id} markerEnd={'url(#' + marker + ')'} fill="none" stroke="currentColor"
-              strokeWidth={1.6} opacity={id && e.source !== id && e.target !== id ? .28 : 1} />
+              strokeWidth={id && (e.source === id || e.target === id) ? 2.3 : 1.6}
+              opacity={id && e.source !== id && e.target !== id ? .18 : 1}>
+              <title>{nodes.get(e.source)?.label} → {nodes.get(e.target)?.label} · {e.label ?? e.kind}</title>
+            </path>
           })}
         </svg>
         {chart.nodes.map(n => {

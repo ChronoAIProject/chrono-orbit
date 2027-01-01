@@ -1,4 +1,5 @@
 {
+  "organization_sign_in_required": "Company access has expired or is unavailable. Sign in in a new tab, then return here and refresh.",
   "deskTrend": "Task activity",
   "deskInterval": "Starts per 30 minutes",
   "deskNoData": "No data yet",
@@ -20,7 +21,6 @@
   "deskRead": "Delivery",
   "deskClear": "All members",
   "deskOptions": "Settings & versions",
-  "deskRecord": "Record details",
   "deskOpen": "Open",
   "deskSearch": "Search tasks or members",
   "deskUnmatched": "No matching tasks",

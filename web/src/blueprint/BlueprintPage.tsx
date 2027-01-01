@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { FileDown, FileUp, GitBranch, Play, RotateCw } from 'lucide-react'
+import { Building2, ChevronRight, FileDown, FileUp, GitBranch, Play, RotateCw } from 'lucide-react'
 import { messages } from '../messages'
+import { signInHref } from '../account'
 import { pageHref } from '../locale'
 import { listCompanies, readCompany } from '../companies'
 import type { CompanyDetail, Organization } from '../companies'
@@ -28,8 +29,10 @@ export function BlueprintPage({ locale, subject, hosted }: Props) {
   const t = messages(locale, 'blueprint')
   const organization = new URLSearchParams(location.search).get('organization')
   const studio = new URLSearchParams(location.search).get('studio') === '1'
-  if (!subject) return <main className="shell blueprint"><h1>{t.title}</h1>
-    <a className="primary-button" href={pageHref(locale, 'account')}>{t.signIn}</a></main>
+  if (!subject) return <main className="shell blueprint"><h1>{studio ? t.studioTitle : t.title}</h1>
+    {studio ? <a className="primary-button" href={signInHref(locale)} target="_blank" rel="noopener noreferrer">
+      {messages(locale,'account').signIn}</a> :
+      <a className="primary-button" href={pageHref(locale, 'account')}>{t.signIn}</a>}</main>
   if (organization && new URLSearchParams(location.search).get('lifecycle') === '1') {
     return <Lifecycle key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
   }
@@ -49,6 +52,7 @@ export function BlueprintPage({ locale, subject, hosted }: Props) {
 }
 
 function ChooseCompany({ subject, locale, t }: { subject: string; locale: string; t: Copy }) {
+  const studio = new URLSearchParams(location.search).get('studio') === '1'
   const [companies, setCompanies] = useState<Organization[] | null>()
   useEffect(() => {
     const controller = new AbortController()
@@ -59,6 +63,12 @@ function ChooseCompany({ subject, locale, t }: { subject: string; locale: string
   }, [subject])
   return <>
     <p role="status">{companies === undefined ? t.loading : companies === null ? t.network : t.choose}</p>
+    {studio ? <div className="desk-directory">{companies?.map(org =>
+      <a key={org.organizationId} href={org.role === 'admin'
+        ? pageHref(locale, 'blueprint') + '?studio=1&organization=' + encodeURIComponent(org.organizationId)
+        : pageHref(locale, 'companies') + '/' + encodeURIComponent(org.organizationId)}>
+        <Building2 size={19}/><strong>{org.company?.name}</strong><small>{org.organizationId.slice(-6)}</small><ChevronRight size={16}/>
+      </a>)}</div> :
     <ul>{companies?.map(org => <li key={org.organizationId}>
       <strong>{org.company?.name}</strong> · <code>{org.organizationId}</code>
       <div className="company-actions">
@@ -70,7 +80,7 @@ function ChooseCompany({ subject, locale, t }: { subject: string; locale: string
           <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId)}>{t.open}</a>
         </>}
       </div>
-    </li>)}</ul>
+    </li>)}</ul>}
     <a className="company-link" href={pageHref(locale, 'companies')}>{messages(locale, 'companies').title}</a>
   </>
 }
@@ -78,7 +88,7 @@ function ChooseCompany({ subject, locale, t }: { subject: string; locale: string
 function Problems({ items, t }: { items: Problem[]; t: Copy }) {
   if (!items.length) return null
   return <ul className="bp-problems" role="alert">{items.map(({ path, code }, i) =>
-    <li key={i}><code>{path || '/'}</code> {t[code] ?? code}</li>)}</ul>
+    <li key={i}>{path && <code>{path} </code>}{t[code] ?? code}</li>)}</ul>
 }
 
 function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: boolean; org: string; locale: string; t: Copy }) {
@@ -280,8 +290,13 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   const tabs = <nav aria-label={t.title} className="bp-tabs">{(['studioTitle', 'model', 'planner', 'simulate', 'records', 'workflow', 'work', 'upgrades'] as const).filter(k => k !== 'work' || published?.definition.handoffs == null).map(key =>
         <button key={key} disabled={!!waiting} aria-pressed={tab === key} onClick={() => setTab(key)}>{t[key]}</button>)}</nav>
   return <>
-    {(!studioActive || !data) && toolbar}
+    {(!studioActive || !data && !problems.length) && toolbar}
     <Problems t={t} items={problems} />
+    {studioActive && !!problems.length && <div className="bp-toolbar">
+      {problems.some(p => p.code === 'organization_sign_in_required' || p.code === 'sign_in_required') &&
+        <a className="primary-button" href={signInHref(locale)} target="_blank" rel="noopener noreferrer">{messages(locale,'account').signIn}</a>}
+      <button disabled={busy || !!waiting} onClick={()=>setRetry(n=>n+1)}><RotateCw size={15}/>{t.deskRefresh}</button>
+    </div>}
     {receipt && <p role="status">{t.committed} #{receipt.revision} {receipt.instance}</p>}
     {unresolved && <div className="bp-toolbar" role="status">
       <span>{t.unresolved} <code>{unresolved}</code></span>

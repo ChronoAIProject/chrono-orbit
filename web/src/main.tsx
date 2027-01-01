@@ -62,7 +62,8 @@ function Application() {
   const { account, subject, serviceChat } = shell
   const topic = isDeveloperTopic(page) ? page : undefined
   const section = topic ? 'developers' : page
-  const title = shell.title ?? (topic ? messages(locale, 'developers')[topic] : t[page])
+  const desk = page === 'blueprint' && new URLSearchParams(location.search).get('studio') === '1'
+  const title = desk ? messages(locale, 'blueprint').studioTitle : shell.title ?? (topic ? messages(locale, 'developers')[topic] : t[page])
   const previousPage = useRef(page)
   const links = resourceLinks(locale)
   const [device, setDevice] = useState<Device>('desktop')
@@ -83,8 +84,8 @@ function Application() {
   }, [])
 
   useEffect(() => {
-    document.title = title + ' · ' + (base?.name ?? t.portal)
-  }, [title, t.portal, base?.name])
+    document.title = title + ' · ' + (desk ? 'Orbit' : base?.name ?? t.portal)
+  }, [title, t.portal, base?.name, desk])
 
   useEffect(() => {
     if (previousPage.current !== page && section === 'developers') {
@@ -175,7 +176,6 @@ function Application() {
     },
     logout: account.logout,
   } : null
-  const desk = page === 'blueprint' && new URLSearchParams(location.search).get('studio') === '1'
   const theme = (page === 'studio' ? draft : base)?.theme ?? 'nyx'
   useLayoutEffect(() => { document.documentElement.dataset.theme = theme }, [theme])
 

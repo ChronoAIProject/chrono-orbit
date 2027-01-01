@@ -104,7 +104,7 @@
 .orbit-brand { display:inline-flex; align-items:center; gap:9px; font-size:24px; font-weight:700; letter-spacing:-.04em; }
 .orbit-brand svg { color:var(--accent); }
 .orbit-site .header-menu-trigger { color:var(--fg); }
-.orbit-site .account-trigger-label { max-width:14ch; }
+.orbit-site .account-trigger-label { display:none; }
 .orbit-site .header-menu-panel { box-shadow:0 10px 30px #14133618; }
 .orbit-site .blueprint:has(.bp-studio) { width:auto; margin:0 0 0 var(--rail); padding:24px var(--gutter) 60px; }
 .blueprint:has(.bp-studio) > .bp-title { display:none; }
@@ -209,7 +209,7 @@
 .bp-studio-chart .org-map { margin-block:14px; }
 .bp-studio-chart .org-scroll { color:#a092d7; border:0; background:radial-gradient(#e7e8f0 .85px, transparent 1px) center/17px 17px; padding:10px 0; }
 .bp-studio-chart .org-stage button:not(.primary-button) { display:grid; gap:1px; box-shadow:0 2px 5px #25203a09; border-radius:9px; padding:5px; }
-.bp-studio-chart .org-stage button:first-of-type { background:#f5f3ff; color:var(--text-accent); border-color:#d3cafe; }
+
 .bp-studio-chart .org-stage button[aria-pressed=true] { background:#ebe8fe; color:var(--text-accent); border-color:var(--text-accent); }
 .bp-studio-chart .org-stage small { min-width:0; }
 .bp-studio .bp-locate:not(.primary-button),.desk-inbox header button:not(.primary-button) { padding:2px 3px; gap:3px; color:var(--text-accent); font:inherit; border:none; }
@@ -233,6 +233,12 @@
 .desk-jobs .desk-inbox article { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:6px 20px; align-items:center; }
 .desk-jobs .desk-pair { margin:0; }
 .desk-jobs .desk-inbox details { grid-column:1/-1; }
+.desk-directory { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)); gap:16px; margin-block:22px; }
+.orbit-site .desk-directory a:not(.primary-button) { justify-content:start; padding:18px; color:var(--fg); border-radius:10px; border:1px solid var(--line); gap:12px; }
+.orbit-site .desk-directory a:hover { background:var(--wash); }
+.desk-directory strong { overflow-wrap:anywhere; }
+.desk-directory svg { color:var(--accent); flex:none; }
+.desk-directory small { color:var(--muted); margin-left:auto; }
 .desk-caption { margin:14px 0; }
 .bp-studio-content :is(article, .bp-entry, .bp-studio-route) { margin:14px 0; padding:16px; border:1px solid var(--line); border-radius:10px; }
 .bp-studio-content details.bp-entry { display:block; }
