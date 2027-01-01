@@ -530,8 +530,9 @@ export type StudioView = ReturnType<typeof studioViews>[number]
 // Build both directions once per loaded workspace. Only ordinary records with
 // an unambiguous, matching projection may be changed or used as link targets.
 type RecordLink = { view: StudioView; id: string; title: string; via: string }
+type MemberSet = {edge: string; via: string; to: string; multiple: boolean; ids: string[] | null}
 type RecordContext = {
-  instance: Instance; outgoing: RecordLink[]; incoming: RecordLink[]
+  instance: Instance; title: string; members: MemberSet[]; outgoing: RecordLink[]; incoming: RecordLink[]
 }
 function uniqueBy<T>(items: T[], key: (item:T)=>string) {
   const index = new Map<string,T | null>()
@@ -551,9 +552,10 @@ export function studioRecords(data: Workspace, views: StudioView[]) {
   const instances = uniqueBy(data.instances,i=>i.id)
   const snapshots = uniqueBy(data.views,v=>v.key)
   const artifacts = new Set(data.workflows.runs.map(r=>r.work?.artifact?.id))
-  type Location = {view: StudioView; title:string; context: RecordContext}
+  type Location = {view: StudioView; context: RecordContext}
   const targets = new Map<string, Location | null>()
-  for (const view of views) {
+  for (const view of uniqueBy(views,v=>v.key).values()) {
+    if (!view) continue
     const raw = snapshots.get(view.key)
     if (!raw || view.version!==data.published) continue
     const projected = uniqueBy(raw.rows,r=>r.id)
@@ -572,43 +574,69 @@ export function studioRecords(data: Workspace, views: StudioView[]) {
           has && (changedPaths(instance.record.values[key],snapshot.values[key]).length ||
             changedPaths(snapshot.values[key],values[key]).length)
       })) continue
-      const context = {instance,outgoing:[],incoming:[]}
-      contexts.set(id,context)
       const lead = view.columns.find(f=>f.fieldType.kind==='text' && Object.hasOwn(values,f.key))
       const title = lead ? formatField(values[lead.key]).slice(0,64) : id.slice(-6)
-      targets.set(id,targets.has(id) ? null : {view,title,context})
+      const context: RecordContext = {instance,title,members:[],outgoing:[],incoming:[]}
+      contexts.set(id,context)
+      const groups = new Map<string,string[]>()
+      for (const {edge,target} of instance.record.links) {
+        const group = groups.get(edge) ?? []
+        group.push(target)
+        groups.set(edge,group)
+      }
+      for (const [key,ids] of groups) {
+        const edge = edges.get(key)
+        if (!edge || edge.from!==view.object.key || !Number.isSafeInteger(edge.maxTargets) ||
+            edge.maxTargets<1 || edge.maxTargets>64) continue
+        const valid = ids.length<=edge.maxTargets && new Set(ids).size===ids.length
+        const via = view.captions?.edges.get(key) ?? key
+        context.members.push({edge:key,via,to:edge.to,multiple:edge.maxTargets>1,ids:valid ? ids : null})
+      }
+      targets.set(id,targets.has(id) ? null : {view,context})
     }
   }
   for (const source of targets.values()) {
     if (!source) continue
-    const {view,context,title} = source
+    const {view,context} = source
     const {id,record} = context.instance
     function link(target: unknown, object:string, via:string) {
       if (typeof target!=='string' || target===id) return
       const to = targets.get(target)
       if (!to || to.view.object.key!==object) return
-      context.outgoing.push({view:to.view,id:target,title:to.title,via})
-      to.context.incoming.push({view,id,title,via})
+      context.outgoing.push({view:to.view,id:target,title:to.context.title,via})
+      to.context.incoming.push({view,id,title:context.title,via})
     }
     for (const field of view.columns) {
       if (field.fieldType.kind==='reference' && Object.hasOwn(record.values,field.key)) {
         link(record.values[field.key],field.fieldType.object,field.label)
       }
     }
-    const groups = new Map<string,string[]>()
-    for (const {edge,target} of record.links) {
-      const group = groups.get(edge) ?? []
-      group.push(target)
-      groups.set(edge,group)
-    }
-    for (const [key,ids] of groups) {
-      const edge = edges.get(key)
-      if (!edge || edge.from!==view.object.key || !Number.isSafeInteger(edge.maxTargets) ||
-          ids.length>edge.maxTargets || edge.maxTargets>64 || new Set(ids).size!==ids.length) continue
-      for (const target of ids) link(target,edge.to,view.captions?.edges.get(key) ?? key)
+    for (const {ids,to,via} of context.members) {
+      if (ids) for (const target of ids) link(target,to,via)
     }
   }
   return records
+}
+
+// Use the complete declared relationship. Navigation links may omit a target
+// when its view is missing or ambiguous, and therefore cannot prove membership.
+export function linkedLists(records: ReturnType<typeof studioRecords>, target: StudioView) {
+  const available = records.get(target)
+  if (!available) return []
+  return [...records].flatMap(([source,rows])=>[...rows].flatMap(([id,context])=>
+    context.members.flatMap(({edge,via,to,ids,multiple})=>{
+      if (!multiple || !id || to!==target.object.key || source.version!==target.version) return []
+      const state = context.instance.state
+      const members = ids?.every(member=>member && member!==id && available.has(member)) ? ids : null
+      const markers = source.columns.flatMap(field=>{
+        if (field.fieldType.kind!=='choice') return []
+        const value = context.instance.record.values[field.key]
+        if (typeof value!=='string' || !field.fieldType.options.includes(value)) return []
+        return [field.label+' · '+(source.captions?.options.get(field.key)?.get(value) ?? value)]
+      })
+      return [{key:JSON.stringify([source.key,id,edge,members?.slice().sort()]),via,id,view:source.key,title:context.title,markers,
+        state:source.captions?.states.get(state) ?? state,ids:members}]
+    })))
 }
 
 // Only for the signed-in administrator's history and output reader. Keep the

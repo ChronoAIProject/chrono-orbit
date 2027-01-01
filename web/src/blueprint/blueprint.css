@@ -385,6 +385,11 @@
 .desk-lists { font-size:13px; }
 .desk-lists .desk-row-picks { align-items:end; }
 .desk-lists .desk-row-picks > div { text-align:right; }
+.desk-lists .desk-row-picks > .desk-list-sources { grid-column:1/-1; min-width:0; text-align:left; }
+.desk-list-sources small { display:block; margin-top:6px; line-height:1.5; }
+.desk-list-sources button { max-width:100%; overflow-wrap:anywhere; white-space:normal; }
+.desk-list-origin { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.desk-list-origin strong { border:1px solid var(--line); border-radius:5px; padding:3px 7px; background:var(--bg); overflow-wrap:anywhere; }
 .bp-studio .desk-lists .desk-row-picks button:not(.primary-button) { padding:10px; }
 .desk-lists > small,.desk-lists > p { margin:10px 14px; }
 .desk-lists summary { padding:12px 14px; cursor:pointer; }

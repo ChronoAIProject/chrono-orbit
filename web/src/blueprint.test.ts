@@ -4,7 +4,7 @@ import { workInputs, workRequest, workFlows, softwareStep, supportAction, regula
 
 import type { Pending, Version, Workspace } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
-import { recordList, compareLists } from './blueprint/client.ts'
+import { recordList, compareLists, linkedLists, studioViews, studioRecords } from './blueprint/client.ts'
 
 function listView() {
   const fields = ['ref','name','private'].map(key => ({key,label:key,required:true,fieldType:{kind:'text' as const}}))
@@ -76,6 +76,97 @@ test('a state transition alone requires review even with identical visible colum
   const [change] = compareLists(original,recordList(view,'company','ref')!)!
   assert.deepEqual([change.kind,change.before?.state,change.after?.state], ['changed','new','ready'])
   assert.deepEqual(change.before?.values,change.after?.values)
+})
+
+function linkedWorkspace(edge = 'contains') {
+  const {object} = listView()
+  const model = {...object,states:[{key:'new',terminal:false}]}
+  const definition = {
+    objects:[model,{...model,key:'bundle',label:'Bundle'}],
+    views:[model.key,'bundle'].map(key=>({key,object:key,columns:['name'],countByState:false})),
+    edges:[{key:edge,from:'bundle',to:model.key,maxTargets:2}]
+  }
+  const instances = ['a','b','c','set'].map(id=>({
+    id,version:2,state:'new',history:[],
+    record:{object:id==='set'?'bundle':model.key,values:{name:'Item '+id,private:'never show'},
+      links:id==='set'?['b','a'].map(target=>({edge,target})):[]}
+  }))
+  const views = definition.views.map(({key})=>({key,rows:instances.filter(i=>i.record.object===key)
+    .map(i=>({id:i.id,state:i.state,values:{name:i.record.values.name}}))}))
+  return {published:2,views,instances,versions:[{revision:2,draft:1,definition}],workflows:{versions:[],runs:[]}} as unknown as Workspace
+}
+
+function reopen(data: Workspace) {
+  const copy = JSON.parse(JSON.stringify(data))
+  const views = studioViews(copy,'reader')
+  const groups = linkedLists(studioRecords(copy,views),views[0])
+  return {groups,view:views[0]}
+}
+
+test('saved multi-target links recover exact members after reopening, with current projected values only', () => {
+  for (const edge of ['contains','renamed']) {
+    const data = linkedWorkspace(edge)
+    const {groups:[group],view} = reopen(data)
+    assert.deepEqual(group.ids,['b','a'])
+    assert.equal(group.via,edge)
+    assert.equal(group.title,'Item set')
+    assert.equal(JSON.stringify(group).includes('never show'),false)
+    const base = recordList(view,'company','',new Set(group.ids))!
+    data.instances[0].record.values.name = data.views[0].rows[0].values.name = 'New'
+    data.instances[3].record.links.reverse()
+    const next = reopen(data)
+    assert.equal(next.groups[0].key,group.key)
+    const changes = compareLists(base,recordList(next.view,'company','')!)!
+    assert.deepEqual(changes.map(c=>[c.key,c.kind]),[['a','changed'],['b','same'],['c','added']])
+    assert.equal(changes[0].before!.values.name,'Item a')
+    data.instances[3].record.links[0].target='c'
+    assert.notEqual(reopen(data).groups[0].key,group.key)
+  }
+})
+
+test('an unavailable, ambiguous, self-referential or over-limit member invalidates the entire saved selection', () => {
+  for (const edit of [
+    (d:Workspace)=>d.views[0].rows.shift(),
+    (d:Workspace)=>d.instances[0].version--,
+    (d:Workspace)=>d.views[0].rows.push(d.views[0].rows[0]),
+    (d:Workspace)=>d.instances[0].record.values.name='conflict',
+    (d:Workspace)=>d.instances[3].record.links[0].target='a',
+    (d:Workspace)=>d.instances[3].record.links[0].target='set',
+    (d:Workspace)=>d.instances[3].record.links.push({edge:'contains',target:'c'})
+  ]) {
+    const data = linkedWorkspace()
+    edit(data)
+    assert.equal(reopen(data).groups[0].ids,null)
+  }
+})
+
+test('unknown or ambiguous relationships and unavailable owners cannot supply saved selections', () => {
+  for (const edit of [
+    (d:Workspace)=>d.views.pop(),
+    (d:Workspace)=>d.versions[0].definition.views.push(d.versions[0].definition.views[1]),
+    (d:Workspace)=>d.instances[3].version++,
+    (d:Workspace)=>d.instances.push(d.instances[3]),
+    (d:Workspace)=>d.versions[0].definition.edges[0].from='other',
+    (d:Workspace)=>d.versions[0].definition.edges[0].maxTargets=1,
+    (d:Workspace)=>d.versions[0].definition.edges.push(d.versions[0].definition.edges[0])
+  ]) {
+    const data = linkedWorkspace()
+    edit(data)
+    assert.deepEqual(reopen(data).groups,[])
+  }
+})
+
+test('source markers are restricted to current visible choice columns and their published labels', () => {
+  const data = linkedWorkspace()
+  const definition = data.versions[0].definition
+  const source = definition.views[1]
+  definition.objects[1].fields.push({key:'scope',label:'Range',required:false,fieldType:{kind:'choice',options:['some']}})
+  data.instances[3].record.values.scope='some'
+  assert.deepEqual(reopen(data).groups[0].markers,[])
+  data.views[1].rows[0].values.scope='some'
+  source.columns.push('scope')
+  source.openUi=JSON.stringify({layout:'root=Card([Paragraph("name"),Paragraph("scope")])',captions:{options:{scope:{some:'Limited'}}}})
+  assert.deepEqual(reopen(data).groups[0].markers,['Range · Limited'])
 })
 
 import { newWorkflow, portableWork, previewWork } from './blueprint/client.ts'

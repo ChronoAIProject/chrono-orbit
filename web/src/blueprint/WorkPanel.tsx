@@ -14,7 +14,7 @@ import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal, Undo2, ClipboardCheck, CircleX, Play, Timer, Hourglass,
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
-import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, approvedWork, citesInput } from './client'
+import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field } from './client'
 
 type Props = {
@@ -283,23 +283,54 @@ function FieldComparison({differences, t, labels}: {
 
 const listKinds = ['added','removed','changed','same'] as const
 
-function ListComparison({view, owner, revision, t, locate, label}: {
+type ListSources = {
+  contexts?: ReturnType<typeof studioRecords>
+  openSource: (key:string,id:string)=>void
+}
+
+function ListComparison({view, owner, revision, t, locate, label, contexts, openSource}: ListSources & {
   view: StudioView; owner: string; revision: number; t: Labels
   locate: (id: string) => void; label: (row: StudioView['rows'][number]) => string
 }) {
   const [match, setMatch] = useState('')
-  const [selected, choose] = useState<Set<string>>()
-  const [base, pin] = useState<{list: NonNullable<ReturnType<typeof recordList>>; at: string; revision: number}>()
+  const [selection, choose] = useState<Set<string> | string>()
+  const [base, pin] = useState<{list: NonNullable<ReturnType<typeof recordList>>; at: string; revision: number; source?:string}>()
   const [filter, show] = useState('')
+  const groups = useMemo(()=>contexts ? linkedLists(contexts,view) : [],[contexts,view])
+  const linked = typeof selection==='string' ? selection : undefined
+  const source = groups.find(g=>g.key===linked && g.ids)
+  const original = groups.find(g=>g.key===base?.source && g.ids)
+  const missing = (linked && !source) || (base?.source && !original)
+  const selected = typeof selection==='string' ? new Set(source?.ids ?? []) : selection
   const records = view.rows.filter(r => !r.origin)
   const active = selected ?? new Set(records.map(r => r.id))
-  const current = recordList(view,owner,match,selected)
+  const current = missing ? null : recordList(view,owner,match,selected)
   const changes = base && current && compareLists(base.list,current)
   const stateName = (state:string) => view.captions?.states.get(state) ?? state
   const labels = {added:t.deskAdded,removed:t.deskRemoved,changed:t.deskEdited,same:t.deskEqual}
   const visible = changes?.filter(item => filter ? item.kind === filter : item.kind !== 'same')
   return <section className="desk-compare-rows desk-lists">
     <div className="desk-row-picks">
+      {(groups.length>0 || linked || base?.source) && <div className="desk-list-sources">
+        <label>{t.deskFromLinks}
+          <select value={linked ?? (selection instanceof Set ? 'manual' : '')} onChange={e=>choose(e.target.value || undefined)}>
+            <option value="">{t.deskAllRows}</option>
+            {selection instanceof Set && <option value="manual" disabled>{t.deskManual}</option>}
+            {linked && !source && <option disabled value={linked}>{t.deskLinksLost}</option>}
+            {groups.map(g=><option key={g.key} value={g.key} disabled={!g.ids}>
+              {g.title} · {g.via} · {g.state} · {g.ids?.length ?? t.deskLinksLost} · {g.id}
+            </option>)}
+          </select>
+        </label>
+        <small>{t.deskLinksScope}</small>
+        {[original,source].map((g,i)=>g && (i===0 || g!==original) &&
+          <div className="desk-list-origin" key={g.key}>
+            <button type="button" onClick={()=>openSource(g.view,g.id)}>
+              {i===0 ? t.deskBaselineSource : t.deskSource} · {g.title}<ArrowUpRight size={14}/>
+            </button>
+            {g.markers.map((marker,index)=><strong key={index}>{marker}</strong>)}
+          </div>)}
+      </div>}
       <label>{t.deskMatchBy}
         <select disabled={!!base} value={match} onChange={e => setMatch(e.target.value)}>
           <option value="">{t.deskRecordId}</option>
@@ -309,7 +340,7 @@ function ListComparison({view, owner, revision, t, locate, label}: {
       <div>
         {base ? <button type="button" onClick={()=>{pin(undefined);show('')}}><Undo2 size={15}/>{t.deskResetList}</button>
           : <button type="button" className="primary-button" disabled={!current?.rows.size} onClick={()=>{
-            if (current) pin({list:structuredClone(current),at:new Date().toISOString(),revision})
+            if (current) pin({list:structuredClone(current),at:new Date().toISOString(),revision,source:linked})
           }}><Layers3 size={15}/>{t.deskPinList} · {active.size}</button>}
       </div>
     </div>
@@ -329,7 +360,7 @@ function ListComparison({view, owner, revision, t, locate, label}: {
       </label>)}</div>
     </details>
     <small>v{view.version} · {t.deskListScope}</small>
-    {!current && <p role="alert" className="bp-problems">{t.deskAmbiguousList}</p>}
+    {!current && <p role="alert" className="bp-problems">{missing ? t.deskLinksLost : t.deskAmbiguousList}</p>}
     {base && current && !changes && <p role="alert" className="bp-problems">{t.deskListMismatch}</p>}
     {base && changes && <>
       <div className="desk-list-total" role="status">
@@ -370,7 +401,7 @@ function ListComparison({view, owner, revision, t, locate, label}: {
   </section>
 }
 
-function RecordComparison({view, t, initial, locate, company, subject, revision, refreshing}: {
+function RecordComparison({view, t, initial, locate, company, subject, revision, refreshing, contexts, openSource}: ListSources & {
   view: StudioView; t: Labels; initial: string; locate: (id: string) => void
   company?: CompanyDetail | null; subject: string; revision: number; refreshing?: boolean
 }) {
@@ -424,7 +455,8 @@ function RecordComparison({view, t, initial, locate, company, subject, revision,
     </button>}
     </div>
     {list && (company===undefined || owner===list) && <div hidden={refreshing || owner!==list}>
-      <ListComparison view={view} t={t} owner={list} revision={revision} locate={locate} label={label}/>
+      <ListComparison view={view} t={t} owner={list} revision={revision} locate={locate} label={label}
+        contexts={contexts} openSource={openSource}/>
     </div>}
     {pair.length > 0 && <section className="desk-compare-rows">
       <div className="desk-row-picks">
@@ -1785,7 +1817,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           </button>)}
         </div>}
         {!home && <RecordComparison key={JSON.stringify([view.version,subject,view.key])}
-          company={recordsUnavailable ? null : company} subject={subject} revision={data.revision} refreshing={refreshing}
+          company={company===undefined ? undefined : allowed ? company : null} subject={subject} revision={data.revision} refreshing={refreshing}
+          contexts={contexts} openSource={(key,id)=>select(key,'#'+recordId(view,id))}
           view={view} t={t} initial={view.rows.find(r=>located(view,r.id))?.id ?? ''}
           locate={id=>select(view.key,'#'+recordId(view,id))}/>}
         {layout === null && <p role="status" className="bp-problems">{t.studioFallback}</p>}

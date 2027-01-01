@@ -1,6 +1,11 @@
 {
   "deskCompareRows": "Compare records",
   "deskCompareLists": "Compare lists",
+  "deskFromLinks": "Select from linked records",
+  "deskBaselineSource": "Baseline source",
+  "deskManual": "Manual selection",
+  "deskLinksScope": "Saved links restore membership. Status and visible fields reflect the current read. Check the source for coverage and missing pages.",
+  "deskLinksLost": "Links are incomplete or membership changed. Select again.",
   "deskPinList": "Pin baseline",
   "deskResetList": "Reset baseline",
   "deskMatchBy": "Match by",
