@@ -614,6 +614,19 @@ test('sales preserves exact version, UTC dates, decimal-safe minor inputs and th
   assert.equal(action.terms.replaces,10)
   assert.equal(action.terms.delivery,Date.UTC(2028,0,30,12)/1000)
   assert.deepEqual(action.terms.lines.map(x=>x.periods),[1,3,1])
+  assert.equal(action.terms.deliverables,undefined)
+  form.set('milestones','on')
+  for(const id of ['one','two','three']) {
+    form.append('milestone',id==='three'?'final':'draft')
+    form.append('item',id)
+    form.append('standard','approve '+id)
+    form.append('prerequisite',id==='three'?'one':'')
+    form.append('due','2028-01-29T09:00')
+  }
+  const milestones=salesAction(form)
+  if(milestones.kind!=='propose') throw Error()
+  assert.deepEqual(milestones.terms.deliverables?.map(x=>[x.item,x.prerequisite,x.due]),
+    ['one','two','three'].map(id=>[id,id==='three'?'one':null,Date.UTC(2028,0,29,9)/1000]))
   for(const n of ['1.1','1e2','9007199254740992','']) {
     form.set('quantity',n)
     assert.throws(()=>salesAction(form),BlueprintError)
@@ -664,4 +677,31 @@ test('risk assessments preserve unknown, sample failures and time-limited accept
  assert.deepEqual(integrityAction(f),{kind:'sample',key:'risk',passed:false,selected:11,evidence:'review'})
  f.set('kind','respond')
  assert.deepEqual(integrityAction(f),{kind:'respond',key:'risk',treatment:'accept',residual:4,until:Date.UTC(2028,0,1)/1000,evidence:'review'})
+})
+
+test('delivery preserves the slot, refuses incomplete decisions and never sends a client amount',()=>{
+  const f=new FormData()
+  for(const [k,v] of Object.entries({kind:'deliver',order:'7',item:'three',step:'reserve',resource:'desk',
+    calendar:'shift 2',start:'2028-01-29T08:00',end:'2028-01-29T08:00',minor:'900'})) f.set(k,v)
+  assert.throws(()=>salesAction(f),BlueprintError)
+  f.set('end','2028-01-29T08:30:04')
+  assert.deepEqual(salesAction(f), {kind:'deliver',order:7,step:{kind:'reserve',resource:'desk',item:'three',
+    calendar:'shift 2',start:Date.UTC(2028,0,29,8)/1000,end:Date.UTC(2028,0,29,8,30,4)/1000}})
+  f.set('step','start')
+  f.set('workflow','4')
+  assert.deepEqual(salesAction(f),{kind:'deliver',order:7,step:{kind:'start',item:'three',workflow:4}})
+  f.set('step','inspect')
+  f.set('evidence','check')
+  assert.deepEqual(salesAction(f),{kind:'deliver',order:7,step:{kind:'inspect',item:'three',evidence:'check'}})
+  f.set('step','respond')
+  f.set('signature','proof')
+  assert.throws(()=>salesAction(f),BlueprintError)
+  for(const choice of ['accept','reject']) {
+    f.set('choice',choice)
+    assert.deepEqual(salesAction(f),{kind:'deliver',order:7,step:{kind:'respond',item:'three',accepted:choice==='accept',signature:'proof'}})
+  }
+  f.set('step','handover')
+  f.set('serviceOwner','care')
+  f.set('documentation','manual')
+  assert.deepEqual(salesAction(f),{kind:'deliver',order:7,step:{kind:'handover',serviceOwner:'care',documentation:'manual'}})
 })

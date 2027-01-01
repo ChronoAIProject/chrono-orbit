@@ -561,6 +561,7 @@ async fn preview_upgrade(
     ControlPlan,DutyChoice,DutyRule,DutyGrant,DutyRole,DutyNeed,DutyFacts,BusinessObject,ControlAction,ControlCommand,ControlView,DutyCase,DutyStep,DispositionStage,ControlBook,StopTarget,StopOrder,Emergency,Recovery,Exposure,Obligation,
     Level,Limit,BallotChoice,Holding,Assembly,Procedure,Article,Charter,Governance,Edition,Motion,Elector,ProxyVote,Ballot,Count,Minute,Resolution,ExecutionTask,Proposal,GovernanceAction,GovernanceCommand,GovernanceView,
     DeskRequest,DeskSnapshot,DeskBook,DeskLayout,Panel,Agenda,Assignment,FollowUp,InboxNote,Activity,ActivityStep,
+    DeliveryBook,DeliveryStep,MilestoneItem,Booking,QualityCheck,CustomerResponse,Handover,
     SalesCommand,SalesAction,SalesBook,RateCard,ProductRate,ChargeMode,QuoteLine,QuoteTerms,QuoteKind,QuoteRecord,LinePrice,OrderRecord,SignatureProof,
     MarketAction,MarketBook,MarketStamp,Customer,Acquisition,ConsentRecord,LeadStage,LeadStep,Separation,Outreach,Purpose,MessageState,Funnel,CreditShare,
     EffectRequest,EffectFunding,EffectPhase,Provider,EffectStep,EffectIntent,Attempt,EffectProof,

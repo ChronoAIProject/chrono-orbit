@@ -2114,3 +2114,60 @@ pub fn repair_state(passed: bool, repair: i64, last: i64) -> u8 {
         1
     }
 }
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures
+ ok == (start < end && other_start < other_end && start < other_end && other_start < end)
+))]
+pub fn slot_overlap(start: u64, end: u64, other_start: u64, other_end: u64) -> bool {
+    start < end && other_start < other_end && start < other_end && other_start < end
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures
+ ok == (current && ready && !busy && !accepted && now>=start && now<end)
+))]
+pub fn milestone_ready(
+    current: bool,
+    ready: bool,
+    busy: bool,
+    accepted: bool,
+    now: u64,
+    start: u64,
+    end: u64,
+) -> bool {
+    current && ready && !busy && !accepted && now >= start && now < end
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures
+ ok == (completed && report && original && independent && fresh)
+))]
+pub fn inspected(
+    completed: bool,
+    report: bool,
+    original: bool,
+    independent: bool,
+    fresh: bool,
+) -> bool {
+    completed && report && original && independent && fresh
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(value=>ensures
+ value.is_some() == (total<=9_007_199_254_740_991 && prior<=total && !counted && amount as int+prior as int<=total),
+ value matches Some(v) ==> v as int==prior as int+amount as int
+))]
+pub fn accepted_minor(total: u64, prior: u64, amount: u64, counted: bool) -> Option<u64> {
+    if !safe_minor(total) || prior > total || counted || amount > total - prior {
+        None
+    } else {
+        Some(prior + amount)
+    }
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures
+ ok == (complete && count>0 && count==accepted && paid_basis==total && documented)
+))]
+pub fn handover_allowed(
+    complete: bool,
+    count: usize,
+    accepted: usize,
+    paid_basis: u64,
+    total: u64,
+    documented: bool,
+) -> bool {
+    complete && count > 0 && count == accepted && paid_basis == total && documented
+}

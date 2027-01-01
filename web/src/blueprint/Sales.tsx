@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Delivery } from './Delivery'
 import { salesAction } from './client'
 import type { Change, Workspace } from './client'
 
@@ -16,6 +17,7 @@ export function Sales({ data, locked, t, write, report }: Props) {
   const card = catalogs.at(-1)
   const [rates, setRates] = useState(1)
   const [lines, setLines] = useState(1)
+  const [milestones, setMilestones] = useState(false)
   const [agreement, setAgreement] = useState('')
   const [type, select] = useState('initial')
   const term = (name:string) => t['sl_'+name]
@@ -83,12 +85,21 @@ export function Sales({ data, locked, t, write, report }: Props) {
         </select></label>
         {!policies.length && <p role="status">{term('setup')}</p>}
         {type!=='pause' && type!=='terminate' && <>
+          <label><input type="checkbox" name="milestones" checked={milestones} onChange={e=>setMilestones(e.target.checked)}/>{t.dl_plan}</label>
+          {milestones && <p>{t.dl_terms}</p>}
           {Array.from({length:lines},(_,i)=><section key={i}>
             <label>SKU {i+1}<select name="sku" required>{card.rates.map(rate=>
               <option key={rate.sku} value={rate.sku}>{rate.sku} · {rate.price} / {rate.unit}</option>)}</select></label>
             <label>{term('mode')}<select name="mode">{['once','recurring','metered'].map(k=>
               <option key={k} value={k}>{term(k)}</option>)}</select></label>
             {number('quantity',1,1)}{number('periods',1,1)}{number('discountBps',0,0,10000)}
+            {milestones && <>
+              <label>{t.dl_milestone}<input {...code} required name="milestone"/></label>
+              <label>{t.dl_item}<input {...code} required name="item"/></label>
+              <label>{t.dl_standard}<input required name="standard" maxLength={200}/></label>
+              <label>{t.dl_prerequisite}<input {...code} name="prerequisite"/></label>
+              <label>{t.dl_due} · UTC<input required type="datetime-local" name="due"/></label>
+            </>}
           </section>)}
           {controls(lines,setLines)}
         </>}
@@ -117,6 +128,8 @@ export function Sales({ data, locked, t, write, report }: Props) {
           {a.replaces!==null && <p>{term('replaces')} #{a.replaces} · {term('basis')} {q.basis ?? '—'}</p>}
           {q.amounts.map((p,i)=><p key={i}>{a.lines[i].sku} · {term(a.lines[i].mode)} · {a.lines[i].quantity} × {a.lines[i].periods}
             <br/>{term('gross')} {p.gross} − {p.discount} = {p.net} + {term('tax')} {p.tax} = <b>{p.total}</b></p>)}
+          {a.deliverables?.map((x,i)=><p key={x.item}>{x.milestone} / {x.item} · {q.amounts[i].total}<br/>
+            {x.standard} · {date(x.due)}{x.prerequisite && ' · '+t.dl_requires+' '+x.prerequisite}</p>)}
           <p>{term('policy')} v{a.policy} · {run?.decisions.map(d=>d.status).join(' / ')} · {q.run}</p>
           {q.elevated && <p>{term('review')}</p>}
           <details><summary>{term('evidence')}</summary>
@@ -130,8 +143,9 @@ export function Sales({ data, locked, t, write, report }: Props) {
           {order ? <>
             <b>{term('signed')} #{order.revision} · {date(order.at)}</b>
             <p>{term('affected')} · {[...order.affectedRuns,...order.affectedTickets].join(' · ')||'—'}</p>
-            {assigned && <p>{term('work')} · {assigned}</p>}
-            {active && !assigned && !['pause','terminate'].includes(a.kind) && jobs.length>0 && <form onSubmit={submit}>
+            {a.deliverables?.length ? <Delivery data={data} order={order.revision} t={t} active={!!active}
+              locked={locked} jobs={jobs} submit={submit} date={date}/> : assigned && <p>{term('work')} · {assigned}</p>}
+            {!a.deliverables?.length && active && !assigned && !['pause','terminate'].includes(a.kind) && jobs.length>0 && <form onSubmit={submit}>
               <input type="hidden" name="kind" value="assign"/><input type="hidden" name="order" value={order.revision}/>
               <label>{term('work')}<select required name="workflow">{jobs.map(v=>
                 <option key={v.revision} value={v.revision}>{v.graph.key} v{v.revision}</option>)}</select></label>

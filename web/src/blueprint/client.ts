@@ -113,7 +113,24 @@ type RateCard = { revision: number; actor: string; currency: string; source: str
 type QuoteLine = {
   sku: string; mode: 'once' | 'recurring' | 'metered'; quantity: number; periods: number; discountBps: number
 }
+type Milestone = { milestone: string; item: string; standard: string; prerequisite: string | null; due: number }
+type DeliveryBook = {
+  bookings: {
+    order: number; revision: number; owner: string; at: number; item: string; run: string | null
+    resource: string; calendar: string; start: number; end: number
+    inspection: { inspector: string; at: number; evidence: string; ticket: string; digest: string; accept: string; reject: string } | null
+    response: { accepted: boolean; actor: string; at: number; proof: Signer; minor: number; eligibleTotal: number } | null
+  }[]
+  handovers: { order: number; actor: string; serviceOwner: string; documentation: string; eligibleTotal: number; at: number }[]
+}
+type DeliveryStep =
+  | { kind:'reserve'; item:string; resource:string; calendar:string; start:number; end:number }
+  | { kind:'start'; item:string; workflow:number }
+  | { kind:'inspect'; item:string; evidence:string }
+  | { kind:'respond'; item:string; accepted:boolean; signature:string }
+  | { kind:'handover'; serviceOwner:string; documentation:string }
 type QuoteTerms = {
+  deliverables?: Milestone[]
   agreement: string; replaces: number | null; kind: 'initial' | 'amend' | 'pause' | 'terminate' | 'renew'
   catalog: number; policy: number; customer: string; sellerSigner: string; buyerSigner: string
   scope: string; obligation: string; capacity: string; delivery: number; expires: number; lines: QuoteLine[]
@@ -133,6 +150,7 @@ export type SalesAction =
   | { kind: 'propose'; terms: QuoteTerms }
   | { kind: 'execute'; quote: number; seller: string; buyer: string }
   | { kind: 'assign'; order: number; workflow: number }
+  | { kind: 'deliver'; order: number; step: DeliveryStep }
 
 export function salesAction(form: FormData): SalesAction {
   const fail = (): never => { throw new BlueprintError('offer_conflict', 422) }
@@ -142,13 +160,32 @@ export function salesAction(form: FormData): SalesAction {
     if(!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) fail()
     return Number(raw)
   }
-  function instant(key: string) {
-    const at = Date.parse(read(key)+'Z')/1000
+  function instant(key: string, i=0) {
+    const at = Date.parse(read(key,i)+'Z')/1000
     if(!Number.isSafeInteger(at) || at < 0) fail()
     return at
   }
   const kind = read('kind')
   if(kind==='execute') return {kind, quote:integer('quote'), seller:read('seller'), buyer:read('buyer')}
+  if(kind==='deliver') {
+    const order=integer('order')
+    const step=read('step')
+    if(step==='handover') return {kind,order,step:{kind:step,serviceOwner:read('serviceOwner'),documentation:read('documentation')}}
+    const item=read('item')
+    if(step==='reserve') {
+      const start=instant('start'), end=instant('end')
+      if(start>=end) return fail()
+      return {kind,order,step:{kind:step,item,resource:read('resource'),calendar:read('calendar'),start,end}}
+    }
+    if(step==='start') return {kind,order,step:{kind:step,item,workflow:integer('workflow')}}
+    if(step==='inspect') return {kind,order,step:{kind:step,item,evidence:read('evidence')}}
+    if(step==='respond') {
+      const choice=read('choice')
+      if(choice!=='accept' && choice!=='reject') return fail()
+      return {kind,order,step:{kind:step,item,accepted:choice==='accept',signature:read('signature')}}
+    }
+    return fail()
+  }
   if(kind==='assign') return {kind, order:integer('order'), workflow:integer('workflow')}
   const rows = form.getAll('sku')
   if(kind==='publish') return {kind, source:read('source'), currency:read('currency'), rates:rows.map((_,i)=>({
@@ -168,11 +205,16 @@ export function salesAction(form: FormData): SalesAction {
     catalog:integer('catalog'), policy:integer('policy'), customer:read('customer'), sellerSigner:read('sellerSigner'),
     buyerSigner:read('buyerSigner'), scope:read('scope'), obligation:read('obligation'), capacity:read('capacity'),
     delivery:instant('delivery'), expires:instant('expires'), lines,
+    ...(form.has('milestones') ? { deliverables: rows.map((_,i)=>({
+      milestone:read('milestone',i), item:read('item',i), standard:read('standard',i),
+      prerequisite:String(form.getAll('prerequisite')[i] ?? '').trim() || null, due:instant('due',i),
+    })) } : {}),
   }}
 }
 
 export type Workspace = {
   sales: SalesBook
+  delivery: DeliveryBook
   market: MarketBook
   templates: TemplateBook
   workflows: FlowBook
