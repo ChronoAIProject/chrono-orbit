@@ -1,5 +1,5 @@
 import type { DutyBook, DutyOrder } from './duty.ts'
-import { companyCall, CompanyError, companyPath } from './companies.ts'
+import { companyCall, CompanyError, companyPath, equalFields } from './companies.ts'
 import type { CompanyDetail } from './companies.ts'
 import { validClaimValue, validServiceAccountSubject as uuid } from './permissions.ts'
 
@@ -29,7 +29,7 @@ export type StaffingView = Context & {
   positions: { job: Omit<Job, 'samples'> & { samples: unknown[] }; departmentId: string; retired: boolean }[]
   trials: { id: string; agentId: string; position: string; score: number; validUntil: number; evidence: string }[]
   appointments: Appointment[]
-  history: { input: StaffingCommand & { subject: string }; receipt: { requestId: string; revision: number; at: number } }[]
+  history: { input: StaffingCommand & { issuer: string; subject: string }; receipt: { requestId: string; revision: number; at: number } }[]
 }
 type Selection = { position: string; scope: string }
 export type Route = Context & Selection & { state: 'waiting' | 'ready'; handler: 'organizationAdmin' | null; agents: string[] }
@@ -38,6 +38,7 @@ function invalid(): never { throw new CompanyError(400, 'invalid_staffing') }
 function uncertain(): never { throw new CompanyError(503, 'staffing_unconfirmed') }
 export function trialSamples(samples: unknown[]): samples is Sample[] {
   return samples.length > 0 && samples.length <= 32 && samples.every(s => !!s && typeof s === 'object' &&
+    !Array.isArray(s) && Object.keys(s).length === 2 &&
     'prompt' in s && validClaimValue(s.prompt) && 'expected' in s && validClaimValue(s.expected))
 }
 export function readChecks(data: FormData): Sample[] {
@@ -67,17 +68,25 @@ function current(data: Context, company: CompanyDetail, workspace: string) {
 export async function staffing(company: CompanyDetail, workspace: string, signal: AbortSignal, input?: StaffingCommand, request = fetch): Promise<StaffingView> {
   const path = root(company, workspace)
   const { subject, issuer } = company
-  if (input) {
-    if (!uuid(input.requestId) || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0) return invalid()
-    const receipt = await companyCall(path, subject, signal, request, { ...input, issuer, subject })
-    if (receipt?.revision !== input.expectedRevision + 1 || receipt.requestId !== input.requestId) return uncertain()
+  const command = input && { ...input, issuer, subject }
+  let receipt: StaffingView['history'][number]['receipt'] | undefined
+  if (command) {
+    if (!uuid(command.requestId) || !Number.isSafeInteger(command.expectedRevision) ||
+        command.expectedRevision < 0 || !Number.isSafeInteger(command.expectedRevision + 1)) return invalid()
+    receipt = await companyCall(path, subject, signal, request, command)
+    if (receipt?.revision !== command.expectedRevision + 1 || receipt.requestId !== command.requestId) return uncertain()
   }
   const result: StaffingView = await companyCall(path, subject, signal, request)
   if (!current(result, company, workspace) || !Array.isArray(result.positions) || !Array.isArray(result.trials) ||
     !result.positions.every(p => Array.isArray(p.job?.samples)) ||
     !Array.isArray(result.duty?.cases) || !Array.isArray(result.duty.slots) || !Array.isArray(result.duty.suspended) ||
-    !Array.isArray(result.duty.departed) || !Array.isArray(result.appointments) || !Array.isArray(result.history) ||
-    (input && !result.history.some(r => r.receipt.requestId === input.requestId && r.receipt.revision === input.expectedRevision + 1))) return uncertain()
+    !Array.isArray(result.duty.departed) || !Array.isArray(result.appointments) || !Array.isArray(result.history)) return uncertain()
+  if (command && receipt) {
+    // A later read may include other decisions. Confirm this exact write once.
+    const matches = result.history.filter(r => r?.receipt?.requestId === command.requestId)
+    if (result.revision < receipt.revision || matches.length !== 1 ||
+        !equalFields(matches[0].input, command) || !equalFields(matches[0].receipt, receipt)) return uncertain()
+  }
   return result
 }
 export async function staffingRoute(company: CompanyDetail, workspace: string, signal: AbortSignal, selection: Selection, request = fetch): Promise<Route> {

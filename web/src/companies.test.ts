@@ -849,3 +849,47 @@ test('organization map preserves identity, multiple parents, cycles and isolated
   assert.equal(new Set(levels.flat()).size, structure.nodes.length)
   assert.deepEqual(chartLevels({nodes:[],edges:[]}), [])
 })
+
+test('staffing confirms the exact decision and receipt even after other decisions arrive', async () => {
+  const { workspaceId } = employee
+  const cmd = { requestId, expectedRevision: 5, change: { kind: 'resize', position: 'review', seats: 2 } } as const
+  const input = { ...cmd, issuer, subject }
+  const receipt = { requestId, revision: 6, at: 1798761600, score: null, guildRevision: null }
+  const record = { input, receipt }
+  const snapshot = { issuer, subject, organizationId: a, workspaceId, revision: 7,
+    positions: [], trials: [], appointments: [], history: [record],
+    duty: { zone: null, slots: [], cases: [], suspended: [], departed: [] } }
+  const read = (body: object) => staffing(data, workspaceId, signal, cmd, async (_, init) =>
+    Response.json(init?.method === 'PUT' ? receipt : body))
+  assert.deepEqual(await read(snapshot), snapshot)
+  await assert.rejects(read({ ...snapshot, revision: 5 }), /staffing_unconfirmed/)
+  for (const history of [[{ receipt }], [record, record], [{ ...record, input: { ...input, subject: b } }],
+    [{ ...record, input: { ...input, change: { ...cmd.change, seats: 3 } } }],
+    [{ ...record, receipt: { ...receipt, score: 1 } }]]) {
+    await assert.rejects(read({ ...snapshot, history }), /staffing_unconfirmed/)
+  }
+})
+
+test('only exact question and expected answer pairs enable a new trial', async () => {
+  const { trialSamples } = await import('./staffing.ts')
+  const check = { prompt: 'Inspect', expected: 'Hold' }
+  assert.equal(trialSamples([check]), true)
+  assert.equal(trialSamples([{ ...check, old: true }]), false)
+})
+
+test('delivery separates every submitter from all reviewers and pins each revision to its claim', async () => {
+  const row = { workspaceId: employee.workspaceId, key: 'flow-abc-1', chartVersion: 3, run: 'flow', observedAt: 70,
+    ticket: 'ticket', approval: 'review2', resultDigest: 'digest', status: 'completed', runs: ['a','abandoned','b'],
+    movements: [], departmentId: 'shared', revision: 8, receipt: null }
+  const first = { run: 'a', holder: 'first', reviewer: 'contact', fence: 1, review: 'review1',
+    verdict: 'request_changes', summary: 'Draft', feedback: 'Clarify' }
+  const last = { ...first, run: 'b', holder: 'last', review: 'review2', verdict: 'approve', fence: 3, summary: 'Final' }
+  const read = (submissions: object[]) => readDelivery(data, row, signal, async () =>
+    Response.json({ ...data, ...row, submissions, runsOfUnknownCost: 3 }))
+  assert.deepEqual((await read([first, last])).submissions, [first, last])
+  for (const bad of [[first, { ...last, reviewer: first.holder }], [{ ...first, reviewer: last.holder }, last],
+    [{ ...first, review: last.review }, last], [{ ...first, run: 'abandoned' }, last],
+    [first, { ...last, fence: 2 }], [first, { ...last, run: 'a' }]]) {
+    await assert.rejects(read(bad), /dispatch_unconfirmed/)
+  }
+})

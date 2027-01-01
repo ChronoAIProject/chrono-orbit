@@ -1,5 +1,5 @@
 import { validServiceAccountSubject as uuid } from './permissions.ts'
-import { companyCall, CompanyError, companyPath, equalFields } from './companies.ts'
+import { companyCall, CompanyError, companyPath } from './companies.ts'
 import type { CompanyDetail } from './companies.ts'
 
 type Job = {
@@ -66,16 +66,31 @@ export type Delivery = Pick<Queue, 'issuer' | 'subject' | 'organizationId'> &
   Pick<Ticket, 'workspaceId' | 'key' | 'ticket' | 'approval' | 'resultDigest'> &
   { submissions: Submission[]; runsOfUnknownCost: number | null }
 
+function independentSubmissions(row: Ticket, submissions: Submission[]) {
+  if (!Array.isArray(submissions) || !Array.isArray(row.runs) || submissions.at(-1)?.review !== row.approval) return false
+  // The ticket contains every claim in fence order, including attempts without a draft.
+  if (new Set(row.runs).size !== row.runs.length || submissions.at(-1)?.fence !== row.runs.length) return false
+  const reviews = new Set<string>()
+  // Independence covers the whole work item, including earlier drafts and later revisions.
+  const holders = new Set(submissions.map(s => s?.holder))
+  for (const [i, s] of submissions.entries()) {
+    if (typeof s?.summary !== 'string' || !s.summary.trim() ||
+        ![s.holder, s.reviewer, s.run, s.review].every(id => typeof id === 'string' && id.length > 0) ||
+        holders.has(s.reviewer) || reviews.has(s.review) || !Number.isSafeInteger(s.fence) ||
+        s.fence <= (submissions[i - 1]?.fence ?? 0) || row.runs[s.fence - 1] !== s.run ||
+        s.verdict !== (i === submissions.length - 1 ? 'approve' : 'request_changes')) return false
+    reviews.add(s.review)
+  }
+  return true
+}
+
 export async function readDelivery(company: CompanyDetail, row: Ticket, signal: AbortSignal, request = fetch): Promise<Delivery> {
   const path = companyPath(company.organizationId) + '/dispatches/' + encodeURIComponent(row.key) + '/delivery'
   const report: Delivery = await companyCall(path, company.subject, signal, request)
   if (report?.issuer !== company.issuer || report.subject !== company.subject || report.organizationId !== company.organizationId ||
       report.key !== row.key || report.workspaceId !== row.workspaceId || !report.ticket || report.ticket !== row.ticket ||
       !row.approval || report.approval !== row.approval || !row.resultDigest || report.resultDigest !== row.resultDigest ||
-      !Array.isArray(report.submissions) || report.submissions.at(-1)?.review !== row.approval ||
-      report.submissions.some((s, i, all) => !s?.summary || !s.holder || !s.reviewer || s.holder === s.reviewer ||
-        !row.runs.includes(s.run) || !s.review || !Number.isSafeInteger(s.fence) || s.fence <= (all[i-1]?.fence ?? 0) ||
-        s.verdict !== (i === all.length - 1 ? 'approve' : 'request_changes'))) {
+      !independentSubmissions(row, report.submissions)) {
     throw new CompanyError(503, 'dispatch_unconfirmed')
   }
   return report
