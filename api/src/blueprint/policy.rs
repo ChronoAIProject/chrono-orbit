@@ -1261,3 +1261,142 @@ pub fn allocate_project(
     let amount = if yes { cost } else { 0 };
     (yes, mandatory && !yes, amount, remaining - amount)
 }
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (closed < month && month <= 12)))]
+pub fn period_open(month: u32, closed: u32) -> bool {
+    closed < month && month <= 12
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (currency && centers && codes && rate <= 10000 && basis)))]
+pub fn journal_terms(currency: bool, centers: bool, codes: bool, rate: u32, basis: bool) -> bool {
+    currency && centers && codes && rate <= 10000 && basis
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (event && evidence && instance)))]
+pub fn journal_unique(event: bool, evidence: bool, instance: bool) -> bool {
+    event && evidence && instance
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (debit > 0 && debit == credit && debit <= 9_007_199_254_740_991)))]
+pub fn voucher_balanced(debit: u64, credit: u64) -> bool {
+    debit > 0 && debit == credit && debit <= 9_007_199_254_740_991
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == ((debit > 0 && credit == 0) || (credit > 0 && debit == 0))))]
+pub fn debit_side(debit: u64, credit: u64) -> bool {
+    (debit > 0 && credit == 0) || (credit > 0 && debit == 0)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (discount < gross && count > 0 && month > 0 && month <= 12 && count <= 13-month && (!same_currency || parity))))]
+pub fn sale_terms(
+    gross: u64,
+    discount: u64,
+    month: u32,
+    count: u32,
+    same_currency: bool,
+    parity: bool,
+) -> bool {
+    discount < gross
+        && count > 0
+        && month > 0
+        && month <= 12
+        && count <= 13 - month
+        && (!same_currency || parity)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (independent && pending && recalculated && fresh)))]
+pub fn journal_decision(independent: bool, pending: bool, recalculated: bool, fresh: bool) -> bool {
+    independent && pending && recalculated && fresh
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (amount > 0 && amount <= available)))]
+pub fn adjustment(amount: u64, available: u64) -> bool {
+    amount > 0 && amount <= available
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (index < count && period == index)))]
+pub fn delivery_slot(period: u32, index: u32, count: u32) -> bool {
+    index < count && period == index
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (latest && posted && original)))]
+pub fn reversal_allowed(latest: bool, posted: bool, original: bool) -> bool {
+    latest && posted && original
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(result=>ensures
+  (den == 0 || num == 0) ==> result.is_none(),
+  result.is_some() ==> den > 0 && num > 0 && result.unwrap() <= 9_007_199_254_740_991 && result.unwrap() as int == (value as int * num as int + den as int / 2) / den as int,
+  (den > 0 && num > 0 && (value as int * num as int + den as int / 2) / den as int <= 9_007_199_254_740_991) ==> result.is_some()
+))]
+pub fn journal_round(value: u64, num: u32, den: u32) -> Option<u64> {
+    if den == 0 || num == 0 {
+        return None;
+    }
+    #[cfg(verus_keep_ghost)]
+    proof! {
+      assert(den as int / 2 <= u32::MAX as int);
+      assert(value as int * num as int + den as int / 2 <= u128::MAX as int) by(nonlinear_arith)
+         requires value <= u64::MAX,num <= u32::MAX,den as int / 2 <= u32::MAX as int;
+    }
+    let result = (value as u128 * num as u128 + (den / 2) as u128) / den as u128;
+    if result > 9_007_199_254_740_991 {
+        None
+    } else {
+        Some(result as u64)
+    }
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(result=>ensures
+ result.is_some() == (index < count && value <= 9_007_199_254_740_991),
+ result.is_some() ==> count>0 && result.unwrap() as int == value as int / count as int + (if (index as int) < (value as int) % (count as int) {1int} else {0int})
+))]
+pub fn delivery_amount(value: u64, count: u32, index: u32) -> Option<u64> {
+    if index >= count || !safe_minor(value) {
+        return None;
+    }
+    let divisor = count as u64;
+    Some(
+        value / divisor
+            + if (index as u64) < value % divisor {
+                1
+            } else {
+                0
+            },
+    )
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (field && money && currency && amount)))]
+pub fn source_money(field: bool, money: bool, currency: bool, amount: bool) -> bool {
+    field && money && currency && amount
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (same_currency && consistent && settled)))]
+pub fn chart_change(same_currency: bool, consistent: bool, settled: bool) -> bool {
+    same_currency && consistent && settled
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (accept && (!review || approved))))]
+pub fn journal_final(accept: bool, review: bool, approved: bool) -> bool {
+    accept && (!review || approved)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (configured && evidence && open && !pending)))]
+pub fn month_closable(configured: bool, evidence: bool, open: bool, pending: bool) -> bool {
+    configured && evidence && open && !pending
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (delivered >= total || delivered >= due)))]
+pub fn schedule_complete(delivered: u32, total: u32, due: u32) -> bool {
+    delivered >= total || delivered >= due
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(result=>ensures
+  result.0 <= available,
+  result.0 as int + result.1 as int == amount as int,
+  result.0 as int + result.2 as int == available as int,
+  result.1 > 0 ==> result.2 == 0
+))]
+pub fn refund_credits(amount: u64, available: u64) -> (u64, u64, u64) {
+    let credit = if available < amount {
+        available
+    } else {
+        amount
+    };
+    (credit, amount - credit, available - credit)
+}

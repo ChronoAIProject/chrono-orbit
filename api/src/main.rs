@@ -1,6 +1,7 @@
 mod access_policy;
 mod auth;
 mod auth_policy;
+mod backend_policy;
 mod blueprint;
 mod budget;
 mod budget_policy;
@@ -26,6 +27,7 @@ mod profile_policy;
 mod replay;
 mod replay_bridge;
 mod runtime_policy;
+mod skill_policy;
 mod staffing_policy;
 mod store;
 

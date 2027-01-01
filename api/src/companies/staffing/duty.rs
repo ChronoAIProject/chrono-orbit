@@ -423,7 +423,7 @@ impl StaffBook {
     }
 }
 
-// verus-boundary 26ee99de176234096a7a260d9735e79aa5798dd30f7edfc3115986432db1b0a0 Reject frozen workers and stale or unrelated service operations. A previous verified key never outranks a newer appointment decision.
+// verus-boundary 4e597aeb84550fb7ed81528da9f1a8faf5e3ef914d98f1d207c433bd7d511a8b Reject frozen workers and stale or unrelated service operations. A previous verified key never outranks a newer appointment decision.
 pub(in crate::companies) async fn service_access(
     app: &App,
     actor: &CompanyAccount,
@@ -439,6 +439,7 @@ pub(in crate::companies) async fn service_access(
         workspace,
     };
     let book = staff.load().await?;
+    backends::dispatchable(app, &actor.issuer, org, workspace, agent).await?;
     let frozen = book.duty.frozen(agent);
     if frozen {
         return Err(REVOKED);

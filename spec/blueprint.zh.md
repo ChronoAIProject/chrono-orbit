@@ -401,3 +401,31 @@ verify.blueprint 生产判断覆盖 duty_observed、duty_shape、duty_identity�
 | 5 | openchrono:verify、openchrono:ship-change | 发现操作、会话与代理同键回读、旧版拒绝、越组织 404、失效 401、降权 403。Chrome 合成回放，联合组织图、真实身份、多副本及生产待验 |
 
 verify.blueprint 严格根包含 finance_duty、plan_ready、goal_path、project_ready、plan_preserved、forecast_base、unique_reading、demand_score、fundable 和 allocate_project。后者证明额度守恒与必选失败，不报告未证明的整体最优性。图索引、排序、序列化、时钟和 MongoDB 按源码摘要登记并另做行为验证。
+
+## #46 凭证、收入递延与关账
+
+预收 1200 当天若直接入收入，就会把尚未交付的 1100 也算入首月业绩。财务人员需要从试算表逐条回到业务原件。沿用 #16 同一租户文档、版本及业务对象，保存源事件、分录、原键回执和具名审批链。按 [IFRS 15](https://www.ifrs.org/issued-standards/list-of-standards/ifrs-15-revenue-from-contracts-with-customers/) 区分合同、义务、分摊和履约，参照 [COSO](https://www.coso.org/internal-control) 分离经办与审批。实现限单年度单项义务、连续月份等额履约。准则和辖区为本公司记载，外部凭据仅作引用。未作地区合规或外部独立核实声明。#45 独立处理资金，此处不会调用收付。
+
+```text
+公司实时成员 + 本年度 journal 授权
+  +--> review 发布科目版本和成本中心，旧合同沿用原版
+  +--> handle 以蓝图实例、对象版本、原金额字段和凭据制单
+  |     +-- 来源重复、缺依据或关账 --> 拒绝，原账不变
+  |     +-- 独立 approve 核对原件、借贷、授权时效和重算分录
+  |            +-- 规则要求再复核 --> 独立第三人 review
+  |            +-- 驳回 --> 留痕，不入总账
+  |            +-- 过账 --> 试算表、明细和收入递延，冲销另记反向凭证
+  +--> review 关账至月份 --> 有待决凭证或应履约而无凭据时拒绝
+```
+
+网页用 `?organization={uuid}&accounting=1`，服务发现 getOrbitAccounting 对应 GET blueprint/accounting?year=2027，commitOrbitAccounting 对应同路径 POST，逐次携带年度、章程版、期望总版本和原操作键。章程用 delegable 条款、internal 规则、同名 action 与 need.scope 为 journal，objects 列年度字符串，授权链逐层检查有效期、金额和主体。参见 blueprint_accounting.rs 的 rules、source 与 settings。业务原件需包含 money 字段，币种及金额精确匹配。发票记应收，已全额预收记现金，分别贷合同负债及税。仅在提供履约凭据、独立审批后才借负债贷收入。
+
+| 验收 | 技能 | 行为证据与边界 |
+| --- | --- | --- |
+| 1 | prd-development、openchrono:architect | missing_or_unbalanced_evidence 验证首月现金 1200、收入 100、负债 1100，十二期后负债 0，欠缺履约拒绝关账 |
+| 2 | openchrono:interrogate、openchrono:implement | 每张凭证分别验证借贷，首月累计各 1300。同键双端并发同回执，重复投递及失衡拒绝。冲销只追加相反分录，限同源最后一张仍有效的原凭证，履约冲销限原月 |
+| 3 | openchrono:implement、openchrono:verify | half_up_foreign_discount 扣折扣 111−10 后按最小单位比率 3/2 换算，半入为 152。税率 1000 基点得 15，三期按余数优先分 51、51、50。退 20 冲税 2，先抵应收再退现金。收 100 后坏账 45，冲销后应收恢复 45 |
+| 4 | app-frameworks、openchrono:verify | blueprint_accounting_source_approval 逐科目反查凭证、原实例 v6、科目 v8、经办、复核及凭据。Chrome 从收入 301 追到凭证 11，再从同源查到 9 和 11。third_review 与 old_contract 分别核对三人分离及旧约留版 |
+| 5 | openchrono:verify、openchrono:ship-change | 发现接口、越组织 404、失效 401、降权 403、伪造行 422、关账后 409、同键恢复，真实 MongoDB 配合合成身份，Chrome 回放。真实双端、外部证据、生产和多副本仍待复验 |
+
+verify.blueprint 新增 period_open、journal_terms、journal_unique、voucher_balanced、debit_side、sale_terms、journal_decision、adjustment、delivery_slot、reversal_allowed、journal_round、delivery_amount、source_money、chart_change、journal_final、month_closable、schedule_complete、refund_credits。交易与税额按非负整数、四舍五入和安全整数上限执行。账套索引、序列化、凭证行映射、时钟及数据库操作另有源码摘要和行为测试，未证明完整账务系统。

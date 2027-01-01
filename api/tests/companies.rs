@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "backends.rs"]
+mod backends;
 #[path = "chart.rs"]
 mod chart;
 #[path = "departments.rs"]
@@ -18,6 +20,8 @@ mod launch;
 mod memory;
 #[path = "performance.rs"]
 mod performance;
+#[path = "skills.rs"]
+mod skills;
 #[path = "staffing.rs"]
 mod staffing;
 use axum::extract::Path;

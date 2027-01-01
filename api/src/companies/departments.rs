@@ -161,13 +161,13 @@ struct Version {
     version: i64,
 }
 
-// verus-boundary 757098256e47e1feedc8c82d59fa0f9b16c42f63cf9858d2147dce92e0c419bf Validate the provider's fixed type prefix and the canonical ULID before using an ID as a path component.
-fn valid(id: &str, prefix: &str) -> bool {
+// verus-boundary a70caa7e244d30ec6ae7683eb2f2c674b59556138f7f85cc229601e59659a7e0 Validate the provider's fixed type prefix and the canonical ULID before using an ID as a path component.
+pub(super) fn valid(id: &str, prefix: &str) -> bool {
     id.strip_prefix(prefix)
         .is_some_and(|s| crate::key_policy::guild_id(s.as_bytes()))
 }
-// verus-boundary e555ac2cfb01cb25464607342d6788aad5dd9a1e6b1aa994d096f76a470386b3 Hash the length-delimited tuple to avoid embedding a user label, path or issuer in a Guild identifier.
-fn stable(parts: &[&str]) -> Result<String> {
+// verus-boundary 7b45ccde89202694ffdc1b7c40355747cf15585e4d1ef873c67777d6b3a7f794 Hash the length-delimited tuple to avoid embedding a user label, path or issuer in a Guild identifier.
+pub(super) fn stable(parts: &[&str]) -> Result<String> {
     let bytes = serde_json::to_vec(parts).map_err(|_| LOST)?;
     Ok(format!(
         "orbit-{}",
@@ -749,7 +749,7 @@ impl<'a> Department<'a> {
     }
 }
 
-// verus-boundary b15927b594ba19ab64fdf636c5bbdf0dcd64e7dd43bf586f28ce1e065f2e2819 Called by both the HTTP preview and dispatch after one company authorization. No assertion is consumed twice.
+// verus-boundary b23b7c46bd2fbe26f82305c9a23f08e344312d751dd0820c590bab63bc0d2777 Called by both the HTTP preview and dispatch after one company authorization. No assertion is consumed twice.
 pub(crate) async fn dispatch_target(
     app: &App,
     account: &auth::CompanyAccount,
@@ -763,6 +763,7 @@ pub(crate) async fn dispatch_target(
     // A department-wide open claim cannot enforce a position's narrower scope.
     workers.insert(target.leader_id.clone());
     staffing::unrestricted_department(app, &account.issuer, org, workspace, node, &workers).await?;
+    backends::department_clear(app, &account.issuer, org, workspace, &workers).await?;
     Ok(target)
 }
 

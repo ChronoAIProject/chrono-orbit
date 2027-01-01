@@ -17,7 +17,7 @@ fn save(n: i64, scope: Value, change: Value) -> Value {
 fn remember(scope: &str, note: &str) -> Value {
     json!({"kind":"record","scope":scope,"entry":{"text":note,"source":"case-17","progress":"checked","until":now()+1800,"transfer":scope!="personal"}})
 }
-async fn profile(app: &App, agent: &str) {
+pub(super) async fn profile(app: &App, agent: &str) {
     app.store.durable_collection("employeeProfiles").insert_one(doc!{"_id":{"issuer":ISSUER,"organizationId":A,"workspaceId":WS,"agentId":agent},
        "revision":2_i64,"receipts":[{"version":1_i64,"revision":1_i64,"edit":{"change":{"kind":"publish"}}},{"version":1_i64,"revision":2_i64,"edit":{"change":{"kind":"snapshot"}}}]}).await.unwrap();
 }

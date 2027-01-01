@@ -3,6 +3,7 @@
 use super::*;
 mod duty;
 mod memory;
+pub(super) use memory::published_profile;
 mod performance;
 use crate::{guild::Guild, staffing_policy as policy};
 use axum::extract::{rejection::JsonRejection, Query};
@@ -342,6 +343,29 @@ pub(super) async fn unrestricted_department(
     }
     Ok(())
 }
+// verus-boundary 399d9eaa2e4940dbfcd9c0b1eb4f2bdff955ddcc02c5b225ff50e6022907d742 An off-duty transfer cannot bypass an exit or suspension by changing runtimes.
+pub(super) async fn movable(
+    app: &App,
+    account: &CompanyAccount,
+    org: &str,
+    workspace: &str,
+    agent: &str,
+) -> Result<()> {
+    if (Staff {
+        app,
+        account,
+        org,
+        workspace,
+    })
+    .load()
+    .await?
+    .duty
+    .frozen(agent)
+    {
+        return Err(WAIT);
+    }
+    Ok(())
+}
 impl Staff<'_> {
     // verus-boundary a201c24c0f9e7fa64218465d80743968de14d3f47c5f33baf4c4b9c05b943e85 Apply duty, qualification and appointment gates to a single time sample before and after remote work.
     fn eligible(&self, book: &StaffBook, p: &Position, a: &Appointment, at: i64) -> bool {
@@ -380,7 +404,7 @@ impl Staff<'_> {
         }
         Ok(members)
     }
-    // verus-boundary eb9e164493706006e3c3a78b3e391213673fd0bc4c08b50264b406dc94946282 Cross-check the exact workspace-owned agent and pinned skills. Live service access comes only from the verified key reference.
+    // verus-boundary 830b969b339e0e57c13f4a92e5e6d3faaee58622236da081f14b99524a18b68d Cross-check the exact workspace-owned agent and pinned skills. Live service access comes only from the verified key reference.
     async fn worker(
         &self,
         p: &Position,
@@ -388,6 +412,8 @@ impl Staff<'_> {
         id: &str,
         checklist: bool,
     ) -> Result<Option<i64>> {
+        backends::dispatchable(self.app, &self.account.issuer, self.org, self.workspace, id)
+            .await?;
         if !members.contains(id) {
             return Ok(None);
         }

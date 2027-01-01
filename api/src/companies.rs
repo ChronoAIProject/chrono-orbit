@@ -12,9 +12,11 @@ use permissions::decision::service_account_bytes as canonical_uuid;
 use serde::{Deserialize, Serialize};
 use utoipa::{OpenApi, ToSchema};
 
+pub(crate) mod backends;
 pub(crate) mod chart;
 pub(crate) mod departments;
 mod launch;
+pub(crate) mod skills;
 pub(crate) mod staffing;
 use launch::{
     FrozenPlan, Launch, LaunchInput, LaunchInstance, LaunchResource, LaunchState, LaunchStep,
@@ -119,7 +121,7 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
 )]
 pub(crate) struct CompanyApi;
 
-// verus-boundary 3a1a0c536475f7c1bad7d8d8eb75805bd1691a11a933f31402896dc17bc6767d Registers the directory, scoped company and idempotent binding resources on Axum.
+// verus-boundary 3879131beb71adb737fc254e57b81bcfa8a6116f9d8c7c3e89c82e6787d23aaa Registers the directory, scoped company and idempotent binding resources on Axum.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/companies/{organization}/dispatches", get(dispatch::list).put(dispatch::sync))
@@ -177,6 +179,8 @@ pub fn routes() -> Router<App> {
             get(lookup).put(bind),
         )
         .layer(axum::extract::DefaultBodyLimit::max(4096))
+        .merge(backends::routes())
+        .merge(skills::routes())
         .merge(chart::routes())
         .merge(departments::routes())
         .merge(staffing::routes())

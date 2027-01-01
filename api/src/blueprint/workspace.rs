@@ -118,6 +118,8 @@ pub struct Workspace {
     #[serde(default)]
     pub strategy: Vec<super::PlanEdition>,
     #[serde(default)]
+    pub journals: Vec<super::FiscalJournal>,
+    #[serde(default)]
     pub templates: TemplateBook,
     #[serde(default)]
     pub workflows: FlowBook,

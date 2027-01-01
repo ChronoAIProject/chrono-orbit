@@ -179,26 +179,43 @@ struct ProfileChangeKind {
     kind: String,
 }
 
+// verus-boundary 92012bcc8d51f7b1afbd1f6df2ee75d9542062b9e63153903de1f680d9769658 Read only the published version pointer, never profile or rendered prompt content.
+pub(in crate::companies) async fn published_profile(
+    app: &App,
+    issuer: &str,
+    org: &str,
+    ws: &str,
+    agent: &str,
+    version: i64,
+) -> Result<bool> {
+    let id = doc! {"issuer":issuer,"organizationId":org,"workspaceId":ws,"agentId":agent};
+    let c = app
+        .store
+        .durable_collection("employeeProfiles")
+        .clone_with_type::<ProfilePointer>();
+    let Some(profile)=c.find_one(doc!{"_id":id}).projection(doc!{"revision":1,"receipts.revision":1,"receipts.version":1,"receipts.edit.change.kind":1}).await? else{return Ok(false)};
+    Ok(version > 0
+        && version <= profile.revision
+        && profile
+            .receipts
+            .last()
+            .is_some_and(|v| v.revision == profile.revision && v.version == version)
+        && profile.receipts.iter().any(|v| {
+            v.revision == version && v.version == version && v.edit.change.kind == "publish"
+        }))
+}
 impl Reader<'_> {
-    // verus-boundary 897b0f21964f067ef88cf854945f5fbc8d874bbb41861ce802a53ebb9a8eb65f Read only the #25 version pointers, never the rendered prompt. A snapshot or restore must still resolve to an actual published revision in this exact employee's journal.
+    // verus-boundary db9145808cdef5ccec192541d0ec1d30f6dd86fbe8748bc6cd1b92532163d246 Match this appointment's current publication before allowing a read or write.
     async fn published(&self) -> Result<bool> {
-        let id = doc! {"issuer":&self.staff.account.issuer,"organizationId":self.staff.org,"workspaceId":self.staff.workspace,"agentId":self.agent};
-        let c = self
-            .staff
-            .app
-            .store
-            .durable_collection("employeeProfiles")
-            .clone_with_type::<ProfilePointer>();
-        let profile=c.find_one(doc!{"_id":id}).projection(doc!{"revision":1,"receipts.revision":1,"receipts.version":1,"receipts.edit.change.kind":1}).await?.ok_or(STALE)?;
-        let version = self.access.profile_version;
-        Ok(version > 0
-            && profile
-                .receipts
-                .last()
-                .is_some_and(|v| v.revision == profile.revision && v.version == version)
-            && profile.receipts.iter().any(|v| {
-                v.revision == version && v.version == version && v.edit.change.kind == "publish"
-            }))
+        published_profile(
+            self.staff.app,
+            &self.staff.account.issuer,
+            self.staff.org,
+            self.staff.workspace,
+            self.agent,
+            self.access.profile_version,
+        )
+        .await
     }
     // verus-boundary c9ee51de8867e8bf0677980dec43249e4b087ea027ff3734e85b81f63c1dd7bd Personal Guild operations are never attempted with a delegated grant. Only withdrawal and revocation can narrow local permissions without reading a fact.
     async fn authorize(&self, journal: &Journal, restrict: bool, grant: bool) -> Result<()> {
