@@ -19,6 +19,97 @@ fn apply(w: &mut Workspace, action: Value) -> Outcome<Receipt> {
 fn request(w: &mut Workspace, request: Value) -> Outcome<Receipt> {
     apply(w, json!({"kind":"desk","request":request}))
 }
+#[test]
+fn review_is_bound_to_current_personal_scope_and_matching_decision() {
+    use super::{
+        governance_tests::{founded, R},
+        improvement_tests::{correction_flow, mandates},
+    };
+    let mut charter = mandates();
+    let rule = charter["controls"]["rules"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|v| v["action"] == "correct")
+        .unwrap();
+    let mut reviewer = rule["grants"][0].clone();
+    reviewer["subject"] = json!(R);
+    reviewer["key"] = json!("reviewer");
+    reviewer["role"] = json!("review");
+    reviewer["until"] = json!(300);
+    reviewer["via"] = json!("lead");
+    let mut lead = reviewer.clone();
+    lead["subject"] = json!("80000000-0000-4000-8000-000000000088");
+    lead["key"] = json!("lead");
+    lead["delegate"] = json!(true);
+    lead["until"] = json!(200);
+    lead["via"] = Value::Null;
+    lead["objects"] = json!(["meeting-fix_one"]);
+    rule["grants"]
+        .as_array_mut()
+        .unwrap()
+        .extend([lead, reviewer]);
+    let mut w = founded(charter);
+    let draft = apply(&mut w, json!({"kind":"save","graph":correction_flow()})).unwrap();
+    let live = apply(&mut w, json!({"kind":"publish","draft":draft.revision})).unwrap();
+    for key in ["fix_one", "fix_two"] {
+        request(
+            &mut w,
+            json!({"kind":"propose","key":key,"meeting":"meeting","topic":"topic"}),
+        )
+        .unwrap();
+        let mut job = resolve();
+        job["key"] = json!(key);
+        job["version"] = json!(live.revision);
+        request(&mut w, job).unwrap();
+        let run = w.workflows.runs.last().unwrap();
+        w.controls.cases.push(serde_json::from_value(json!({"action":"correct","item":{"object":run.key,"amountMinor":99,"run":run.id},"stage":"awaitReview","steps":[]})).unwrap());
+    }
+    let view = |w: &Workspace, at, role: &str| {
+        w.clone()
+            .desk_snapshot("i".into(), "o".into(), R.into(), role.into(), at)
+    };
+    let ok = view(&w, 150, "member");
+    assert_eq!(ok.inbox.len(), 1);
+    assert_eq!(ok.inbox[0].key, "fix_one");
+    assert!(ok.inbox[0].review.as_ref().unwrap().can_review);
+    assert!(view(&w, 150, "viewer").inbox.is_empty());
+    assert!(view(&w, 200, "member").inbox.is_empty());
+    for field in [
+        "run", "amount", "object", "role", "position", "limit", "binding",
+    ] {
+        let mut wrong = w.clone();
+        let case = &mut wrong.controls.cases[0];
+        let grants = &mut wrong.governance.editions[0]
+            .charter
+            .controls
+            .as_mut()
+            .unwrap()
+            .rules
+            .iter_mut()
+            .find(|r| r.action == "correct")
+            .unwrap()
+            .grants;
+        match field {
+            "run" => case.item.run = None,
+            "amount" => case.item.amount_minor += 1,
+            "object" => case.item.object = "meeting-other".into(),
+            "role" => grants[2].role = DutyRole::Consult,
+            "position" => {
+                for g in &mut grants[1..] {
+                    g.need.position = Some("manager".into())
+                }
+            }
+            "limit" => grants[1].amount_minor = 98,
+            _ => wrong.workflows.runs[0].decisions[0].binding.object = "meeting-other".into(),
+        }
+        assert!(
+            view(&wrong, 150, "member").inbox.is_empty(),
+            "wrong {field}"
+        );
+    }
+}
+
 fn agenda() -> Workspace {
     let mut w = Workspace::default();
     let graph = &serde_json::from_str::<Value>(include_str!("blueprint_flows.json")).unwrap()[9];
@@ -77,6 +168,28 @@ fn meeting_requires_exact_work_and_actual_success_for_follow_up() {
             evidence: "verified".into(),
         };
         branch.record_guild("owner", true, report, 300).unwrap();
+        if accepted {
+            for field in ["run", "trace", "activation", "version"] {
+                let mut wrong = branch.clone();
+                let row = &mut wrong.workflows.runs[0];
+                match field {
+                    "run" => row.key = "meeting-another".into(),
+                    "trace" => row.trace.retain(|v| v.key.as_ref() != Some(&key)),
+                    "activation" => {
+                        row.trace
+                            .iter_mut()
+                            .find(|v| v.key.as_ref() == Some(&key))
+                            .unwrap()
+                            .activation += 1
+                    }
+                    _ => row.version += 1,
+                }
+                assert!(
+                    request(&mut wrong, close("review")).is_err(),
+                    "unrelated {field} closed agenda"
+                );
+            }
+        }
         assert!(request(&mut branch, close("kickoff")).is_err());
         assert_eq!(request(&mut branch, close("review")).is_ok(), accepted);
         assert!(request(&mut branch, close("review")).is_err());
@@ -93,6 +206,7 @@ fn meeting_requires_exact_work_and_actual_success_for_follow_up() {
                 "org".into(),
                 "owner".into(),
                 "admin".into(),
+                310,
             );
             let row = &snapshot.activities[0];
             assert_eq!(row.tickets, ["wrk_one"]);
@@ -113,8 +227,13 @@ fn published_layout_is_ordered_and_member_projection_excludes_admin_content() {
     assert!(request(&mut w, invalid).is_err());
     request(&mut w, design.clone()).unwrap();
     let view = |w: &Workspace, role: &str, actor: &str| {
-        w.clone()
-            .desk_snapshot("issuer".into(), "org".into(), actor.into(), role.into())
+        w.clone().desk_snapshot(
+            "issuer".into(),
+            "org".into(),
+            actor.into(),
+            role.into(),
+            100,
+        )
     };
     assert!(view(&w, "admin", "owner").layout_version.is_none());
     request(&mut w, json!({"kind":"release","draft":5})).unwrap();

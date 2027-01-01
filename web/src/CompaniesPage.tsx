@@ -298,7 +298,8 @@ function ServiceCheck({ company, t, reload }: { company: CompanyDetail; t: Copy;
           if (fresh.issuer !== company.issuer || fresh.role !== company.role) reload()
           else setNotice('noService')
         } catch { if (!signal.aborted) reload() }
-      } else if (cause instanceof CompanyError && [401, 403, 409].includes(cause.status)) reload()
+      } else if (cause instanceof CompanyError &&
+        ([401, 403, 409].includes(cause.status) || cause.message === 'organization_unavailable')) reload()
       else setNotice('noService')
     } finally {
       if (!signal.aborted) { current.current = null; setBusy(false) }

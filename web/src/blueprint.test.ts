@@ -283,6 +283,36 @@ test('desk fetches a new no-store projection after reconnect and rejects subject
   assert.deepEqual(await session.desk(),response)
 })
 
+test('a desk subscription consumes one change and stops on an unchanged cursor, denial or identity drift',async()=>{
+  const previous={issuer:'trusted',cursor:'a'.repeat(43)}
+  const review={object:'meeting-one',action:'orders',responsible:'owner',decision:'deliver',canReview:true}
+  const fresh={issuer:'trusted',cursor:'b'.repeat(43),organizationId:'one',subject:'manager',role:'member',activities:[],
+    admin:null,revision:null,inbox:[{key:'one',review}]}
+  let next:unknown=fresh, status=200, requests=0
+  const controller=new AbortController()
+  const session=blueprintClient('manager','one',controller.signal,async(path,init)=>{
+    assert.equal(path,'/api/v1/companies/one/blueprint/desk?after='+previous.cursor)
+    assert.equal(init?.signal,controller.signal)
+    assert.equal(init?.cache,'no-store')
+    assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'),'manager')
+    ++requests
+    return Response.json(next,{status})
+  },false)
+  assert.deepEqual(await session.desk(previous),fresh)
+  next={...fresh,cursor:previous.cursor}
+  await assert.rejects(session.desk(previous),/desk_unconfirmed/)
+  for(const change of [{issuer:'another'},{subject:'owner'},{organizationId:'two'},{role:'viewer'},
+    {inbox:[{key:'two',review}]},{inbox:[{key:'one',review:{...review,responsible:'manager'}}]}]){
+    next={...fresh,...change}
+    await assert.rejects(session.desk(previous),/account_changed/)
+  }
+  next={error:'expired'}
+  status=401
+  await assert.rejects(session.desk(previous),/expired/)
+  await assert.rejects(session.desk({...previous,cursor:'bad&after=x'}),/invalid_cursor/)
+  assert.equal(requests,9)
+})
+
 test('desk joins only same-tenant observations to the original activation and excludes drafts and private fields', async()=>{
   const identity={issuer:'trusted',subject:'self',organizationId:'one'}
   const view={...identity,role:'admin',admin:{agenda:[],versions:[]},inbox:[],panels:['details','organization'],activities:[
@@ -997,4 +1027,23 @@ test('software accepts facts only, reconciles an interrupted commit and rejects 
   assert.deepEqual(softwareStep(form),{kind:'review',release:12,correction:'Lower cap'})
   set({kind:'deploy'})
   assert.throws(()=>softwareStep(form),BlueprintError)
+})
+
+test('switching companies during plan decoding discards the old result and stops follow-up reads', async () => {
+  for (const status of [200, 404]) {
+    const scope = new AbortController()
+    const paths: string[] = []
+    const client = blueprintClient('admin', 'a', scope.signal, async path => {
+      paths.push(String(path))
+      const response = Response.json({}, { status })
+      response.json = async () => {
+        scope.abort()
+        return status === 200 ? { job: { id: 1, result: 3 } } : { error: 'not_found' }
+      }
+      return response
+    })
+    await assert.rejects(client.job(1, true), { name: 'AbortError' })
+    await assert.rejects(client.load(), { name: 'AbortError' })
+    assert.deepEqual(paths, ['/api/v1/companies/a/blueprint/plans/1?wait=true'])
+  }
 })

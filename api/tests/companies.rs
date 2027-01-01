@@ -132,6 +132,10 @@ struct Authority {
     peer_admin: bool,
     employee: employee_keys::Fixture,
     ambiguous_service: bool,
+    on_inventory: Option<InventoryChange>,
+    peer_member: bool,
+    service_scope: Option<Vec<&'static str>>,
+    omit_scope: bool,
     suspended_service: bool,
     creation: Option<StatusCode>,
     posts: usize,
@@ -139,6 +143,15 @@ struct Authority {
     unavailable: bool,
     renamed: bool,
     inactive: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum InventoryChange {
+    Revoke,
+    Restrict,
+    OmitScope,
+    Outage,
+    Demote,
 }
 
 fn subject(h: &HeaderMap) -> &'static str {
@@ -183,11 +196,23 @@ async fn authority(state: Arc<Mutex<Authority>>) -> MockServer {
                         "security":{"skip_mfa_for_approved_sign_ins":false}}}))
             }
         }))
-        .route("/api/v1/user-services", get(move || {
-            let (ambiguous,suspended) = {let state=inventory.lock().unwrap();(state.ambiguous_service,state.suspended_service)};
+        .route("/api/v1/user-services", get(move |h: HeaderMap| {
+            let (ambiguous,suspended,member) = {
+                let mut state=inventory.lock().unwrap();
+                let member = subject(&h)==GUEST && state.peer_member;
+                match state.on_inventory.take() {
+                    Some(InventoryChange::Revoke) => state.revoked=true,
+                    Some(InventoryChange::Restrict) => state.service_scope=Some(vec![OTHER]),
+                    Some(InventoryChange::OmitScope) => state.omit_scope=true,
+                    Some(InventoryChange::Outage) => state.unavailable=true,
+                    Some(InventoryChange::Demote) => state.peer_member=false,
+                    None => (),
+                }
+                (state.ambiguous_service,state.suspended_service,member)
+            };
             async move {
                 let service = |id: &str, source: Value| json!({
-                    "id":id, "slug":"same", "auth_method":"none","auth_key_name":"", "admin_only":false,
+                    "id":id, "slug":"same", "auth_method":"none","auth_key_name":"", "admin_only":member && id==employee_keys::SECOND,
                     "is_active":!(suspended && id==REQUEST), "credential_source":source, "state_version":1,
                     "created_at":"then","updated_at":"now", "endpoint_id":"private", "node_priority":0,
                     "forward_access_token":false,"identity_include_email":false,"identity_include_name":false,
@@ -195,7 +220,7 @@ async fn authority(state: Arc<Mutex<Authority>>) -> MockServer {
                     "inject_delegation_token":false,"delegation_token_scope":"", "resource_uri":"private",
                     "ssh_auth_mode":"none","ssh_node_keys_stale":false,"ws_frame_injections":[]
                 });
-                let org = |id: &str, allowed:bool| json!({"type":"org","org_id":id,"role":"admin",
+                let org = |id: &str, allowed:bool| json!({"type":"org","org_id":id,"role":if member {"member"}else{"admin"},
                     "allowed":allowed,"org_name":"private","avatar_url":null});
                 let mut rows = vec![
                     service(OUTSIDE,json!({"type":"personal"})),
@@ -251,14 +276,17 @@ async fn authority(state: Arc<Mutex<Authority>>) -> MockServer {
                     (FOUNDER, A | B) => "admin",
                     (FOUNDER, C) => "member",
                     (GUEST, A) if state.peer_admin => "admin",
+                    (GUEST, A) if state.peer_member => "member",
                     (GUEST, A) => "viewer",
                     (_, OUTSIDE) => return StatusCode::NOT_FOUND.into_response(),
                     _ => return StatusCode::FORBIDDEN.into_response(),
                 };
                 let revoked = (state.revoked && org == A && user == FOUNDER).then_some("now");
-                Json(json!({"user_id":user,"role":role,"revoked_at":revoked,"membership_id":"m",
-                    "scope_source":"role","allowed_service_ids":null,
-                    "effective_allowed_service_ids":[],"created_at":"then"})).into_response()
+                let mut row=json!({"user_id":user,"role":role,"revoked_at":revoked,"membership_id":"m",
+                    "scope_source":"inherit","allowed_service_ids":null,
+                    "effective_allowed_service_ids":if org==A {state.service_scope.as_ref()}else{None},"created_at":"then"});
+                if state.omit_scope {row.as_object_mut().unwrap().remove("effective_allowed_service_ids");}
+                Json(row).into_response()
             }
         }))
     ).await
@@ -424,8 +452,19 @@ async fn service_ownership_checks_the_bound_tenant_even_with_identical_slugs() {
     let founder = login(&app, FOUNDER).await;
     let guest = login(&app, GUEST).await;
     let delegated = || proxy(FOUNDER, "account:read");
-    let path = |org: &str, service: &str| format!("{DIRECTORY}/{org}/services/{service}");
-    expect(&app, M::GET, &path(A, REQUEST), &founder, Value::Null, 404).await;
+    let template = discovered_path(&app, "get", "getCompanyService").await;
+    let path = |org: &str, service: &str| {
+        template
+            .replace("{organization}", org)
+            .replace("{service}", service)
+    };
+    let selected = path(A, REQUEST);
+    let read = async |headers: &HeaderMap, status: u16| {
+        expect(&app, M::GET, &selected, headers, Value::Null, status).await
+    };
+    read(&HeaderMap::new(), 401).await;
+    read(&proxy(FOUNDER, "openid"), 403).await;
+    read(&founder, 404).await;
     for org in [A, B] {
         expect(
             &app,
@@ -463,6 +502,62 @@ async fn service_ownership_checks_the_bound_tenant_even_with_identical_slugs() {
             evidence,
             expect(&app, M::GET, &path(org, id), &delegated(), Value::Null, 200).await
         );
+    }
+    let member_channels = || [guest.clone(), proxy(GUEST, "account:read")];
+    state.lock().unwrap().peer_member = true;
+    for headers in member_channels() {
+        let granted = read(&headers, 200).await;
+        assert_eq!(granted["subject"], GUEST);
+        assert_eq!(granted["organizationId"], A);
+    }
+    let restricted = path(A, employee_keys::SECOND);
+    for headers in member_channels() {
+        expect(&app, M::GET, &restricted, &headers, Value::Null, 404).await;
+    }
+    // The member role can stay unchanged while an older inventory still names
+    // the formerly authorized connection. A slug or endpoint is never proof.
+    for headers in member_channels() {
+        state.lock().unwrap().service_scope = Some(vec![REQUEST]);
+        state.lock().unwrap().on_inventory = Some(InventoryChange::Restrict);
+        assert_eq!(read(&headers, 404).await, json!({"error":"not_found"}));
+    }
+    for (scope, status) in [
+        (vec![], 404),
+        (vec![OTHER], 404),
+        (vec![employee_keys::SECOND], 404),
+        (vec![REQUEST], 200),
+        (vec![OTHER, REQUEST], 200),
+    ] {
+        state.lock().unwrap().service_scope = Some(scope.clone());
+        for headers in member_channels() {
+            read(&headers, status).await;
+        }
+        println!("browser and proxy: service {REQUEST} membership scope {scope:?} -> {status}");
+    }
+    state.lock().unwrap().service_scope = None;
+    for headers in member_channels() {
+        state.lock().unwrap().peer_member = true;
+        state.lock().unwrap().on_inventory = Some(InventoryChange::Demote);
+        read(&headers, 404).await;
+    }
+    for headers in [founder.clone(), delegated()] {
+        state.lock().unwrap().on_inventory = Some(InventoryChange::Revoke);
+        assert_eq!(read(&headers, 404).await, json!({"error":"not_found"}));
+        expect(&app, M::GET, &path(B, OTHER), &founder, Value::Null, 200).await;
+        state.lock().unwrap().revoked = false;
+    }
+    for change in [InventoryChange::Outage, InventoryChange::OmitScope] {
+        for headers in [founder.clone(), delegated()] {
+            state.lock().unwrap().on_inventory = Some(change);
+            assert_eq!(
+                read(&headers, 503).await,
+                json!({"error":"organization_unavailable"})
+            );
+            let mut auth = state.lock().unwrap();
+            auth.unavailable = false;
+            auth.omit_scope = false;
+        }
+        println!("browser and proxy: {change:?} -> 503");
     }
     state.lock().unwrap().ambiguous_service = true;
     expect(&app, M::GET, &path(A, REQUEST), &founder, Value::Null, 404).await;
@@ -943,6 +1038,218 @@ async fn budget_browser_and_proxy_share_receipts_and_recheck_membership() {
     assert_eq!(
         direct,
         expect(&second, M::GET, &month, &delegated(), Value::Null, 200).await
+    );
+    first.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn budget_evidence_survives_backend_changes_and_late_exchange_corrections() {
+    let server = authority(Arc::new(Mutex::new(Authority::default()))).await;
+    let db = format!("orbit_rates_{}", ObjectId::new());
+    let first = replica(&server, &db).await;
+    let second = replica(&server, &db).await;
+    let owner = login(&first, FOUNDER).await;
+    let path = format!("{DIRECTORY}/{A}/budget");
+    let delegated = || proxy(FOUNDER, "account:read");
+    let post = |key: &str, command: Value| {
+        json!({"issuer":ISSUER,"subject":FOUNDER,
+        "entry":{"key":key,"period":202701,"command":command}})
+    };
+    expect(
+        &first,
+        M::PUT,
+        &format!("{DIRECTORY}/{A}/bindings/{REQUEST}"),
+        &owner,
+        input(),
+        200,
+    )
+    .await;
+    let plan = post(
+        "open",
+        json!({"kind":"open","currency":"SGD","limits":{"company":200,"employee":100,"department":200,"root":100,"project":200}}),
+    );
+    expect(&first, M::POST, &path, &owner, plan, 200).await;
+    let hold = |key: &str, amount: i64| {
+        post(
+            key,
+            json!({"kind":"reserve","amount":amount,"scope":{"department":"dept","project":"news","employee":"writer","root":"original"}}),
+        )
+    };
+    expect(&first, M::POST, &path, &owner, hold("child", 70), 200).await;
+    let quote = post(
+        "offer",
+        json!({"kind":"quote","reservation":"child","backend":"before","amount":60}),
+    );
+    let offer = expect(&second, M::POST, &path, &delegated(), quote.clone(), 200).await;
+    assert_eq!(
+        offer["balance"],
+        json!({"spent":0,"held":70,"available":130})
+    );
+    assert_eq!(
+        offer,
+        expect(&first, M::POST, &path, &owner, quote, 200).await
+    );
+    for (key, backend, unit) in [
+        ("u1", "before", "token"),
+        ("u2", "after", "second"),
+        ("u3", "after", "unknown"),
+    ] {
+        let input = post(
+            key,
+            json!({"kind":"usage","reservation":"child","backend":backend,"unit":unit,"quantity":2}),
+        );
+        let used = expect(&first, M::POST, &path, &owner, input.clone(), 200).await;
+        assert_eq!(used["balance"], offer["balance"]);
+        assert_eq!(
+            used,
+            expect(&second, M::POST, &path, &delegated(), input, 200).await
+        );
+    }
+    expect(
+        &second,
+        M::POST,
+        &path,
+        &delegated(),
+        hold("sibling", 31),
+        409,
+    )
+    .await;
+    let rate = |num: u32, period: u32, source: &str| json!({"currency":"USD","original":81,"period":period,"numerator":num,"denominator":2,"source":source});
+    let invoice = |amount: i64| {
+        post(
+            "bill",
+            json!({"kind":"settle","amount":amount,"reservation":"child","rate":rate(3,202702,"bank-a")}),
+        )
+    };
+    expect(&first, M::POST, &path, &owner, invoice(121), 400).await;
+    let paid = expect(&second, M::POST, &path, &delegated(), invoice(122), 200).await;
+    assert_eq!(
+        paid["balance"],
+        json!({"held":0,"spent":122,"available":78})
+    );
+    let revise = |key: &str, previous: &str, num: u32| {
+        post(
+            key,
+            json!({"kind":"revalue","invoice":"bill","previous":previous,"rate":rate(num,202703,key)}),
+        )
+    };
+    let adj = expect(
+        &first,
+        M::POST,
+        &path,
+        &owner,
+        revise("fx-b", "bill", 4),
+        200,
+    )
+    .await;
+    assert_eq!(adj["costDelta"], 40);
+    assert_eq!(
+        adj,
+        expect(
+            &second,
+            M::POST,
+            &path,
+            &delegated(),
+            revise("fx-b", "bill", 4),
+            200
+        )
+        .await
+    );
+    expect(
+        &second,
+        M::POST,
+        &path,
+        &delegated(),
+        revise("stale", "bill", 5),
+        409,
+    )
+    .await;
+    let refund = |key: &str, invoice: &str, amount: i64| {
+        post(
+            key,
+            json!({"kind":"refund","invoice":invoice,"amount":amount}),
+        )
+    };
+    expect(
+        &second,
+        M::POST,
+        &path,
+        &delegated(),
+        refund("wrong", "fx-b", 1),
+        409,
+    )
+    .await;
+    expect(
+        &first,
+        M::POST,
+        &path,
+        &owner,
+        refund("credit", "bill", 90),
+        200,
+    )
+    .await;
+    expect(
+        &first,
+        M::POST,
+        &path,
+        &owner,
+        revise("below", "fx-b", 2),
+        409,
+    )
+    .await;
+    let down = expect(
+        &first,
+        M::POST,
+        &path,
+        &owner,
+        revise("fx-c", "fx-b", 3),
+        200,
+    )
+    .await;
+    assert_eq!(down["costDelta"], -40);
+    expect(
+        &first,
+        M::POST,
+        &path,
+        &owner,
+        refund("too-much", "bill", 33),
+        409,
+    )
+    .await;
+    let last = expect(
+        &second,
+        M::POST,
+        &path,
+        &delegated(),
+        refund("final", "bill", 32),
+        200,
+    )
+    .await;
+    assert_eq!(last["balance"], json!({"held":0,"spent":0,"available":200}));
+    assert_eq!(
+        paid,
+        expect(&first, M::POST, &path, &owner, invoice(122), 200).await
+    );
+    let month = format!("{path}?period=202701");
+    let journal = expect(&first, M::GET, &month, &owner, Value::Null, 200).await;
+    assert_eq!(journal["revision"], 11);
+    assert_eq!(journal["receipts"][6], paid);
+    assert_eq!(
+        journal,
+        expect(&second, M::GET, &month, &delegated(), Value::Null, 200).await
+    );
+    assert_eq!(
+        expect(
+            &first,
+            M::GET,
+            &format!("{path}?period=202702"),
+            &owner,
+            Value::Null,
+            200
+        )
+        .await["revision"],
+        0
     );
     first.store.db.drop().await.unwrap();
 }

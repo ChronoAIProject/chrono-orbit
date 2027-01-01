@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
-import { budgetAccessLost, budgetEntry, budgetOutcome, budgetRequest, EntryRejected, pendingBudget } from './budget'
+import { budgetAccessLost, budgetDifferences, budgetEntry, budgetOutcome, budgetRequest, EntryRejected, pendingBudget } from './budget'
 import type { Book, Command, Entry } from './budget'
 import { CompanyError } from './companies'
 import type { CompanyDetail } from './companies'
@@ -9,7 +9,7 @@ import './budget.css'
 
 type Props = { company: CompanyDetail; locale: string; recheck: () => void }
 const dimensions = ['department', 'project', 'employee', 'root']
-const actions = ['reserve', 'usage', 'settle', 'refund'] as const
+const actions = ['reserve', 'quote', 'usage', 'settle', 'revalue', 'refund'] as const
 
 export function BudgetPanel({ company, locale, recheck }: Props) {
   const t = messages(locale, 'budget')
@@ -41,6 +41,7 @@ function Ledger({ company, period, t, recheck }: {
 }) {
   const [book, setBook] = useState<Book>()
   const [mode, setMode] = useState<Command['kind']>('reserve')
+  const [attachRate, setAttachRate] = useState(false)
   const [busy, setBusy] = useState(true)
   const [notice, setNotice] = useState('')
   const [pending, setPending] = useState<Entry | null>(null)
@@ -99,6 +100,7 @@ function Ledger({ company, period, t, recheck }: {
   const last = book?.receipts.at(-1)
   const plan = book?.receipts[0]?.entry.command
   const kind = plan ? mode : 'open'
+  const differences = book && budgetDifferences(book)
   const open = book?.receipts.filter(r => r.entry.command.kind === 'reserve')
   function field(name: string, numeric = false) {
     return <label key={name}>{t[name]}<input required name={name} maxLength={numeric ? 16 : 96}
@@ -130,7 +132,7 @@ function Ledger({ company, period, t, recheck }: {
     }}>
       <fieldset disabled={busy || notice === 'storage'}>
         <legend>{plan ? t.newEntry : t.open}</legend>
-        {plan && <label>{t.action}<select value={mode} onChange={e => setMode(e.target.value as Command['kind'])}>
+        {plan && <label>{t.action}<select value={mode} onChange={e => { setAttachRate(false); setMode(e.target.value as Command['kind']) }}>
           {actions.map(a => <option value={a} key={a}>{t[a]}</option>)}
         </select></label>}
         <div className="budget-fields" key={kind}>
@@ -140,26 +142,43 @@ function Ledger({ company, period, t, recheck }: {
             {['company', ...dimensions].map(n => field(n, true))}
           </>}
           {kind === 'reserve' && dimensions.map(n => field(n))}
-          {(kind === 'usage' || kind === 'settle') && <label>{t.reservation}
+          {(kind === 'quote' || kind === 'usage' || kind === 'settle') && <label>{t.reservation}
             <select required name="reservation" defaultValue=""><option value="" disabled>{t.choose}</option>
               {open?.map(r => <option key={r.revision} disabled={kind === 'settle' && book.protectedEffects?.includes(r.entry.key)} value={r.entry.key}>{r.entry.key} · {r.scope?.root}</option>)}
             </select></label>}
-          {kind === 'usage' && <>{field('unit')}{field('quantity', true)}</>}
-          {kind === 'refund' && field('invoice')}
-          {kind !== 'open' && kind !== 'usage' && field('amount', true)}
+          {kind === 'quote' && field('backend')}
+          {kind === 'usage' && <><label>{t.backendOptional}<input name="backend" maxLength={96} /></label>{field('unit')}{field('quantity', true)}</>}
+          {(kind === 'refund' || kind === 'revalue') && field('invoice')}
+          {kind === 'revalue' && field('previous')}
+          {kind !== 'open' && kind !== 'usage' && kind !== 'revalue' && field('amount', true)}
+          {kind === 'settle' && <label>{t.attachRate}<select value={attachRate ? '1' : '0'}
+            onChange={e => setAttachRate(e.target.value === '1')}>
+            <option value="0">{t.domestic}</option><option value="1">{t.withRate}</option>
+          </select></label>}
+          {(kind === 'revalue' || (kind === 'settle' && attachRate)) && <>
+            <label>{t.originalCurrency}<input name="currency" required maxLength={3} pattern="[A-Z]{3}" /></label>
+            {field('original', true)}{field('period', true)}{field('source')}
+            {field('numerator', true)}{field('denominator', true)}
+          </>}
         </div>
+        {(kind === 'revalue' || (kind === 'settle' && attachRate)) && <p>{t.rateHint}</p>}
         <button className="primary-button" type="submit">{t[kind]}</button>
       </fieldset>
     </form>}
     {last && <div className="budget-history" tabIndex={0}>
       <table><caption>{t.history}</caption>
-        <thead><tr>{['revision', 'key', 'action', 'root', 'held', 'spent', 'available'].map(n => <th key={n}>{t[n]}</th>)}</tr></thead>
+        <thead><tr>{['revision', 'key', 'action', 'root', 'employee', 'gap', 'held', 'spent', 'available'].map(n => <th key={n}>{t[n]}</th>)}</tr></thead>
         <tbody>{book?.receipts.slice().reverse().map(r => {
           const c = r.entry.command
           return <tr key={r.revision}><td>{r.revision}</td><td>{r.entry.key}</td>
             <td>{t[c.kind]}{c.kind === 'usage' && ' · ' + c.quantity + ' ' + c.unit}
-              {'reservation' in c && ' → ' + c.reservation}{'invoice' in c && ' → ' + c.invoice}</td>
-            <td>{r.scope?.root ?? '—'}</td><td>{r.holdDelta}</td><td>{r.costDelta}</td><td>{r.balance.available}</td></tr>
+              {c.kind === 'quote' && ' · ' + c.amount}
+              {'backend' in c && c.backend && ' · ' + c.backend}
+              {'reservation' in c && ' → ' + c.reservation}{'invoice' in c && ' → ' + c.invoice}
+              {c.kind === 'revalue' && ' · ' + t.previous + ' ' + c.previous}
+              {'rate' in c && c.rate && <div>{c.rate.period} · {c.rate.source} · {c.rate.original} {c.rate.currency} × {c.rate.numerator}/{c.rate.denominator}</div>}</td>
+            <td>{r.scope?.root ?? '—'}</td><td>{r.scope?.employee ?? '—'}</td>
+            <td>{c.kind === 'reserve' ? differences?.get(r.entry.key) ?? t.unknown : '—'}</td><td>{r.holdDelta}</td><td>{r.costDelta}</td><td>{r.balance.available}</td></tr>
         })}</tbody>
       </table>
     </div>}

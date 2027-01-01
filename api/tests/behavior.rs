@@ -213,6 +213,24 @@ async fn mongo_app() -> App {
     Application::new(defaults(), &e).await.unwrap()
 }
 
+async fn discovered_path(app: &App, method: &str, operation: &str) -> String {
+    let read = async |catalog: &str| {
+        let spec = expect(app, M::GET, catalog, &HeaderMap::new(), Value::Null, 200).await;
+        let mut paths = spec["paths"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(_, item)| item[method]["operationId"] == operation);
+        let (path, _) = paths.next().expect(operation);
+        assert!(paths.next().is_none(), "ambiguous {operation}");
+        path.clone()
+    };
+    let path = read("/api/nyxid/openapi.json").await;
+    assert_eq!(path, read("/api/openapi.json").await);
+    println!("discovered {operation} {method} {path}");
+    path
+}
+
 #[tokio::test]
 async fn company_budget_is_discoverable_from_both_clients() {
     let app = Application::new(defaults(), &Settings::new())

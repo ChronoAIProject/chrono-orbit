@@ -91,6 +91,10 @@ const ITEM: &str = "wrk_01j00000000000000000000009";
 struct Evidence {
     post: Vec<(String, Vec<u8>)>,
     starts: usize,
+    on_read: Option<(
+        tokio::sync::oneshot::Sender<()>,
+        tokio::sync::oneshot::Receiver<()>,
+    )>,
     item: Value,
     review: Option<&'static str>,
     gap: bool,
@@ -125,7 +129,17 @@ fn board(state: Arc<Mutex<Evidence>>) -> Router {
         assert_eq!(s.post[0],s.post[1]);
         (StatusCode::CREATED, Json(s.item.clone()))
     }))
-    .route(&one,get(move||async move{Json(read.lock().unwrap().item.clone())}))
+    .route(&one,get(move||async move{
+        let (item, gate) = {
+            let mut s = read.lock().unwrap();
+            (s.item.clone(), s.on_read.take())
+        };
+        if let Some((reading, release)) = gate {
+            reading.send(()).unwrap();
+            release.await.unwrap();
+        }
+        Json(item)
+    }))
     .route(&format!("{one}/start"),axum::routing::post(move|h:HeaderMap,bytes:axum::body::Bytes|async move{
         assert!(bytes.is_empty());
         assert_eq!(h["if-match"],"\"1\"");
@@ -176,7 +190,9 @@ async fn lost_guild_responses_use_one_key_and_require_intact_independent_review(
     let h = login(&app, FOUNDER).await;
     departments::assign(&app, &h).await;
     let root = format!("{DIRECTORY}/{A}/blueprint");
-    let path = format!("{DIRECTORY}/{A}/dispatches");
+    let path = discovered_path(&app, "put", "syncCompanyDispatch")
+        .await
+        .replace("{organization}", A);
     let graphs: Value = serde_json::from_str(include_str!("blueprint_flows.json")).unwrap();
     let mut graph = graphs[9].clone();
     let node = &mut graph["nodes"][0]["action"];
@@ -221,6 +237,51 @@ async fn lost_guild_responses_use_one_key_and_require_intact_independent_review(
     assert_eq!(saved["assignee"]["type"], "department");
     assert_eq!(saved["blockedBy"], json!([]));
     op["action"] = json!("start");
+    // Hold the Guild read until the original tenant loses the right to start.
+    let staffing = app.store.durable_collection("companyStaffing");
+    let tenant = doc! {"issuer":ISSUER,"organizationId":A,"workspaceId":WS};
+    for (loss, expected, reason) in [
+        ("revoked", 404, "not_found"),
+        ("suspended", 409, "staffing_not_ready"),
+        ("departed", 409, "staffing_not_ready"),
+        ("unavailable", 503, "organization_unavailable"),
+    ] {
+        let (reading, reached) = tokio::sync::oneshot::channel();
+        let (resume, release) = tokio::sync::oneshot::channel();
+        state.lock().unwrap().on_read = Some((reading, release));
+        let change = async {
+            reached.await.unwrap();
+            match loss {
+                "revoked" => permissions.lock().unwrap().revoked = true,
+                "unavailable" => permissions.lock().unwrap().unavailable = true,
+                field => {
+                    staffing
+                        .insert_one(doc! {"_id":&tenant,"duty":{(field):[departments::PEER]}})
+                        .await
+                        .unwrap();
+                }
+            }
+            resume.send(()).unwrap();
+        };
+        let request = call(&app, M::PUT, &path, h.clone(), op.clone());
+        let ((status, _, error), ()) =
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                tokio::join!(request, change)
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            state.lock().unwrap().starts,
+            0,
+            "{loss} during Guild read, got {status} {error}"
+        );
+        println!("Guild read {loss}: {status}, starts=0");
+        assert_eq!(status.as_u16(), expected, "{loss} {error}");
+        assert_eq!(error["error"], reason);
+        permissions.lock().unwrap().revoked = false;
+        permissions.lock().unwrap().unavailable = false;
+        staffing.delete_one(doc! {"_id":&tenant}).await.unwrap();
+    }
     expect(&app, M::PUT, &path, &h, op.clone(), 503).await;
     let queued = expect(&app, M::PUT, &path, &h, op.clone(), 200).await;
     assert_eq!(queued["status"], "queued");
@@ -258,9 +319,29 @@ async fn lost_guild_responses_use_one_key_and_require_intact_independent_review(
     let q = expect(&app, M::GET, &path, &delegated(), Value::Null, 200).await;
     assert_eq!(q["pending"], json!([]));
     assert_eq!(q["tickets"], json!([done]));
-    let readback = format!("{path}/{}/delivery", done["key"].as_str().unwrap());
+    let readback = discovered_path(&app, "get", "getCompanyDispatchDelivery")
+        .await
+        .replace("{organization}", A)
+        .replace("{key}", done["key"].as_str().unwrap());
     expect(&app, M::GET, &readback, &delegated(), Value::Null, 403).await;
     expect(&app, M::GET, &readback, &HeaderMap::new(), Value::Null, 401).await;
+    // Guild still accepts the original grant while the Orbit membership is gone.
+    let (reading, reached) = tokio::sync::oneshot::channel();
+    let (resume, release) = tokio::sync::oneshot::channel();
+    state.lock().unwrap().on_read = Some((reading, release));
+    let revoked = async {
+        reached.await.unwrap();
+        permissions.lock().unwrap().revoked = true;
+        resume.send(()).unwrap();
+    };
+    let read = expect(&app, M::GET, &readback, &h, Value::Null, 404);
+    let (hidden, ()) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(read, revoked)
+    })
+    .await
+    .unwrap();
+    assert_eq!(hidden, json!({"error":"not_found"}));
+    permissions.lock().unwrap().revoked = false;
     let result = expect(&app, M::GET, &readback, &h, Value::Null, 200).await;
     assert_eq!(result["ticket"], ITEM);
     assert_eq!(result["resultDigest"], done["resultDigest"]);
@@ -310,11 +391,25 @@ async fn lost_guild_responses_use_one_key_and_require_intact_independent_review(
     let mut foreign = trial.clone();
     foreign["target"]["serviceId"] = json!(OTHER);
     expect(&app, M::PUT, &endpoint, &h, foreign, 403).await;
+    permissions.lock().unwrap().on_inventory = Some(InventoryChange::Revoke);
+    expect(&app, M::PUT, &endpoint, &h, trial.clone(), 403).await;
+    permissions.lock().unwrap().revoked = false;
+    assert_eq!(
+        expect(&app, M::GET, &endpoint, &delegated(), Value::Null, 200).await,
+        empty
+    );
     let prepared = expect(&app, M::PUT, &endpoint, &h, trial.clone(), 200).await;
     assert_eq!(prepared["count"], 0);
     assert_eq!(prepared["target"], trial["target"]);
     assert_eq!(prepared["simulation"], true);
     trial["action"] = json!("deliver");
+    permissions.lock().unwrap().on_inventory = Some(InventoryChange::Restrict);
+    expect(&app, M::PUT, &endpoint, &h, trial.clone(), 403).await;
+    assert_eq!(
+        expect(&app, M::GET, &endpoint, &delegated(), Value::Null, 200).await,
+        prepared
+    );
+    permissions.lock().unwrap().service_scope = None;
     permissions.lock().unwrap().suspended_service = true;
     assert_eq!(
         expect(&app, M::PUT, &endpoint, &h, trial.clone(), 403).await["error"],

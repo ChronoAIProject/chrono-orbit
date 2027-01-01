@@ -21,7 +21,7 @@ pub(crate) struct PurchaseFunding<'a> {
     pub key: &'a str,
     pub amount: i64,
 }
-// verus-boundary 2fa5644556131bb14dfbbe125c357df71e726cc30714501fefe351ef4c9ac4ae Resize a protected purchase hold in the caller's transaction. Closing at zero releases the old hold without posting an expense. Reuse prepare for all five monthly limits and all settlement guards.
+// verus-boundary c8c7a11e150395cc2d989aac461285f834266f3662824a196fadd7fc3245d862 Resize a protected purchase hold in the caller's transaction. Closing at zero releases the old hold without posting an expense. Reuse prepare for all five monthly limits and all settlement guards.
 pub(crate) async fn purchase_in_session(
     app: &App,
     m: &companies::CompanyMember,
@@ -57,6 +57,7 @@ pub(crate) async fn purchase_in_session(
             command: BudgetCommand::Settle {
                 reservation: key.into(),
                 amount: 0,
+                rate: None,
             },
         });
     }
@@ -113,6 +114,7 @@ const BAD: ApiError = ApiError(StatusCode::BAD_REQUEST, "invalid_budget");
         BudgetRequest,
         BudgetEntry,
         BudgetCommand,
+        BudgetRate,
         BudgetLimits,
         BudgetScope,
         BudgetReceipt,
@@ -151,6 +153,44 @@ pub(crate) struct BudgetScope {
     pub(crate) root: String,
 }
 
+/// Source amount in minor units, rate into this budget's minor units, and evidence month.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BudgetRate {
+    currency: String,
+    original: i64,
+    source: String,
+    period: u32,
+    numerator: u32,
+    denominator: u32,
+}
+
+impl BudgetRate {
+    // verus-boundary 3dc1380a3b47850aca3cf54ab0f25980cfcc2af4edc0e32704cf12cc9f19079d Read the original budget currency and evidence labels. Use rate_allowed and the same journal_round as accounting.
+    fn converted(&self, plan: &BudgetEntry) -> Result<i64> {
+        let BudgetCommand::Open { currency, .. } = &plan.command else {
+            return Err(UNKNOWN);
+        };
+        let valid = label(&self.source)
+            && self.currency.len() == 3
+            && self.currency.bytes().all(|b| b.is_ascii_uppercase());
+        if !policy::rate_allowed(
+            plan.period,
+            self.period,
+            self.original,
+            valid,
+            *currency != self.currency,
+            self.numerator,
+            self.denominator,
+        ) {
+            return Err(BAD);
+        }
+        crate::blueprint::journal_round(self.original as u64, self.numerator, self.denominator)
+            .map(|n| n as i64)
+            .ok_or(BAD)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, ToSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) enum BudgetCommand {
@@ -161,14 +201,33 @@ pub(crate) enum BudgetCommand {
     },
     /// Amounts are integer minor units, never floating point.
     Reserve { scope: BudgetScope, amount: i64 },
+    /// One quoted total per reservation. Never posts a charge.
+    Quote {
+        reservation: String,
+        backend: String,
+        amount: i64,
+    },
     /// The key is the original metering receipt. Unpriced usage leaves funds reserved.
     Usage {
         reservation: String,
         unit: String,
         quantity: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backend: Option<String>,
     },
     /// The key is the original billing receipt. Zero closes an unused reservation.
-    Settle { reservation: String, amount: i64 },
+    Settle {
+        reservation: String,
+        amount: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rate: Option<BudgetRate>,
+    },
+    /// Link the original bill and most recent valuation. Only the difference posts.
+    Revalue {
+        invoice: String,
+        previous: String,
+        rate: BudgetRate,
+    },
     /// The key is the refund receipt. Reference the original settlement, never the quote.
     Refund { invoice: String, amount: i64 },
 }
@@ -239,7 +298,32 @@ impl BudgetBook {
         self.receipts.iter().find(|r| r.entry.key == key)
     }
 
-    // verus-boundary fffdeca0e3b06286c5f5ce290d1a7159f6bf0bfce18347bdb1f5b27ee7734b40 Maps wire variants and linked BSON receipts into within_all, usage, settle and refund inputs.
+    // verus-boundary 198ec09e2f92626eb98068456647f3b868bb1f58924728958bc2752f6310660d Resolve the original invoice, latest valuation and refunds from the same atomic BSON receipt sequence.
+    fn invoice_state(&self, invoice: &str) -> Result<(&BudgetReceipt, &BudgetReceipt, i64, i64)> {
+        use BudgetCommand::*;
+        let bill = self.find(invoice).ok_or(CONFLICT)?;
+        if !matches!(bill.entry.command, Settle { .. }) {
+            return Err(CONFLICT);
+        }
+        let mut latest = bill;
+        let mut gross = bill.cost_delta;
+        let mut credited = 0i64;
+        for r in &self.receipts {
+            match &r.entry.command {
+                Revalue { invoice: k, .. } if k == invoice => {
+                    gross = gross.checked_add(r.cost_delta).ok_or(UNKNOWN)?;
+                    latest = r;
+                }
+                Refund { invoice: k, .. } if k == invoice => {
+                    credited = credited.checked_sub(r.cost_delta).ok_or(UNKNOWN)?
+                }
+                _ => {}
+            }
+        }
+        Ok((bill, latest, gross, credited))
+    }
+
+    // verus-boundary 9b94dbff91927c3fd6ac3153c47914784353179a7ff1ecff81f0ac4a713b1ae8 Maps wire variants and linked BSON receipts into within_all, quote, usage, settle, repricing and refund inputs.
     fn deltas(&self, command: &BudgetCommand) -> Result<(BudgetScope, i64, i64)> {
         use BudgetCommand::*;
         match command {
@@ -256,13 +340,34 @@ impl BudgetBook {
                 }
                 Ok((scope.clone(), *amount, 0))
             }
+            Quote {
+                reservation,
+                backend,
+                amount,
+            } => {
+                let hold = self.find(reservation).ok_or(CONFLICT)?;
+                if !policy::quote(hold.hold_delta, label(backend), *amount) {
+                    return Err(BAD);
+                }
+                if self.receipts.iter().any(|r| {
+                    matches!(&r.entry.command, Quote{reservation:k,..}|Settle{reservation:k,..} if k==reservation)
+                }) {
+                    return Err(CONFLICT);
+                }
+                Ok((hold.scope.clone().ok_or(CONFLICT)?, 0, 0))
+            }
             Usage {
                 reservation,
                 unit,
                 quantity,
+                backend,
             } => {
                 let hold = self.find(reservation).ok_or(CONFLICT)?;
-                if !policy::usage(hold.hold_delta, label(unit), *quantity) {
+                if !policy::usage(
+                    hold.hold_delta,
+                    label(unit) && backend.as_ref().is_none_or(|s| label(s)),
+                    *quantity,
+                ) {
                     return Err(BAD);
                 }
                 Ok((hold.scope.clone().ok_or(CONFLICT)?, 0, 0))
@@ -270,7 +375,13 @@ impl BudgetBook {
             Settle {
                 reservation,
                 amount,
+                rate,
             } => {
+                if let Some(rate) = rate {
+                    if rate.converted(&self.receipts.first().ok_or(UNKNOWN)?.entry)? != *amount {
+                        return Err(BAD);
+                    }
+                }
                 let hold = self.find(reservation).ok_or(CONFLICT)?;
                 let protected = self.protected_effects.contains(reservation);
                 let closed = self
@@ -286,14 +397,35 @@ impl BudgetBook {
                 )?;
                 Ok((hold.scope.clone().ok_or(CONFLICT)?, h, s))
             }
+            Revalue {
+                invoice,
+                previous,
+                rate,
+            } => {
+                let (bill, latest, gross, credited) = self.invoice_state(invoice)?;
+                let Settle {
+                    rate: Some(original),
+                    ..
+                } = &bill.entry.command
+                else {
+                    return Err(CONFLICT);
+                };
+                let prior = match &latest.entry.command {
+                    Revalue { rate, .. } => rate,
+                    _ => original,
+                };
+                let next = rate.converted(&self.receipts.first().ok_or(UNKNOWN)?.entry)?;
+                let current = latest.entry.key == *previous
+                    && rate.currency == original.currency
+                    && rate.original == original.original;
+                let delta =
+                    policy::repricing(gross, next, credited, current, rate.period >= prior.period)
+                        .ok_or(CONFLICT)?;
+                Ok((bill.scope.clone().ok_or(CONFLICT)?, 0, delta))
+            }
             Refund { invoice, amount } => {
-                let bill = self.find(invoice).ok_or(CONFLICT)?;
-                let remaining = self
-                    .receipts
-                    .iter()
-                    .filter(|r| matches!(&r.entry.command,Refund{invoice:k,..} if k==invoice))
-                    .try_fold(bill.cost_delta, |sum, r| sum.checked_add(r.cost_delta))
-                    .ok_or(UNKNOWN)?;
+                let (bill, _, gross, credited) = self.invoice_state(invoice)?;
+                let remaining = gross.checked_sub(credited).ok_or(UNKNOWN)?;
                 let delta = policy::refund(remaining, *amount).ok_or(CONFLICT)?;
                 Ok((bill.scope.clone().ok_or(CONFLICT)?, 0, delta))
             }

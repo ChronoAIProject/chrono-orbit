@@ -59,7 +59,7 @@ pub(crate) mod improvement_tests;
 mod model;
 mod planning;
 mod policy;
-pub(crate) use policy::effect_proof;
+pub(crate) use policy::{effect_proof, journal_round};
 mod preview;
 mod reporting;
 use reporting::*;
@@ -450,26 +450,41 @@ async fn read(
     Ok(Json(workspace.snapshot(&member.subject)))
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeskQuery {
+    after: Option<String>,
+}
+
 /// Read a fresh view filtered for this member. Management data is never returned to other roles.
 #[utoipa::path(get,path="/api/v1/companies/{organization}/blueprint/desk",operation_id="getOrbitDesk",
-    params(("organization"=String, Path, description="Bound organization UUID")),
+    params(("organization"=String, Path, description="Bound organization UUID"),("after"=Option<String>, Query, description="Browser only. Wait for one change to this visible snapshot, using its cursor. Requires change streams. Proxies omit this parameter.")),
     security(("NyxIDProxy"=[]), ("BrowserSession"=[])),
-    responses((status=200,body=DeskSnapshot),(status=401,description="Sign in"),(status=404,description="Not a member"),(status=503,description="Access or data unconfirmed")))]
-// verus-boundary 0121f41d36c1e7f5c63498fa52bca01048eec86f6b98269fa6a9d3e686345952 Checks organization membership and serializes the filtered MongoDB view with cache storage disabled.
+    responses((status=200,body=DeskSnapshot),(status=400,description="Invalid cursor or proxy wait"),(status=401,description="Sign in"),(status=403,description="Access ended"),(status=404,description="Not a member"),(status=409,description="Account changed"),(status=503,description="Access or data unconfirmed")))]
+// verus-boundary ba150ffcfa14ea0fa73d8d15aa716e31d8d5a06c8388c0718e662777f947cc52 Checks organization membership and serializes the filtered MongoDB view with cache storage disabled.
 async fn read_desk(
     State(a): State<App>,
     Path(org): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<DeskQuery>,
     h: HeaderMap,
 ) -> Outcome<Json<DeskSnapshot>> {
     let m = companies::authorize(&a, &h, &Method::GET, &org, CompanyAction::Read)
         .await
         .map_err(Failure::Auth)?;
-    let view =
-        ledger(&a, &m)
-            .load()
-            .await?
-            .desk_snapshot(m.issuer, m.organization_id, m.subject, m.role);
-    Ok(Json(view))
+    if let Some(after) = q.after {
+        if !policy::readable_job(h.contains_key("x-nyxid-identity-token"), true) {
+            return Err(Failure::Auth(crate::invalid("immediate_read_required")));
+        }
+        return desk::changed(&a, &m, &h, &after).await.map(Json);
+    }
+    let w = ledger(&a, &m).load().await?;
+    Ok(Json(w.desk_snapshot(
+        m.issuer,
+        m.organization_id,
+        m.subject,
+        m.role,
+        crate::identity::now(),
+    )))
 }
 
 // verus-boundary 4771ffaa4d6ed16b67904b08fdd5a6319ab4b0d83b9a7daf26493d590a41cec7 Extracts the single header and supplies the byte shape to policy::operation_key.
@@ -651,7 +666,7 @@ async fn preview_upgrade(
     AnnualPlan,TargetGoal,MetricReading,Investment,Allocation,GoalTotal,PlanEdition,PlanEvaluation,PlanSubmission,StrategyView,
     ControlPlan,DutyChoice,DutyRule,DutyGrant,DutyRole,DutyNeed,DutyFacts,BusinessObject,ControlAction,ControlCommand,ControlView,DutyCase,DutyStep,DispositionStage,ControlBook,StopTarget,StopOrder,Emergency,Recovery,Exposure,Obligation,
     Level,Limit,BallotChoice,Holding,Assembly,Procedure,Article,Charter,Governance,Edition,Motion,Elector,ProxyVote,Ballot,Count,Minute,Resolution,ExecutionTask,Proposal,GovernanceAction,GovernanceCommand,GovernanceView,
-    DeskRequest,DeskSnapshot,DeskBook,DeskLayout,Panel,Agenda,Assignment,FollowUp,InboxNote,Activity,ActivityStep,
+    DeskRequest,DeskSnapshot,DeskBook,DeskLayout,Panel,Agenda,Assignment,FollowUp,InboxNote,DeskReview,Activity,ActivityStep,
     SoftwareView,SoftwareChange,SoftwareStep,Rollout,BuildPlan,ReleaseBaseline,BuildCheck,ReleaseMark,ReleaseIncident,HealthSample,RolloutPhase,AvailableBuild,ServiceCredit,ReleaseNotice,
     ServiceStatus,ServiceStep,ServicePeriod,ServiceEvent,CycleTerms,AccessState,
     DeliveryBook,DeliveryStep,MilestoneItem,Booking,QualityCheck,CustomerResponse,Handover,

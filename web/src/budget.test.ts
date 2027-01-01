@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { budgetAccessLost, budgetEntry, budgetOutcome, budgetRequest, EntryRejected, pendingBudget } from './budget.ts'
+import { budgetAccessLost, budgetDifferences, budgetEntry, budgetOutcome, budgetRequest, EntryRejected, pendingBudget } from './budget.ts'
 import { CompanyError } from './companies.ts'
-import type { Entry } from './budget.ts'
+import type { Book, Command, Entry } from './budget.ts'
 
 const company = {
   issuer: 'https://issuer.example', organizationId: 'one', subject: 'manager',
@@ -127,4 +127,35 @@ test('a workflow guard can change independently of the monetary revision', async
   await assert.rejects(budgetRequest(company, 202701, signal, entry,
     async () => Response.json({error:'budget_effect_pending'},{status:409})),
   (error:unknown) => error instanceof EntryRejected && error.message === 'budget_effect_pending')
+})
+
+test('a billed quote retains the original minor units and revised gross difference', () => {
+  const form = new FormData()
+  for (const [k, v] of Object.entries({ key:'bill', reservation:'r', amount:'122', currency:'USD',
+    original:'81', period:'202702', numerator:'3', denominator:'2', source:'bank' })) form.set(k, v)
+  const bill = budgetEntry(form, 202701, 'settle')
+  const rate = { original:81, currency:'USD', numerator:3, denominator:2, period:202702, source:'bank' }
+  assert.deepEqual(bill.command, { kind:'settle', reservation:'r', amount:122, rate })
+  const book: Book = { revision:0, receipts:[] }
+  function add(key: string, command: Command, costDelta = 0) {
+    book.receipts.push({ entry:{ key, command, period:202701 }, revision:++book.revision,
+      subject:company.subject, scope:null, holdDelta:0, costDelta, balance:{ held:0, spent:0, available:0 } })
+  }
+  add('offer', { kind:'quote', backend:'local', amount:60, reservation:'r' })
+  add('meter', { kind:'usage', backend:'after', unit:'unknown', quantity:8, reservation:'r' })
+  assert.equal(budgetDifferences(book).get('r'), null)
+  add('bill', bill.command, 122)
+  assert.equal(budgetDifferences(book).get('r'), 62)
+  form.set('key','revised')
+  form.set('invoice','bill')
+  form.set('previous','bill')
+  form.set('numerator','4')
+  const correction = budgetEntry(form, 202701, 'revalue')
+  assert.deepEqual(correction.command, { kind:'revalue', invoice:'bill', previous:'bill', rate:{ ...rate, numerator:4 } })
+  add('revised', correction.command, 40)
+  add('credit', { kind:'refund', invoice:'bill', amount:90 }, -90)
+  assert.equal(budgetDifferences(book).get('r'),102)
+  assert.equal(budgetOutcome(book,company.subject,correction),'confirmed')
+  form.set('denominator','0')
+  assert.throws(() => budgetEntry(form,202701,'revalue'),/invalid_budget/)
 })

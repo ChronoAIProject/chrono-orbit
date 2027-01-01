@@ -409,6 +409,7 @@ export class BlueprintError extends Error {
 export function blueprintClient(subject: string, organization: string, signal: AbortSignal, request = fetch, hosted = true) {
   const company = '/api/v1/companies/' + encodeURIComponent(organization)
   async function send<T>(path: string, body?: unknown, key?: string, root = company + '/blueprint'): Promise<T> {
+    signal.throwIfAborted()
     const headers = new Headers({
       Accept: 'application/json',
       'X-Orbit-Subject': subject,
@@ -424,20 +425,27 @@ export function blueprintClient(subject: string, organization: string, signal: A
     })
     if (!response.ok) {
       const result = await response.json().catch(() => null)
+      signal.throwIfAborted()
       throw new BlueprintError(result?.error ?? (response.status === 413 ? 'blueprint_capacity' : 'network'),
         response.status, result?.problems)
     }
-    return await response.json() as T
+    const result = await response.json() as T
+    signal.throwIfAborted()
+    return result
   }
-  async function readDesk() {
-    const data = await send<DeskSnapshot>('/desk')
+  async function readDesk(previous?:Pick<DeskSnapshot,'cursor'|'issuer'>) {
+    if(previous && !/^[\w-]{43}$/.test(previous.cursor)) throw new BlueprintError('invalid_cursor',400)
+    const data = await send<DeskSnapshot>('/desk'+(previous?'?after='+previous.cursor:''))
     if(!data.issuer || data.organizationId!==organization || data.subject!==subject || !['admin','member','viewer'].includes(data.role)
+      || (previous && data.issuer!==previous.issuer)
       || (data.role!=='admin' && (data.admin || data.activities.length || data.revision!=null))
+      || data.inbox.some(i=>i.review && (data.role!=='member' || i.review.responsible===subject || i.review.object!=='meeting-'+i.key))
       || (data.role==='viewer' && data.inbox.length)) throw new BlueprintError('account_changed',409)
+    if(previous && (!data.cursor || data.cursor===previous.cursor)) throw new BlueprintError('desk_unconfirmed',503)
     return data
   }
-  async function desk(): Promise<DeskSnapshot> {
-    const data = await readDesk()
+  async function desk(previous?:Pick<DeskSnapshot,'cursor'|'issuer'>): Promise<DeskSnapshot> {
+    const data = await readDesk(previous)
     if(!data.admin) return data
     async function scoped<T>(path:string) {
       const row = await send<T & Pick<DeskSnapshot,'issuer'|'subject'|'organizationId'>>(path,undefined,undefined,company)
@@ -458,7 +466,11 @@ export function blueprintClient(subject: string, organization: string, signal: A
       return data
     } catch (error) {
       // A 404 can mean either a missing operation or a membership change. Never reuse the prior view.
-      if(error instanceof BlueprintError && error.status===404) return readDesk()
+      if(error instanceof BlueprintError && error.status===404) {
+        const fresh=await readDesk()
+        if(fresh.issuer!==data.issuer) throw new BlueprintError('account_changed',409)
+        return fresh
+      }
       throw error
     }
   }
@@ -710,7 +722,7 @@ export type Agenda = {
   followUp:{meeting:string; author:string; at:number; ticket:string; evidence:string}|null
 }
 type DeskBook = {versions:DeskLayout[]; agenda:Agenda[]}
-type Activity = {entries:{step:string;activation:number}[];run:string;version:number;object:string;author:string;step:string;activation:number;at:number;deadline:number|null;result:boolean|null;estimateMinor:number;decisions:string[];tickets:string[];simulations:string[]}
+type Activity = {entries:{step:string;activation:number}[];run:string;agendaKey:string|null;version:number;object:string;author:string;step:string;activation:number;at:number;deadline:number|null;result:boolean|null;estimateMinor:number;decisions:string[];tickets:string[];simulations:string[]}
 type DeskChart = {
   at:number; version:number|null
   active:{nodes:{id:string;kind:string;label:string}[];edges:{id:string;kind:string;source:string;target:string;scope:string}[]}|null
@@ -737,9 +749,11 @@ function deskObservations(rows:Activity[], tickets:DeskTicket[]): DeskTicket[] {
   return matches
 }
 export type DeskSnapshot = {
-  issuer:string; chart?:DeskChart; observations?:DeskTicket[]
+  issuer:string; cursor:string; chart?:DeskChart; observations?:DeskTicket[]
   organizationId:string; subject:string; role:string; revision:number|null; layoutVersion:number|null; panels:Panel[]
-  inbox:{key:string;topic:string;due:number;escalated:boolean;closed:boolean}[]
+  inbox:{key:string;meeting:string;run:string;topic:string;due:number;escalated:boolean;closed:boolean
+    escalatedAt:number|null;followUpMeeting:string|null;ticket:string|null
+    review:{action:string;object:string;decision:string;responsible:string;canReview:boolean}|null}[]
   activities:Activity[]; admin:DeskBook|null
 }
 export type DeskRequest =

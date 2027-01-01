@@ -521,7 +521,7 @@ async fn target(
 #[utoipa::path(put,path="/api/v1/companies/{organization}/dispatches",operation_id="syncCompanyDispatch",
     security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String, Path)),request_body=DispatchCommand,
     responses((status=200,body=DispatchTicket),(status=400,description="Invalid request"),(status=401,description="Sign in"),(status=403,description="Personal administrator required"),(status=404,description="Unavailable"),(status=409,description="The step or assignment changed"),(status=503,description="Unconfirmed. Read the original ticket.")))]
-// verus-boundary 301d3b2f052c0eba3176851b463124cce9036db3c428e361b6dbc81276d31ef3 Authenticate once per request. Use the immutable creation bytes and seven-day replay bound. Terminal transitions derive only from Guild readback.
+// verus-boundary 707f34e73ad070cf23da01b8aa36cf9136873ec0021a0981d109836ec5a94acc Authenticate once. Resolve the live target after the last Guild read before sending. Use immutable creation bytes, bounded replay and Guild terminal evidence.
 pub(super) async fn sync(
     State(app): State<App>,
     headers: HeaderMap,
@@ -578,7 +578,17 @@ pub(super) async fn sync(
     guild.verify_workspace(&org, &cmd.workspace_id).await?;
     let root = format!("/v1/workspaces/{}", cmd.workspace_id);
     let items = format!("{root}/work-items");
-    if row.view.ticket.is_none() || cmd.action == DispatchAction::Start {
+    // Read the backlog first. Membership, staffing or the workflow can change
+    // while Guild is responding. Resolve the live target after that wait.
+    let starting = if cmd.action == DispatchAction::Start {
+        let path = format!("{items}/{}", row.view.ticket.as_deref().ok_or(UNKNOWN)?);
+        let item: Value = guild.get(&path).await?;
+        row.check(&item)?;
+        Some((path, item))
+    } else {
+        None
+    };
+    if row.view.ticket.is_none() || starting.is_some() {
         let resolved = target(&app, &member, &account, &cmd, &row.job).await?;
         if resolved.department_id != row.view.department_id
             || resolved.revision != row.view.department_revision
@@ -608,10 +618,7 @@ pub(super) async fn sync(
         row.view.revision = original["revision"].as_i64().ok_or(UNKNOWN)?;
         row.view = save(&store, &id, &row).await?;
     }
-    if cmd.action == DispatchAction::Start {
-        let path = format!("{items}/{}", row.view.ticket.as_deref().ok_or(UNKNOWN)?);
-        let item: Value = guild.get(&path).await?;
-        row.check(&item)?;
+    if let Some((path, item)) = starting {
         if item["status"] == "backlog" {
             let rev = item["revision"].as_i64().ok_or(UNKNOWN)?;
             let assigned =

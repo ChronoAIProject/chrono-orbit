@@ -60,7 +60,7 @@ function Cases({view,t,send}:Panel){
       const role=c.stage==='awaitApproval'?'approve':c.stage==='awaitReview'?'review':null
       const candidates=view.rules.find(r=>r.action===c.action)?.grants.filter(g=>
         view.next.some(v=>v.action===c.action&&v.object===c.item.object&&v.grant===g.key))
-      return <details key={JSON.stringify([c.action,c.item.object])} open={!!role}>
+      return <details id={'case-'+c.action+'-'+c.item.object} key={JSON.stringify([c.action,c.item.object])} open={!!role}>
         <summary>{c.action} · {c.item.object} · {c.item.amountMinor} · {t['ctlStatus_'+c.stage]}</summary>
         {c.steps.map(s=><div key={s.revision}>
           <p>#{s.revision} · v{s.edition} · {date(s.at)} · {s.actor}</p>
@@ -168,6 +168,11 @@ export function Controls({subject,org,hosted,t}:{subject:string;org:string;hoste
     }finally{if(!controller.signal.aborted)lock(false)}
   }
   useEffect(()=>{void load();return ()=>active.current?.abort()},[subject,org,hosted])
+  useEffect(()=>{
+    if(view && location.hash.startsWith('#case-')){
+      document.getElementById(location.hash.slice(1))?.scrollIntoView({block:'center'})
+    }
+  },[view])
   const send:Send=(action,need={scope:'controls'})=>{
     if(view&&!pending&&!busy)void load({key:crypto.randomUUID(),command:{action,need,expectedRevision:view.revision,edition:view.edition}})
   }

@@ -103,6 +103,7 @@ fn budget_usage_is_not_a_charge_and_overage_is_not_erased() {
                 Usage {
                     reservation: "r".into(),
                     unit: unit.into(),
+                    backend: None,
                     quantity: 45,
                 },
             ),
@@ -115,6 +116,7 @@ fn budget_usage_is_not_a_charge_and_overage_is_not_erased() {
     let invoice = Settle {
         reservation: "r".into(),
         amount: 120,
+        rate: None,
     };
     let balance = append(&mut book, entry("invoice", invoice.clone()));
     assert_eq!(
@@ -181,6 +183,7 @@ async fn budget_two_replicas_share_one_journal_and_recover_lost_receipts() {
         "bill",
         Settle {
             reservation: key_won.clone(),
+            rate: None,
             amount: 45,
         },
     );
@@ -225,4 +228,106 @@ async fn budget_two_replicas_share_one_journal_and_recover_lost_receipts() {
         assert_eq!(load(&second, &tenant.unwrap()).await.unwrap().revision, 0);
     }
     a.db.drop().await.unwrap();
+}
+
+#[test]
+fn budget_conversion_requires_consistent_evidence_and_an_unlocked_hold() {
+    let mut book = BudgetBook::default();
+    append(&mut book, opening([100; 5]));
+    append(&mut book, reserve("hold", 70));
+    let mut rate = BudgetRate {
+        period: 202702,
+        currency: "SGD".into(),
+        original: 81,
+        numerator: 3,
+        denominator: 2,
+        source: "bank-a".into(),
+    };
+    let bill = |rate: &BudgetRate| {
+        entry(
+            "bill",
+            Settle {
+                reservation: "hold".into(),
+                amount: 122,
+                rate: Some(rate.clone()),
+            },
+        )
+    };
+    book.protected_effects.push("hold".into());
+    assert_eq!(
+        book.prepare("m", &bill(&rate)).unwrap_err().1,
+        "budget_effect_pending"
+    );
+    book.protected_effects.clear();
+    for invalid in [
+        BudgetRate {
+            period: 202612,
+            ..rate.clone()
+        },
+        BudgetRate {
+            period: 202713,
+            ..rate.clone()
+        },
+        BudgetRate {
+            currency: "USD".into(),
+            ..rate.clone()
+        },
+        BudgetRate {
+            original: 9_007_199_254_740_992,
+            ..rate.clone()
+        },
+        BudgetRate {
+            source: "".into(),
+            ..rate.clone()
+        },
+        BudgetRate {
+            denominator: 0,
+            ..rate.clone()
+        },
+    ] {
+        assert!(book.prepare("m", &bill(&invalid)).is_err());
+    }
+    append(&mut book, bill(&rate));
+    assert!(book
+        .prepare(
+            "m",
+            &entry(
+                "late",
+                Quote {
+                    reservation: "hold".into(),
+                    backend: "late".into(),
+                    amount: 1
+                }
+            )
+        )
+        .is_err());
+    rate.numerator = 2;
+    for invalid in [
+        BudgetRate {
+            original: 90,
+            ..rate.clone()
+        },
+        BudgetRate {
+            currency: "EUR".into(),
+            ..rate.clone()
+        },
+        BudgetRate {
+            period: 202701,
+            ..rate.clone()
+        },
+    ] {
+        assert!(book
+            .prepare(
+                "m",
+                &entry(
+                    "rewrite",
+                    Revalue {
+                        invoice: "bill".into(),
+                        previous: "bill".into(),
+                        rate: invalid
+                    }
+                )
+            )
+            .is_err());
+    }
 }

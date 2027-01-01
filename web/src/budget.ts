@@ -3,11 +3,14 @@ import type { CompanyDetail } from './companies.ts'
 
 export type Scope = Record<'department' | 'project' | 'employee' | 'root', string>
 type Limits = Record<keyof Scope | 'company', number>
+type Rate = { currency: string; original: number; source: string; period: number; numerator: number; denominator: number }
 export type Command =
   | { kind: 'open'; currency: string; limits: Limits }
   | { kind: 'reserve'; scope: Scope; amount: number }
-  | { kind: 'usage'; reservation: string; unit: string; quantity: number }
-  | { kind: 'settle'; reservation: string; amount: number }
+  | { kind: 'quote'; reservation: string; backend: string; amount: number }
+  | { kind: 'usage'; reservation: string; unit: string; quantity: number; backend?: string }
+  | { kind: 'settle'; reservation: string; amount: number; rate?: Rate }
+  | { kind: 'revalue'; invoice: string; previous: string; rate: Rate }
   | { kind: 'refund'; invoice: string; amount: number }
 export type Entry = { key: string; period: number; command: Command }
 export type Receipt = {
@@ -43,7 +46,7 @@ export function pendingBudget(company: CompanyDetail, period: number,
     if (raw === null) return null
     const entry = JSON.parse(raw)
     if (entry?.period !== period || typeof entry?.key !== 'string' ||
-        !['open', 'reserve', 'usage', 'settle', 'refund'].includes(entry.command?.kind)) throw new Error('storage')
+        !['open', 'reserve', 'quote', 'usage', 'settle', 'revalue', 'refund'].includes(entry.command?.kind)) throw new Error('storage')
     return entry
   }
   return {
@@ -66,6 +69,14 @@ export function budgetEntry(form: FormData, period: number, kind: Command['kind'
     if (!/^[0-9]+$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw new CompanyError(400, 'invalid_budget')
     return Number(raw)
   }
+  function rate(): Rate {
+    const numerator = units('numerator'), denominator = units('denominator')
+    const billed = units('period')
+    if (!numerator || !denominator || Math.max(numerator, denominator) > 4294967295 ||
+        billed < period || billed > 999912 || billed % 100 < 1 || billed % 100 > 12) throw new CompanyError(400, 'invalid_budget')
+    return { period: billed, original: units('original'), currency: text('currency'),
+      numerator, denominator, source: text('source') }
+  }
   const key = text('key')
   switch (kind) {
     case 'open': return { key, period, command: { kind, currency: text('currency'), limits: {
@@ -75,8 +86,12 @@ export function budgetEntry(form: FormData, period: number, kind: Command['kind'
     case 'reserve': return { key, period, command: { kind, amount: units('amount'), scope: {
       department: text('department'), project: text('project'), employee: text('employee'), root: text('root'),
     } } }
-    case 'usage': return { key, period, command: { kind, reservation: text('reservation'), unit: text('unit'), quantity: units('quantity') } }
-    case 'settle': return { key, period, command: { kind, reservation: text('reservation'), amount: units('amount') } }
+    case 'quote': return { key, period, command: { kind, reservation: text('reservation'), backend: text('backend'), amount: units('amount') } }
+    case 'usage': return { key, period, command: { kind, reservation: text('reservation'), unit: text('unit'), quantity: units('quantity'),
+      ...(text('backend') ? { backend: text('backend') } : {}) } }
+    case 'settle': return { key, period, command: { kind, reservation: text('reservation'), amount: units('amount'),
+      ...(form.has('original') ? { rate: rate() } : {}) } }
+    case 'revalue': return { key, period, command: { kind, invoice: text('invoice'), previous: text('previous'), rate: rate() } }
     case 'refund': return { key, period, command: { kind, invoice: text('invoice'), amount: units('amount') } }
   }
 }
@@ -113,4 +128,28 @@ export async function budgetRequest(company: CompanyDetail, period: number, sign
       !book.receipts.every((r: Receipt, i: number) => r?.entry?.period === period && r.revision === i + 1) ||
       (entry && !matches(book.receipts[committed - 1], subject, entry))) throw new CompanyError(503, 'budget_unconfirmed')
   return book
+}
+
+// Gross invoice versus the single original quote. Never infer a price from a meter reading.
+export function budgetDifferences(book: Book) {
+  const totals = new Map<string, { quote?: number; billed?: number }>()
+  const invoices = new Map<string, string>()
+  for (const { entry: { key, command: c }, costDelta } of book.receipts) {
+    switch (c.kind) {
+      case 'reserve': totals.set(key, {}); break
+      case 'quote': totals.set(c.reservation, { quote: c.amount }); break
+      case 'settle':
+        invoices.set(key, c.reservation)
+        totals.set(c.reservation, { ...totals.get(c.reservation), billed: costDelta })
+        break
+      case 'revalue': {
+        const reservation = invoices.get(c.invoice)
+        const line = reservation && totals.get(reservation)
+        if (line && line.billed !== undefined) line.billed += costDelta
+        break
+      }
+    }
+  }
+  return new Map(Array.from(totals, ([key, v]) => [key,
+    v.billed === undefined || v.quote === undefined ? null : v.billed - v.quote] as const))
 }

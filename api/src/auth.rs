@@ -461,6 +461,62 @@ fn expected(a: &App, h: &HeaderMap, subject: Option<&str>, proxy: bool) -> Resul
         Err(ApiError(StatusCode::CONFLICT, "account_changed"))
     }
 }
+/// Start observation *before* reading the expiration to cover concurrent logout.
+/// Only the invalidation signal crosses the authentication boundary.
+// verus-boundary 855fa250e98ee55482090aeb7f8c45663eb23cdcc7088b3736a7d7cb927c668e Opens the sealed session, registers a MongoDB watch before reading its expiresAt and races that deadline against change notification. Returns only HTTP invalidation errors.
+pub(crate) async fn browser_invalidation(
+    a: &App,
+    h: &HeaderMap,
+) -> Result<impl std::future::Future<Output = ApiError> + use<>> {
+    use futures_util::TryStreamExt;
+    let session = a
+        .browser
+        .as_ref()
+        .and_then(|b| b.read::<Session>(h, "session"))
+        .ok_or(ORG_LOGIN)?;
+    let id = session.grant.ok_or(ORG_LOGIN)?;
+    let grants = a.store.grants().await.map_err(|_| ORG_DOWN)?;
+    let mut changes = grants
+        .watch()
+        .pipeline(vec![
+            doc! { "$match": { "$or": [
+                {"documentKey._id":&id},
+                {"operationType":{"$in":["invalidate","drop","rename","dropDatabase"]}}
+            ] } },
+            doc! { "$project":{"operationType":1} },
+        ])
+        .await
+        .map_err(|err| match err.kind.as_ref() {
+            mongodb::error::ErrorKind::Command(e) if e.code == 40573 => {
+                ApiError(StatusCode::SERVICE_UNAVAILABLE, "change_stream_required")
+            }
+            _ => ORG_DOWN,
+        })?;
+    let row = grants
+        .find_one(doc! {"_id":&id,"subject":session.user.subject})
+        .projection(doc! {"expiresAt":1,"_id":0})
+        .await
+        .map_err(|_| ORG_DOWN)?
+        .ok_or(ORG_LOGIN)?;
+    let expires = row
+        .get_datetime("expiresAt")
+        .map_err(|_| ORG_DOWN)?
+        .to_system_time();
+    let remaining = expires
+        .duration_since(std::time::SystemTime::now())
+        .map_err(|_| ORG_LOGIN)?;
+    let until = tokio::time::sleep(remaining);
+    Ok(async move {
+        tokio::select! {
+            _=until => ORG_LOGIN,
+            event=changes.try_next()=> match event {
+                Ok(Some(_))=>ORG_LOGIN,
+                _=>ORG_DOWN,
+            }
+        }
+    })
+}
+
 // verus-boundary 82c13aaf52827dcbca3e8abaeabecfe2241a6c4ad22adbf7115a201d7895ec89 Reads the sealed cookie, applies expected-account validation, and serializes the session summary to JSON.
 pub async fn session(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> {
     let s = a
@@ -932,7 +988,7 @@ impl CompanyAccount {
         Ok(membership(self.api.list_orgs().await)?.ok_or(DENIED)?.orgs)
     }
 
-    // verus-boundary 9d00706ca3f1d41b19209a2b6143d1a70f9ad0913b3f78c2693c2cd124346eae Checks one exact service UUID against NyxID's current per-membership credential source, applying service_role and service_access before returning only the display slug.
+    // verus-boundary d60a8536afcbc1dbbfc586addb4c3a4c9604536dcde820e3a548e3aee2d3a6fa Uses service_access for the exact active NyxID connection and service_scope for the live role and effective UUID list read after inventory.
     pub async fn service(&self, org: &str, role: &str, service: &str) -> Result<String> {
         // The inventory is scoped by the provider. It may include viewer rows with allowed=false.
         let inventory = membership(self.api.list_user_services().await)?.ok_or(MISSING)?;
@@ -960,11 +1016,24 @@ impl CompanyAccount {
         ) {
             return Err(MISSING);
         }
+        let (live_role, scope) = self.authorization(org).await?;
+        if !company_policy::service_scope(
+            live_role == role,
+            scope.is_some(),
+            scope.is_some_and(|ids| ids.contains(&item.id)),
+        ) {
+            return Err(MISSING);
+        }
         Ok(item.slug)
     }
 
-    // verus-boundary d094b0fb61c1855e06c2562bfd95c20b2ed0e0f513a1b07fcf758d07057d4353 Looks up exactly the selected organization's current membership and checks subject, revocation and known_role.
+    // verus-boundary 304f7fbc1b4a5c10596a9b5eba59c91fa200976d84da5f19c7705b0fe32a0159 Returns only the role of the currently authorized subject in this organization.
     pub async fn role(&self, org: &str) -> Result<String> {
+        Ok(self.authorization(org).await?.0)
+    }
+
+    // verus-boundary 1030dfee30178b29707452804d5952f1b2fb0aabc2d8d51599aeabaddf68dff2 Verifies current_membership and known_role on NyxID's required response fields. Preserve the effective scope from that same read, including null versus an empty list.
+    async fn authorization(&self, org: &str) -> Result<(String, Option<Vec<String>>)> {
         let member = membership(self.api.get_member_authorization(org, &self.subject).await)?
             .ok_or(MISSING)?;
         if !company_policy::current_membership(
@@ -973,7 +1042,7 @@ impl CompanyAccount {
         ) {
             return Err(MISSING);
         }
-        role(member.role)
+        Ok((role(member.role)?, member.effective_allowed_service_ids))
     }
 }
 
