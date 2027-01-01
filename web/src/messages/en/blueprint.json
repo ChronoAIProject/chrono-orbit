@@ -70,6 +70,7 @@
   "staffSnapshot": "Profile only · run unconfirmed",
   "staffBound": "Bound",
   "staffPast": "Past check",
+  "staffSource": "Latest workflow",
   "staffPending": "Unverified",
   "staffMissing": "Model not listed",
   "staffService": "Services",

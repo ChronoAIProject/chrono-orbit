@@ -70,6 +70,7 @@
   "staffSnapshot": "档案配置 · 运行待核",
   "staffBound": "已绑定",
   "staffPast": "曾核验",
+  "staffSource": "最近一次任务",
   "staffPending": "待核实",
   "staffMissing": "模型未登记",
   "staffService": "服务登记",

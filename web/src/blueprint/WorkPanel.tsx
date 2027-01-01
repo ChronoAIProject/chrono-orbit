@@ -733,8 +733,8 @@ function shortDate(at:number) {
   return new Date(at*1000).toLocaleString(undefined,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
 }
 
-function DepartmentCards({roster,selected,select,t,runs,name,detailed,home}: {
-  detailed:boolean;home:boolean
+function DepartmentCards({roster,selected,select,t,runs,name,detailed}: {
+  detailed:boolean
   roster:Roster;selected:string;select:(id:string)=>void;t:Record<string,string>;runs:FlowRun[];name:(id:string)=>string
 }) {
   return <section className="staff-tree" data-mode={detailed?'detail':'simple'} aria-label={t.deskDuties}>
@@ -742,7 +742,6 @@ function DepartmentCards({roster,selected,select,t,runs,name,detailed,home}: {
       <Building2 size={18}/><strong>{roster.company.company.name}</strong>
       <span>{roster.groups.length} {t.staffDepts}</span>
     </div>
-    {!home && detailed && roster.directory?.purpose && <p>{roster.directory.purpose}</p>}
     <div className="staff-branches">
       {roster.groups.map((g,i)=><section key={i} className="staff-unit">
         <header>
@@ -1017,7 +1016,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   const staff = roster?.groups.flatMap(g=>g.staff) ?? []
   const activeId = staff.find(p=>p.node===node)?.agentId ?? node
   const personNode = (id:string)=>staff.find(p=>p.agentId===id)?.node ?? id
-  const routes = home ? businessRoutes(views,mine,subject) : []
+  const routes = home || team ? businessRoutes(views,mine,subject) : []
   const [routeIndex, chooseRoute] = useState(0)
   const route = routes[routeIndex] ?? routes[0]
   const titleOf = (r: FlowRun) => data.versions.find(v => v.revision === r.work?.request.version)
@@ -1057,8 +1056,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   }
   const [destination, setDestination] = useState('')
   const chosen = (jobs && visible.find(r => r.id === destination)) || visible[0]
-  const path = home && route ? route.flatMap(s=>s.run ? [s.run] : []) :
-    (jobs || home) && chosen ? workPath(chosen, views, subject) : []
+  const path = route ? route.flatMap(s=>s.run ? [s.run] : []) :
+    chosen ? workPath(chosen, views, subject) : []
   const parents = new Map(mine.map(r => [r, inputRow(r, views)?.row.origin]))
   const origin = path.length ? inputRow(path[0], views) : undefined
   // Only preview a field that the current view and the original request both include.
@@ -1125,38 +1124,46 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         {settings && <details><summary><Settings2 size={16}/>{t.deskOptions}<ChevronDown size={14}/></summary><div>{settings}</div></details>}
       </div>
     </header>
-    {home && roster?.directory && <p className="desk-purpose">{roster.directory.purpose}</p>}
-    {home && route && <section className="desk-business">
+    {(home || (team && !route)) && roster?.directory && <p className="desk-purpose">{roster.directory.purpose}</p>}
+    {route && <section className="desk-business" data-compact={team && !detailed || undefined}>
       <header>
         <h2><Route size={18}/>{t.deskBusiness}</h2>
+        {team && roster?.directory && <span className="desk-mission">{roster.directory.purpose}</span>}
         {routes.length>1 && <select aria-label={t.deskBusiness} value={routes.indexOf(route)} onChange={e=>chooseRoute(Number(e.target.value))}>
           {routes.map((p,i)=><option key={i} value={i}>{p.map(s=>s.spec.label).join(' → ')}</option>)}
         </select>}
-        <button type="button" onClick={()=>openPage('team')}><Users size={15}/>{t.deskDuties}<ArrowUpRight size={15}/></button>
+        {team ? <button type="button" onClick={()=>openPage('home')}>{t.deskHome}<ArrowUpRight size={15}/></button> :
+          <button type="button" onClick={()=>openPage('team')}><Users size={15}/>{t.deskDuties}<ArrowUpRight size={15}/></button>}
       </header>
       <div className="desk-process">
         <div className="desk-material">
           <Layers3 size={21}/>
-          <small>{t.deskProcessInput}</small>
+          <small>{team && route[0].run ? t.staffSource : t.deskProcessInput}</small>
           <button type="button" onClick={()=>select(route[0].view.key)}>{route[0].view.object.label}<ArrowUpRight size={14}/></button>
-          <small>{t.deskRecords} · {route[0].view.rows.length}</small>
+          {team && route[0].run ? recordLink(route[0].view,route[0].run.work!.request.source,t.deskSource,true) :
+            <small>{t.deskRecords} · {route[0].view.rows.length}</small>}
         </div>
         {route.map(({spec,run,task,output,workflow},i)=>{
           const a = run?.work?.artifact
           const target = views.find(v=>v.object.key===spec.output && v.rows.some(r=>r.origin===run && r.id===a?.id))
-          return <div className="desk-step" key={i}>
+          return <div className="desk-step" key={i} data-related={!!node && (node===spec.role ||
+            a?.holder===activeId || a?.reviewer===activeId) || undefined}>
             <ArrowRight size={18}/>
             <div>
-              <header><h3><b>{i+1}</b>{spec.label}</h3>{roleLink(spec.role)}</header>
-              <p>{task && workflow ? String(task.goal) : t.studioUnbound}</p>
-              <div className="desk-output"><FileText size={14}/>{t.deskProduces} · {output?.label ?? spec.output}
+              <header><h3><b>{i+1}</b>{spec.label}</h3>
+                {team && !detailed ? <span className="desk-step-result"><FileText size={14}/>
+                  {a && target ? recordLink(target,a.id,target.object.label,true) : output?.label ?? spec.output}</span> :
+                  roleLink(spec.role)}
+              </header>
+              {(home || detailed || !task || !workflow) && <p>{task && workflow ? String(task.goal) : t.studioUnbound}</p>}
+              {(home || detailed) && <div className="desk-output"><FileText size={14}/>{t.deskProduces} · {output?.label ?? spec.output}
                 {a && target && recordLink(target,a.id,t.deskRead,true)}
-              </div>
+              </div>}
               {run ? <div className="desk-actors">
                 {a ? <>
-                  <button type="button" onClick={()=>{openPage('team');highlight(personNode(a.holder))}}><Portrait label={name(personNode(a.holder))}/>{name(personNode(a.holder))}<small>{t.deskOwner}</small></button>
+                  <button type="button" aria-pressed={team && activeId===a.holder} onClick={()=>{if (home) openPage('team');highlight(activeId===a.holder?'':personNode(a.holder))}}><Portrait label={name(personNode(a.holder))}/>{name(personNode(a.holder))}<small>{t.deskOwner}</small></button>
                   <ArrowRight size={14}/>
-                  <button type="button" onClick={()=>{openPage('team');highlight(personNode(a.reviewer))}}><Portrait label={name(personNode(a.reviewer))}/>{name(personNode(a.reviewer))}<small>{t.deskReview}</small></button>
+                  <button type="button" aria-pressed={team && activeId===a.reviewer} onClick={()=>{if (home) openPage('team');highlight(activeId===a.reviewer?'':personNode(a.reviewer))}}><Portrait label={name(personNode(a.reviewer))}/>{name(personNode(a.reviewer))}<small>{t.deskReview}</small></button>
                 </> : <span>{run.result==null ? t.workPending : t.workStopped}</span>}
                 <button type="button" onClick={()=>{setDestination(run.id);openPage('jobs');setJump(run.id)}}>{t.deskOpen}<ChevronRight size={14}/></button>
               </div> : <small>{t.deskNoRun}</small>}
@@ -1164,10 +1171,10 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           </div>
         })}
       </div>
-      {preview && <p className="desk-preview" dir="auto">{preview}</p>}
-      {route[0].run && <footer><Clock3 size={14}/>{t.deskRunNote}
+      {home && preview && <p className="desk-preview" dir="auto">{preview}</p>}
+      {route[0].run && (home || detailed) && <footer><Clock3 size={14}/>{t.deskRunNote}
         {route[0].run.trace[0] && <time>{new Date(route[0].run.trace[0].at*1000).toLocaleString()}</time>}
-        {recordLink(route[0].view,route[0].run.work!.request.source,t.deskSource,true)}
+        {home && recordLink(route[0].view,route[0].run.work!.request.source,t.deskSource,true)}
       </footer>}
     </section>}
     {home && <div className="desk-stats">
@@ -1207,10 +1214,10 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       <input type="search" aria-label={t.deskSearch} placeholder={t.deskSearch} value={query} onChange={e=>search(e.target.value)}/>
       {stats.map(({key,label})=><button key={key} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{label} · {taskCount(key)}</button>)}
     </div>}
-    {((home && !route) || jobs) && !!path.length && <section className="desk-handoff">
+    {(((home || team) && !route) || jobs) && !!path.length && <section className="desk-handoff">
       <header>
         <h2><Route size={17}/>{t.deskPath}</h2>
-        {home ? <button type="button" className="desk-more" onClick={()=>{setDestination(chosen.id); openPage('jobs')}}>
+        {!jobs ? <button type="button" className="desk-more" onClick={()=>{setDestination(chosen.id); openPage('jobs')}}>
           {t.deskAllActivity}<ArrowUpRight size={15}/></button> :
         <select aria-label={t.deskTraceJob} value={chosen.id} onChange={e=>setDestination(e.target.value)}>
           {visible.map(r => <option key={r.id} value={r.id}>{titleOf(r)} · {r.id.slice(-6)}</option>)}
@@ -1228,7 +1235,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           return <div key={r.id} className="desk-hop">
             <ArrowRight size={18}/>
             <button type="button" className={'is-'+workState(r)} onClick={()=>{
-              if (home) { setDestination(chosen.id); openPage('jobs') }
+              if (!jobs) { setDestination(chosen.id); openPage('jobs') }
               else if (!visible.includes(r)) { search(''); setFilter('all') }
               setJump(r.id)
             }}>
@@ -1244,7 +1251,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     {home && current && <header className="staff-toolbar">
       <h2><Network size={17}/>{t.deskTeam}</h2><ChartMode t={chartCopy} detailed={detailed} change={setDetailed}/>
     </header>}
-    {!!roster?.groups.length && <DepartmentCards roster={roster} selected={node} name={name} runs={mine} t={t} detailed={detailed} home={home}
+    {!!roster?.groups.length && <DepartmentCards roster={roster} selected={node} name={name} runs={mine} t={t} detailed={detailed}
       select={id=>{
         if (home) openPage('team')
         highlight(node===id ? '' : id)
@@ -1256,15 +1263,14 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
               <span>{t.deskOwner} {mine.filter(r=>r.work?.artifact?.holder===activeId).length} · {t.deskReview} {mine.filter(r=>r.work?.artifact?.reviewer===activeId).length}</span>}
             <button onClick={()=>highlight('')}>{t.deskClear}</button>
           </div>}
-      <details className="bp-studio-chart" ref={map} open={(home || team) && !staff.length &&
-        (!current || company?.role!=='admin' || !!roster || !!recordsUnavailable)}
+      <details className="bp-studio-chart" ref={map} key={home || team ? 'organization' : page} open={home || team}
         onToggle={e=>{if (e.target===e.currentTarget) setMapOpen(e.currentTarget.open)}}>
         <summary><Network size={17}/>{staff.length ? t.staffRelations : chartCopy.chartMap}{chart?.version && <small>v{chart.version}</small>}<ChevronDown size={16}/></summary>
         {chart && current ? <>
-          {team && company ? <TeamMap key={chart.revision + '-' + chart.at} chart={chart} company={company}
+          {(team || home) && company ? <TeamMap key={chart.revision + '-' + chart.at} chart={chart} company={company}
             roles={roles} roster={roster?.people ?? new Map()} detailed={detailed}
             compare={mapOpen}
-            t={t} node={node} select={id=>highlight(node === id ? '' : id)} chartCopy={chartCopy} accessFailed={accessFailed}/> :
+            t={t} node={node} select={id=>{if (home) openPage('team'); highlight(node === id ? '' : id)}} chartCopy={chartCopy} accessFailed={accessFailed}/> :
           <ChartMap chart={current} roles={roles} roster={roster?.people} detailed={detailed} t={chartCopy} selected={node} select={id=>{
             if (home) openPage('team')
             highlight(node === id ? '' : id)
