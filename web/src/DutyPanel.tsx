@@ -2,16 +2,16 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { CompanyError } from './companies'
 import type { CompanyDetail } from './companies'
-import type { StaffingAction, StaffingView } from './staffing'
+import type { StaffingAction, StaffingView, StaffingCommand } from './staffing'
 import { categories, handover, inventory } from './duty'
 import type { Handover, DutyOrder } from './duty'
 
 type Props = {
   company: CompanyDetail; view: StaffingView; t: Record<string, string>
-  save: (change: StaffingAction) => void; reload: () => void
+  save: (change: StaffingAction) => void; reload: () => void; replay: (command: StaffingCommand) => void
 }
 
-export function DutyPanel({ company, view, t, save, reload }: Props) {
+export function DutyPanel({ company, view, t, save, reload, replay }: Props) {
   const { duty, appointments } = view
   const open = appointments.filter(a => a.until === null)
   const existing = new Set(open.map(a => a.agentId))
@@ -66,6 +66,9 @@ export function DutyPanel({ company, view, t, save, reload }: Props) {
       if (!controller.signal.aborted) { active.current = null; setBusy(false) }
     }
   }
+  const previous = view.history.find(({ input }) => input.change.kind === 'duty' &&
+    input.change.order.kind === 'stopOffers' && input.change.order.case === result?.case &&
+    input.change.order.guildRevision === result.guildRevision)?.input
   return <fieldset className="staff-summary duty-panel" disabled={busy} aria-busy={busy}>
     {!appointments.length && <p>{t.dutyEmpty}</p>}
     {choices.length > 0 && <label className="chart-entry">{t.dutyWho}
@@ -140,8 +143,19 @@ export function DutyPanel({ company, view, t, save, reload }: Props) {
         <strong>{t.dutyPending} {result.waiting} · {t.dutyGuildKeys} {result.guildKeys}</strong>
         <p>{result.guildDisabled ? t.dutyGuildOff : t.dutyGuildOn} · {result.localKeyClosed ? t.dutyLocalOff : t.dutyLocalOn}</p>
         <p>{t.duty_work} · {result.openWork.join(', ') || '—'}</p>
+        <p>{t.dutyActiveRuns} · {result.activeRuns ?? '—'} · Guild #{result.guildRevision}</p>
         <p>{t.duty_run} · {result.runs.join(', ') || '—'}</p>
         <p>{t.dutyUnresolved} · {result.unresolved.map(k => t['duty_' + k] ?? k).join(', ')}</p>
+        {!c.appointment && !result.guildDisabled && duty.departed.includes(c.agentId) &&
+          <details className="duty-stop">
+            <summary>{t.dutyStop}</summary>
+            <p>{t.dutyStopHint}</p>
+            {previous ? previous.subject === company.subject
+              ? <button type="button" className="company-link" onClick={() => replay(previous)}>{t.dutyStopReplay}</button>
+              : <p>{t.dutyStopOther}</p>
+              : <button type="button" className="company-link employee-revoke" onClick={() =>
+                send({ kind: 'stopOffers', case: c.id, guildRevision: result.guildRevision })}>{t.dutyStopConfirm}</button>}
+          </details>}
       </div>}
       {c.items.map((row, item) => <article key={item + ':' + row.recipient}>
         <strong>{t['duty_' + row.category]} · {row.reference ?? t.dutyNeeds}</strong>

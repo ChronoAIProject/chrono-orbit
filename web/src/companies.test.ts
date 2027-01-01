@@ -407,7 +407,7 @@ test('staff decisions use a fixed workspace, request, revision and exact scope',
 test('handover checks never accept a different case, stale roster or missing external results', async () => {
   const v = { issuer, subject, organizationId: a, workspaceId: employee.workspaceId, revision: 6,
     case: requestId, agentId: employee.agentId, state: 'pending', unresolved: ['externalVerification'],
-    guildDisabled: false, guildKeys: 1, localKeyClosed: false, openWork: [], runs: [], waiting: 8 }
+    guildRevision: 4, activeRuns: 1, guildDisabled: false, guildKeys: 1, localKeyClosed: false, openWork: [], runs: [], waiting: 8 }
   const view = await handover(data, employee.workspaceId, requestId, 6, signal, async (url, init) => {
     assert.equal(init.method, 'GET')
     assert.equal(url, '/api/v1/companies/' + a + '/workspaces/' + employee.workspaceId + '/staffing/handover?case=' + requestId)
@@ -415,7 +415,7 @@ test('handover checks never accept a different case, stale roster or missing ext
   })
   assert.deepEqual(view, v)
   for (const mismatch of [{ case: b }, { revision: 7 }, { workspaceId: b }, { organizationId: b },
-    { subject: b }, { state: 'cleared' }, { unresolved: null }]) {
+    { subject: b }, { state: 'cleared' }, { guildRevision: 0 }, { activeRuns: -1 }, { unresolved: null }]) {
     await assert.rejects(handover(data, employee.workspaceId, requestId, 6, signal, async () => Response.json({ ...v, ...mismatch })), /staffing_unconfirmed/)
   }
   assert.deepEqual(inventory('asset one\nwork ID 2'), [{ category: 'asset', reference: 'one' }, { category: 'work', reference: 'ID 2' }])

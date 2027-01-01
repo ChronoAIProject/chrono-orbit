@@ -60,7 +60,7 @@ impl Calendar {
 }
 
 impl FlowBook {
-    // verus-boundary 3d1f9b6f260436e863b7022ad7005723966bb72de4f412bacf18d5f68d587cf6 mechanical: projects the earliest pending schedule or active deadline into the MongoDB wakeAt field.
+    // verus-boundary 39bc139e84e5f8614dd3766fecb5eb8d54b759c4cffa42bb32e324f28d0f7462 mechanical: projects the earliest pending schedule or active deadline into the MongoDB wakeAt field.
     pub(super) fn next_due(&self) -> Option<u64> {
         let starts = self
             .schedules
@@ -72,12 +72,15 @@ impl FlowBook {
             .iter()
             .filter(|r| r.paused.is_empty())
             .filter_map(|r| r.deadline);
-        starts.chain(deadlines).min()
+        starts.chain(deadlines).chain(self.desk.agenda_due()).min()
     }
-    // verus-boundary 6eb96061ed7b10d1bfb8f3a3d212203a9a4abd82cfa7d713a9040ec557780fb4 Maps a due UTC instant to the stored run or schedule selected by policy::time_due.
+    // verus-boundary ceda03c43f20161c013ae78d14d38da59fdd7e792668c27226fe5bb5d07f0dd9 Maps a due UTC instant to the stored run or schedule selected by policy::time_due.
     fn fire(&mut self, due: u64, at: u64, revision: i64) -> Outcome<Receipt> {
         if !policy::time_due(self.next_due() == Some(due), due, at) {
             return Err(Failure::Conflict("clock_changed"));
+        }
+        if let Some(receipt) = self.desk.escalate(due, at, revision) {
+            return Ok(receipt);
         }
         let run = if let Some(run) = self
             .runs

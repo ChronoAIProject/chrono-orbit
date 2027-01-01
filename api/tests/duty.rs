@@ -3,6 +3,131 @@ use super::staffing::{approve, cmd, hire, onboard, setup, trial, uuid, write};
 use super::*;
 use chrono::{DateTime, Utc};
 
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn duty_exit_racing_resume_never_restores_a_departed_worker() {
+    let (_n, _g, app, other, h, p, _) = setup().await;
+    let second = login(&other, FOUNDER).await;
+    pair(&app, &h, &p).await;
+    write(
+        &app,
+        &h,
+        &p,
+        7,
+        order(json!({"kind":"suspend","agentId":PEER})),
+        200,
+    )
+    .await;
+    let exit = order(json!({"kind":"exit","agentId":PEER,"items":[]}));
+    let resume = order(json!({"kind":"resume","agentId":PEER}));
+    let mut old = cmd(8, resume.clone());
+    old["requestId"] = json!(uuid(96));
+    let (left, right) = futures_util::future::join(
+        call(&app, M::PUT, &p, h.clone(), cmd(8, exit.clone())),
+        call(&other, M::PUT, &p, second.clone(), old.clone()),
+    )
+    .await;
+    let mut codes = [left.0.as_u16(), right.0.as_u16()];
+    codes.sort();
+    assert_eq!(codes, [200, 409]);
+    let revision = if right.0 == StatusCode::OK {
+        write(&app, &h, &p, 9, exit, 200).await;
+        assert_eq!(expect(&other, M::PUT, &p, &second, old, 200).await, right.2);
+        10
+    } else {
+        expect(&other, M::PUT, &p, &second, old, 409).await;
+        9
+    };
+    write(&app, &h, &p, revision, resume, 409).await;
+    let view = expect(&other, M::GET, &p, &second, Value::Null, 200).await;
+    assert_eq!(view["revision"], revision);
+    assert_eq!(view["duty"]["departed"], json!([PEER]));
+    assert!(view["appointments"][0]["until"].is_number());
+    assert!(view["appointments"][1]["until"].is_null());
+    assert_eq!(view["duty"]["cases"].as_array().unwrap().len(), 1);
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn duty_stop_requires_personal_exit_and_reconciles_an_uncertain_patch() {
+    let (_n, _g, app, other, h, p, shared) = setup().await;
+    let second = login(&other, FOUNDER).await;
+    pair(&app, &h, &p).await;
+    let stop =
+        |n: i64, r: i64| order(json!({"kind":"stopOffers","case":uuid(n),"guildRevision":r}));
+    write(
+        &app,
+        &h,
+        &p,
+        7,
+        order(json!({"kind":"transfer","appointment":uuid(6),"items":[]})),
+        200,
+    )
+    .await;
+    write(&app, &h, &p, 8, stop(8, 4), 409).await;
+    write(
+        &app,
+        &h,
+        &p,
+        8,
+        order(json!({"kind":"suspend","agentId":PEER})),
+        200,
+    )
+    .await;
+    let exit = order(json!({"kind":"exit","agentId":PEER,"items":[]}));
+    let resume = order(json!({"kind":"resume","agentId":PEER}));
+    write(&app, &h, &p, 9, exit, 200).await;
+    let mut stale = cmd(9, resume.clone());
+    stale["requestId"] = json!(uuid(400));
+    expect(&other, M::PUT, &p, &second, stale, 409).await;
+    write(&app, &h, &p, 10, resume, 409).await;
+    let audit = format!("{p}/handover?case={}", uuid(10));
+    let status = expect(&app, M::GET, &audit, &h, Value::Null, 200).await;
+    assert_eq!(status["guildRevision"], 4);
+    assert_eq!(status["activeRuns"], 1);
+    write(
+        &app,
+        &proxy(FOUNDER, "account:read"),
+        &p,
+        10,
+        stop(10, 4),
+        403,
+    )
+    .await;
+    write(&app, &h, &p, 10, stop(10, 3), 409).await;
+    assert_eq!(shared.lock().unwrap().stops, 0);
+    shared.lock().unwrap().lose_readback = true;
+    write(&app, &h, &p, 10, stop(10, 4), 503).await;
+    let result = write(&other, &second, &p, 10, stop(10, 4), 200).await;
+    assert_eq!(result["revision"], 11);
+    assert_eq!(shared.lock().unwrap().stops, 1);
+    let status = expect(&app, M::GET, &audit, &h, Value::Null, 200).await;
+    assert_eq!(status["guildDisabled"], true);
+    assert_eq!(status["activeRuns"], 1);
+    assert!(status["unresolved"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("run")));
+    write(
+        &app,
+        &proxy(FOUNDER, "account:read"),
+        &p,
+        10,
+        stop(10, 4),
+        403,
+    )
+    .await;
+    {
+        let mut state = shared.lock().unwrap();
+        state.off = false;
+        state.agent_rev = 6;
+    }
+    write(&app, &h, &p, 10, stop(10, 4), 409).await;
+    assert_eq!(shared.lock().unwrap().stops, 1);
+    app.store.db.drop().await.unwrap();
+}
+
 fn order(v: Value) -> Value {
     json!({"kind":"duty","order":v})
 }

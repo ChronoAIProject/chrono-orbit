@@ -10,6 +10,10 @@ pub(super) struct State {
     patches: usize,
     paused: bool,
     pub(super) offline: bool,
+    pub(super) off: bool,
+    pub(super) agent_rev: i64,
+    pub(super) stops: usize,
+    pub(super) lose_readback: bool,
     drop_first: bool,
     writes: Vec<(String, Value)>,
 }
@@ -93,6 +97,8 @@ async fn with_work(state: Shared, routes: Router) -> MockServer {
     let post = state.clone();
     let one = state.clone();
     let staff = state.clone();
+    let observe = state.clone();
+    let stop = state.clone();
     let work = state.clone();
     let departments = get(move |q: Params| {
         let items = list
@@ -144,9 +150,26 @@ async fn with_work(state: Shared, routes: Router) -> MockServer {
         .route("/v1/me", me)
         .route("/v1/workspaces/{workspace}", workspace)
         .route("/v1/workspaces/{workspace}/agents", agents)
-        .route("/v1/workspaces/{workspace}/agents/{id}",get(|Path((_,id)):Path<(String,String)>|async move{
-          Json(json!({"id":id,"owner":{"type":"workspace"},"enabled":true,"state":"active","revision":4,
-            "skills":[{"name":"review","version":"1"}]}))
+        .route("/v1/workspaces/{workspace}/agents/{id}",get(move |Path((_,id)):Path<(String,String)>| {
+           let mut s=observe.lock().unwrap();
+           let unavailable=s.off && std::mem::take(&mut s.lose_readback);
+           let rev=if id==PEER{s.agent_rev.max(4)}else{4};
+           let enabled=id!=PEER || !s.off;
+           async move{ (if unavailable{StatusCode::SERVICE_UNAVAILABLE}else{StatusCode::OK},
+             Json(json!({"id":id,"owner":{"type":"workspace"},"enabled":enabled,"state":"active","revision":rev,
+              "active_runs":1,"skills":[{"name":"review","version":"1"}]}))) }
+        }).patch(move|Path((ws,id)):Path<(String,String)>,h:HeaderMap,Json(body):Json<Value>| {
+          assert_eq!(ws,WS);
+          assert_eq!(id,PEER);
+          assert_eq!(h["If-Match"],"\"4\"");
+          assert!(h["Idempotency-Key"].to_str().unwrap().contains(&super::staffing::uuid(11)));
+          assert_eq!(body,json!({"enabled":false}));
+          let mut s=stop.lock().unwrap();
+          assert!(!s.off);
+          s.off=true;
+          s.agent_rev=5;
+          s.stops+=1;
+          async move{(StatusCode::SERVICE_UNAVAILABLE,Json(json!({})))}
         }))
         .route("/v1/workspaces/{workspace}/departments", departments)
         .route("/v1/workspaces/{workspace}/departments/{id}", detail)

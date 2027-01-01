@@ -11,6 +11,7 @@ export type DutyOrder =
   | { kind: 'suspend' | 'resume'; agentId: string }
   | { kind: 'exit'; agentId: string; items: Entry[] }
   | { kind: 'transfer'; appointment: string; items: Entry[] }
+  | { kind: 'stopOffers'; case: string; guildRevision: number }
   | { kind: 'assign'; case: string; item: number; recipient: string }
   | { kind: 'accept'; case: string; item: number; evidence: string }
 type Item = {
@@ -26,7 +27,7 @@ export type DutyBook = {
 export type Handover = {
   organizationId: string; issuer: string; subject: string; workspaceId: string; agentId: string; revision: number; case: string
   state: 'pending' | 'accepted'; waiting: number; openWork: string[]; runs: string[]
-  guildDisabled: boolean; guildKeys: number; localKeyClosed: boolean; unresolved: string[]
+  guildRevision: number; activeRuns: number | null; guildDisabled: boolean; guildKeys: number; localKeyClosed: boolean; unresolved: string[]
 }
 export function inventory(value: string): Entry[] {
   return value.split(/\r?\n/).map(v => v.trim()).filter(Boolean).map(line => {
@@ -42,6 +43,8 @@ export async function handover(company: CompanyDetail, workspace: string, id: st
   if (v?.issuer !== company.issuer || v.subject !== company.subject || v.organizationId !== company.organizationId ||
     v.workspaceId !== workspace || v.case !== id || v.revision !== revision || !['pending', 'accepted'].includes(v.state) ||
     !Array.isArray(v.unresolved) || !Array.isArray(v.openWork) || !Array.isArray(v.runs) ||
+    !Number.isSafeInteger(v.guildRevision) || v.guildRevision < 1 ||
+    (v.activeRuns !== null && (!Number.isSafeInteger(v.activeRuns) || v.activeRuns < 0)) ||
     !Number.isSafeInteger(v.waiting) || !Number.isSafeInteger(v.guildKeys) || typeof v.localKeyClosed !== 'boolean' ||
     typeof v.guildDisabled !== 'boolean') throw new CompanyError(503, 'staffing_unconfirmed')
   return v

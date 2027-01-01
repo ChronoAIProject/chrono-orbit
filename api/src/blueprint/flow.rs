@@ -1,5 +1,6 @@
 use super::{
     decision::DecisionTable,
+    desk::{DeskBook, DeskRequest},
     effect::{EffectIntent, EffectRequest},
     execution::*,
     model::{identifier, instance_id, issue, keys, label},
@@ -15,6 +16,8 @@ use utoipa::ToSchema;
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FlowBook {
+    #[serde(default)]
+    pub desk: DeskBook,
     #[serde(default)]
     pub effects: Vec<EffectIntent>,
     pub versions: Vec<FlowVersion>,
@@ -157,6 +160,9 @@ pub enum Action {
     rename_all_fields = "camelCase"
 )]
 pub enum FlowAction {
+    Desk {
+        request: DeskRequest,
+    },
     Effect {
         request: EffectRequest,
     },
@@ -486,7 +492,7 @@ impl FlowBook {
         }
         Ok(g)
     }
-    // verus-boundary 666c21cce56f24027f08d0893cbfd9f2a7c0cb6cd7b0b0eddefcba1bc1d84001 Decodes the action and extracts revision, input and sequence facts for policy::can_publish, policy::daily_allowed, policy::accept_trigger and the pinned interpreter.
+    // verus-boundary c163c629951b1c5a107fe0978045dab819141ef8bf49717a34256fcff267a1a4 Decodes the action and extracts revision, input and sequence facts for policy::can_publish, policy::daily_allowed, policy::accept_trigger and the pinned interpreter.
     pub(super) fn change(
         &mut self,
         author: &str,
@@ -496,6 +502,7 @@ impl FlowBook {
     ) -> Outcome<()> {
         let revision = receipt.revision;
         match action {
+            FlowAction::Desk { request } => self.desk_change(author, request, receipt, now)?,
             FlowAction::Effect { request } => self.effect_request(author, request, receipt, now)?,
             FlowAction::Save { base, graph } => {
                 graph.validate_flow(&self.versions)?;

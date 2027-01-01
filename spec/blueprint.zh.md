@@ -230,3 +230,36 @@ verify.blueprint 覆盖 decision_range、decision_hit、decision_leader、decisi
 | #38.5 | openchrono:verify、openchrono:ship-change | blueprint_effects_discovered 经 NyxID OpenAPI 发现，在两个入口交换写入、重放、读回，验证越权、跨租户、过期和伪造回执拒绝。真实 NyxID、实际服务回执、生产与落地仍缺 |
 
 verify.blueprint 覆盖 effect_intent、effect_claim、effect_fence、effect_send、effect_compensate、effect_proof、effect_step、effect_replay、effect_authority、delivery_ready。BSON、公司身份、时钟、服务查询和消息映射是行为测试边界。两端通过同一命令和读模型访问，无额外守护进程。
+
+## 公司驾驶台与会议台账（#39）
+
+负责人从议题追查哪次执行在等谁。最小反例是同一个运行已进入下一步，却把上一步的受派人标成当前执行人。按原运行的进入记录核对派发键、步骤和次数，分别标明 Orbit 记录时刻和 Guild 观察时刻。未观察的工单保持未知。
+
+```text
+成员 -> /zh/blueprint?organization=<UUID>&desk=1 或 getOrbitDesk
+     -> CompanyAction::Read -> 当次组织身份 + 最新发布布局
+        + viewer -> 无议题
+        + member -> 仅本人明确获派的议题标题、期限和状态
+        + admin  -> 台账及流程活动
+           -> 组织图面板读取 getCompanyChart 的 active
+           -> 详情、日历、负载读取 getCompanyDispatches 的 tickets
+管理员 -> 蓝图内的公司驾驶台，或 commitOrbitBlueprint
+     -> flow / desk -> design(base) -> release(draft)
+                   -> propose(key) -> resolve(决定、跟进人、期限、流程版本、输入)
+                      -> 同一次版本写入产生原运行和待派键
+                         + 到期未核销 -> #35 时钟记录升级
+                         + #36 核验完成且流程成功 -> 后续会议 close
+                         + 尚未确认、撤权或流程失败 -> 拒绝核销
+```
+
+依照 chrono-kameo-es 的订单演练，受理、恢复读回和实际送达分别核证。修改沿用蓝图带回执的条件写入。议题编号唯一，原请求同参重放回读原结果。活动读取不另建副本或轮询。组织图与派发接口按 4b8d344 的公开合同独立鉴权，由调用方对齐签发方、组织与主体。它们是分别观察的快照，不能推断同一时点或授予权限。派发只读取等待类型，旧记录没有 observedAt 时不展示推测状态。可核销依据来自服务端写入的原派发完成报告，客户端不能代填。
+
+| 验收 | 技能和方法 | 证据与边界 |
+| --- | --- | --- |
+| #39.1 | prd-development、app-frameworks、openchrono:architect | 十个面板可调整顺序与显隐。published_layout 与 blueprint_desk_rebuilds 验证重复面板、旧头、草稿隔离、同一页面 v4 到 v8。组织图和工单按公开合同回放，尚缺联合环境读回 |
+| #39.2 | openchrono:implement、openchrono:verify | meeting_requires_exact_work 检查重复议决、到期升级、拒单、同会核销、合成完成与后续会议核销。议题及活动双向定位。真实工单派发和通知送达待验 |
+| #39.3 | openchrono:interrogate、openchrono:verify | blueprint_desk_rebuilds 在会话和代理上比对 admin、member、viewer，检查越权写、过期与跨组织。管理员不能证明经理身份。未接经理授权、Guild 个人收件箱及失权即时断流 |
+| #39.4 | openchrono:implement、openchrono:verify | 合成演练、管理者预测、流程估算分栏，实付缺少同单结算依据时显示未知。Chrome 回放断网隐藏详情、保留版本、重新查权后重建。缺跨服务实付和持续订阅证据 |
+| #39.5 | openchrono:verify、openchrono:ship-change | 从 NyxID OpenAPI 发现 getOrbitDesk，真实 MongoDB 副本集与合成身份比对双端同一响应。打包网页回放三种角色与 404 清屏。真实身份、Guild、生产和落地仍待核 |
+
+verify.blueprint 覆盖 desk_design、desk_access、agenda_resolution、agenda_job、agenda_escalate 和 agenda_close。成员身份、时钟、历史记录映射、存储与服务端核验是外部前提。旧工作区缺 desk 时按空台账读取。

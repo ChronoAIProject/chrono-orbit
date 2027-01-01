@@ -164,7 +164,7 @@ export function StaffingPanel({ company, t, reload }: Props) {
       </section>}
       <details className="duty-details">
         <summary>{t.dutyTitle}</summary>
-        <DutyPanel key={view.workspaceId} company={company} view={view} t={t} save={save} reload={reload} />
+        <DutyPanel key={view.workspaceId} company={company} view={view} t={t} save={save} reload={reload} replay={input => void run(input)} />
       </details>
       <details><summary>{t.staffHistory}</summary>{view.history.map(({ input, receipt }) => <p key={receipt.requestId}>
         #{receipt.revision} · {date(receipt.at)} · {input.change.kind === 'duty' ? input.change.order.kind : input.change.kind} · <code>{input.subject}</code> · <code>{receipt.requestId}</code>

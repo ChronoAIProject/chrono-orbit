@@ -86,8 +86,8 @@ export class BlueprintError extends Error {
 }
 
 export function blueprintClient(subject: string, organization: string, signal: AbortSignal, request = fetch, hosted = true) {
-  const root = '/api/v1/companies/' + encodeURIComponent(organization) + '/blueprint'
-  async function send<T>(path: string, body?: unknown, key?: string): Promise<T> {
+  const company = '/api/v1/companies/' + encodeURIComponent(organization)
+  async function send<T>(path: string, body?: unknown, key?: string, root = company + '/blueprint'): Promise<T> {
     const headers = new Headers({
       Accept: 'application/json',
       'X-Orbit-Subject': subject,
@@ -108,8 +108,42 @@ export function blueprintClient(subject: string, organization: string, signal: A
     }
     return await response.json() as T
   }
+  async function readDesk() {
+    const data = await send<DeskSnapshot>('/desk')
+    if(!data.issuer || data.organizationId!==organization || data.subject!==subject || !['admin','member','viewer'].includes(data.role)
+      || (data.role!=='admin' && (data.admin || data.activities.length || data.revision!=null))
+      || (data.role==='viewer' && data.inbox.length)) throw new BlueprintError('account_changed',409)
+    return data
+  }
+  async function desk(): Promise<DeskSnapshot> {
+    const data = await readDesk()
+    if(!data.admin) return data
+    async function scoped<T>(path:string) {
+      const row = await send<T & Pick<DeskSnapshot,'issuer'|'subject'|'organizationId'>>(path,undefined,undefined,company)
+      if(row.issuer!==data.issuer || row.subject!==subject || row.organizationId!==organization)
+        throw new BlueprintError('account_changed',409)
+      return row
+    }
+    try {
+      if(data.panels.includes('organization')) {
+        const {at,version,active} = await scoped<DeskChart>('/chart')
+        if(!Number.isSafeInteger(at) || (version===null)!==(active===null)) throw new BlueprintError('chart_unconfirmed',503)
+        data.chart = {at,version,active}
+      }
+      if(data.activities.length && data.panels.some(p=>p==='load'||p==='details'||p==='calendar')) {
+        const {tickets} = await scoped<{tickets:DeskTicket[]}>('/dispatches')
+        data.observations = deskObservations(data.activities,tickets)
+      }
+      return data
+    } catch (error) {
+      // A 404 can mean either a missing operation or a membership change. Never reuse the prior view.
+      if(error instanceof BlueprintError && error.status===404) return readDesk()
+      throw error
+    }
+  }
   return {
     load: () => send<Workspace>(''),
+    desk,
     commit: (op: Pending) => send<Receipt>('', op.body, op.key),
     reconcile: (key: string) => send<Receipt>('/operations/' + encodeURIComponent(key)),
     job: (id: number, wait = false) => send<{ job: { id: number; result: number | null } }>(
@@ -265,12 +299,61 @@ export type EffectIntent = {
   proofs:{reference:string;step:string;previous:string|null;observedAt:number}[]
   compensation:string|null
 }
+export const panels = ['organization','goals','board','calendar','load','decisions','forecast','details','inbox','meetings'] as const
+export type Panel = typeof panels[number]
+export type DeskLayout = {version:number; author:string; published:boolean; panels:Panel[]; objective:string; forecastMinor:number|null}
+export type Agenda = {
+  key:string; meeting:string; topic:string; author:string; at:number; escalatedAt:number|null
+  assignment:{decision:string; subject:string; due:number; author:string; at:number; version:number; run:string; dispatch:string}|null
+  followUp:{meeting:string; author:string; at:number; ticket:string; evidence:string}|null
+}
+type DeskBook = {versions:DeskLayout[]; agenda:Agenda[]}
+type Activity = {entries:{step:string;activation:number}[];run:string;version:number;object:string;author:string;step:string;activation:number;at:number;deadline:number|null;result:boolean|null;estimateMinor:number;decisions:string[];tickets:string[];simulations:string[]}
+type DeskChart = {
+  at:number; version:number|null
+  active:{nodes:{id:string;kind:string;label:string}[];edges:{id:string;kind:string;source:string;target:string;scope:string}[]}|null
+}
+export type DeskTicket = {
+  key:string;run:string;step:string;attempt:number;workspaceId:string;ticket:string;revision:number
+  observedAt:number;status:string;assignee:{type:string;id:string}|null;blockedBy:string[];waitingFor:string|null;dueAt:string|null
+}
+
+// The current step may already be an exit. Join against the persisted entry, never the latest frame alone.
+function deskObservations(rows:Activity[], tickets:DeskTicket[]): DeskTicket[] {
+  const entries=new Map(rows.flatMap(r=>r.entries.map(e=>['flow-'+r.run+'-'+e.activation,e.step] as const)))
+  const matches:DeskTicket[]=[]
+  for(const {key,run,step,attempt,workspaceId,ticket,revision,observedAt,status,assignee,blockedBy,waitingFor,dueAt} of tickets) {
+    if(!ticket || !workspaceId || !step || !status || !Number.isSafeInteger(observedAt) || observedAt<=0 ||
+       !Number.isSafeInteger(revision) || revision<1 || !Number.isSafeInteger(attempt) ||
+       key!=='flow-'+run+'-'+attempt || entries.get(key)!==step) continue
+    if(!Array.isArray(blockedBy) || !blockedBy.every(v=>typeof v==='string') ||
+       (waitingFor!=null && typeof waitingFor!=='string') || (dueAt!=null && typeof dueAt!=='string') ||
+       (assignee && (typeof assignee.type!=='string' || typeof assignee.id!=='string'))) throw new BlueprintError('dispatch_unconfirmed',503)
+    matches.push({key,run,step,attempt,workspaceId,ticket,revision,observedAt,status,
+      assignee:assignee?{type:assignee.type,id:assignee.id}:null,blockedBy,waitingFor,dueAt})
+  }
+  return matches
+}
+export type DeskSnapshot = {
+  issuer:string; chart?:DeskChart; observations?:DeskTicket[]
+  organizationId:string; subject:string; role:string; revision:number|null; layoutVersion:number|null; panels:Panel[]
+  inbox:{key:string;topic:string;due:number;escalated:boolean;closed:boolean}[]
+  activities:Activity[]; admin:DeskBook|null
+}
+export type DeskRequest =
+  | {kind:'design'; base:number|null; panels:Panel[]; objective:string; forecastMinor:number|null}
+  | {kind:'release'; draft:number}
+  | {kind:'propose'; key:string; meeting:string; topic:string}
+  | {kind:'resolve'; key:string; decision:string; subject:string; due:number; version:number; input:FlowInput}
+  | {kind:'close'; key:string; meeting:string}
 export type FlowBook = {
+  desk:DeskBook
   effects:EffectIntent[]
   versions: FlowVersion[]; runs: FlowRun[]
   schedules: { version: number; flow: string; consumed: number; slots: number[]; calendar: Calendar; paused: boolean }[]
 }
 export type FlowAction =
+  | { kind:'desk'; request:DeskRequest }
   | { kind:'effect'; request:EffectRequest }
   | { kind:'revoke'; run:string; activation:number }
   | { kind: 'save'; graph: FlowGraph; base: number | null }

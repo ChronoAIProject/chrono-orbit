@@ -258,3 +258,67 @@ test('effect commands keep one business key, separate transport replays and no c
   await send({key:'repair',body:{expectedRevision:7,change:{kind:'flow',action:{kind:'effect',request:{kind:'compensate',key:operation,reason:'adjust'}}}}})
   assert.deepEqual(seen,['prepare','prepare','execute','repair'])
 })
+
+test('desk fetches a new no-store projection after reconnect and rejects subject, scope and field drift',async()=>{
+  const inbox={key:'release',topic:'review',due:130,closed:false,escalated:false}
+  const original={issuer:'trusted',subject:'self',organizationId:'one',role:'member',revision:null,layoutVersion:4,admin:null,panels:['inbox'],inbox:[inbox],activities:[]}
+  let response:unknown=original
+  const session=blueprintClient('self','one',new AbortController().signal,async(path,init)=>{
+    assert.equal(path,'/api/v1/companies/one/blueprint/desk')
+    assert.equal(init?.cache,'no-store')
+    assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'),'self')
+    return Response.json(response)
+  })
+  assert.deepEqual(await session.desk(),original)
+  for(const patch of [{role:'viewer'},{admin:{}},{organizationId:'two'},{subject:'another'},{activities:[{run:'private'}]}]){
+    response={...original,...patch}
+    await assert.rejects(session.desk(),/account_changed/)
+  }
+  response={...original,role:'viewer',layoutVersion:8,inbox:[]}
+  assert.deepEqual(await session.desk(),response)
+})
+
+test('desk joins only same-tenant observations to the original activation and excludes drafts and private fields', async()=>{
+  const identity={issuer:'trusted',subject:'self',organizationId:'one'}
+  const view={...identity,role:'admin',admin:{agenda:[],versions:[]},inbox:[],panels:['details','organization'],activities:[
+    {run:'r',step:'done',activation:3,entries:[{step:'begin',activation:1},{step:'revise',activation:2}]}
+  ]}
+  const observed={key:'flow-r-1',run:'r',step:'begin',attempt:1,workspaceId:'w',ticket:'wrk_one',revision:8,
+    observedAt:180,status:'waiting',assignee:{type:'agent',id:'u'},blockedBy:['wrk_other'],waitingFor:'review',dueAt:null}
+  const older={...observed,key:'flow-r-2',attempt:2,step:'revise',ticket:'wrk_two',observedAt:null}
+  const active={nodes:[{id:'d',kind:'office',label:'North'}],edges:[]}
+  let replace:Record<string,unknown>={}
+  const seen:string[]=[]
+  const session=blueprintClient('self','one',new AbortController().signal,async(path,init)=>{
+    assert.equal(init?.method,'GET')
+    assert.equal(init?.cache,'no-store')
+    assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'),'self')
+    seen.push(String(path))
+    if(String(path).endsWith('/desk'))return Response.json(view)
+    if(String(path).endsWith('/chart'))return Response.json({...identity,version:5,at:200,active,draft:{key:'private'}})
+    return Response.json({...identity,tickets:[{...observed,question:'private',leaderId:'private'},older,
+      {...observed,key:'flow-r-3',attempt:3},{...observed,step:'wrong'},{...observed,run:'foreign'}],...replace})
+  },false)
+  const result=await session.desk()
+  assert.deepEqual(seen.sort(),['/api/v1/companies/one/blueprint/desk','/api/v1/companies/one/chart','/api/v1/companies/one/dispatches'])
+  assert.deepEqual(result.chart,{version:5,at:200,active})
+  assert.deepEqual(result.observations,[observed])
+  assert.equal(JSON.stringify(result).includes('private'),false)
+  for(const patch of [{subject:'other'},{issuer:'untrusted'},{organizationId:'two'}]){
+    replace=patch
+    await assert.rejects(session.desk(),/account_changed/)
+  }
+})
+
+test('an absent optional route requires a fresh desk read, and secondary denials discard the admin view',async()=>{
+  let status=404
+  let count=0
+  const initial={issuer:'a',subject:'self',organizationId:'one',role:'admin',admin:{agenda:[],versions:[]},inbox:[],panels:['organization'],activities:[]}
+  const viewer={...initial,admin:null,role:'viewer'}
+  const session=blueprintClient('self','one',new AbortController().signal,async(path)=>{
+    if(String(path).endsWith('/desk'))return Response.json(++count===2?viewer:initial)
+    return Response.json({error:'denied'},{status})
+  })
+  assert.deepEqual(await session.desk(),viewer)
+  for(status of [401,403,409,503])await assert.rejects(session.desk(),/denied/)
+})

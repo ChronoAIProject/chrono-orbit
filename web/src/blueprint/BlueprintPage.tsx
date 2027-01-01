@@ -5,6 +5,7 @@ import { pageHref } from '../locale'
 import { listCompanies } from '../companies'
 import type { Organization } from '../companies'
 import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, recordInput, sampleDefinition } from './client'
+import { Desk, DeskEditor } from './Desk'
 import { Upgrade } from './Upgrade'
 import { Workflow } from './Workflow'
 import { Planner } from './Planner'
@@ -19,6 +20,9 @@ export function BlueprintPage({ locale, subject, hosted }: Props) {
   const organization = new URLSearchParams(location.search).get('organization')
   if (!subject) return <main className="shell blueprint"><h1>{t.title}</h1>
     <a className="primary-button" href={pageHref(locale, 'account')}>{t.signIn}</a></main>
+  if (organization && new URLSearchParams(location.search).get('desk') === '1') {
+    return <Desk key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
+  }
   return <main className="shell blueprint">
     <div className="bp-title"><h1>{t.title}</h1>{organization &&
       <a href={pageHref(locale, 'blueprint')}>{t.companies}</a>}</div>
@@ -33,15 +37,18 @@ function ChooseCompany({ subject, locale, t }: { subject: string; locale: string
   useEffect(() => {
     const controller = new AbortController()
     listCompanies(subject, controller.signal).then(directory => {
-      if (!controller.signal.aborted) setCompanies(directory.organizations.filter(org => org.company && org.role === 'admin'))
+      if (!controller.signal.aborted) setCompanies(directory.organizations.filter(org => org.company))
     }).catch(() => { if (!controller.signal.aborted) setCompanies(null) })
     return () => controller.abort()
   }, [subject])
   return <>
     <p role="status">{companies === undefined ? t.loading : companies === null ? t.network : t.choose}</p>
     <ul>{companies?.map(org => <li key={org.organizationId}>
-      <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId)}>
-        {org.company?.name} · {org.organizationId}</a>
+      <strong>{org.company?.name}</strong> · <code>{org.organizationId}</code>
+      <div className="company-actions">
+        <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&desk=1'}>{t.desk}</a>
+        {org.role === 'admin' && <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId)}>{t.open}</a>}
+      </div>
     </li>)}</ul>
     <a className="company-link" href={pageHref(locale, 'companies')}>{messages(locale, 'companies').title}</a>
   </>
@@ -69,7 +76,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   const [problems, setProblems] = useState<Problem[]>([])
   const [receipt, setReceipt] = useState<Receipt>()
   const [pending, setPending] = useState<Pending>()
-  const [tab, setTab] = useState<'model' | 'planner' | 'records' | 'simulate' | 'workflow' | 'upgrades'>('model')
+  const [tab, setTab] = useState<'model' | 'planner' | 'records' | 'simulate' | 'workflow' | 'desk' | 'upgrades'>('model')
   const [waiting, setWaiting] = useState<number>()
   const [retry, setRetry] = useState(0)
   const pendingKey = 'orbit:blueprint:' + JSON.stringify([subject, org])
@@ -231,8 +238,10 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
         {/^[a-f0-9-]{36}$/.test(org) && <code>sh infra/local/blueprint-plan.sh --job {org} {id}</code>}
         <button disabled={locked || unsaved} onClick={() => void receive(id, false)}>{t.readPlan}</button>
       </section>)}
-      <nav aria-label={t.title} className="bp-tabs">{(['model', 'planner', 'simulate', 'records', 'workflow', 'upgrades'] as const).map(key =>
+      <nav aria-label={t.title} className="bp-tabs">{(['model', 'planner', 'simulate', 'records', 'workflow', 'desk', 'upgrades'] as const).map(key =>
         <button key={key} disabled={!!waiting} aria-pressed={tab === key} onClick={() => setTab(key)}>{t[key]}</button>)}</nav>
+      {tab === 'desk' && <DeskEditor key={data.revision} t={t} book={data.workflows} locked={locked} org={org}
+        submit={request=>write({kind:'flow',action:{kind:'desk',request}})} />}
       {tab === 'upgrades' && <Upgrade key={data.revision} t={t} data={data} locked={locked} write={write} report={report}
         preview={async plan => {
           if (!client.current || locked) return

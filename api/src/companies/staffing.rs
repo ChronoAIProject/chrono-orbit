@@ -584,17 +584,8 @@ impl Staff<'_> {
         }
         Ok(receipt)
     }
-    // verus-boundary fe8ebe2f01eb34e79b0a6672699aaaf416dcbf90b6fb7213f6634c67661e8725 Commit a new revision with its exact input and receipt. Uncertain and competing writes are resolved from the same tenant document.
+    // verus-boundary fae318e03ec01f6358272302f8a7033e6ca8c4d9b3cae09a9328dd391170b895 Commit a new revision with its exact input and receipt. Uncertain and competing writes are resolved from the same tenant document.
     async fn commit(&self, input: StaffingCommand) -> Result<StaffingReceipt> {
-        if !company_policy::same_account(
-            input.issuer == self.account.issuer,
-            input.subject == self.account.subject,
-        ) {
-            return Err(CHANGED);
-        }
-        if !canonical_uuid(input.request_id.as_bytes()) {
-            return Err(BAD);
-        }
         let mut book = self.load().await?;
         if let Some(r) = book.replay(&input)? {
             return Ok(r);
@@ -759,12 +750,14 @@ async fn read(
     }))
 }
 
-/// Approve or resize a position, score a synthetic trial, hire, verify onboarding or retire.
+/// Manage staffing, shifts and handovers. stopOffers requires the current personal administrator,
+/// a full exit case and the live guildRevision from the handover audit. Repeat the original
+/// command to reconcile a lost response. Disabling offers does not terminate running work.
 /// Requires current company administration. Live Guild operations also require a personal grant.
 #[utoipa::path(put,path="/api/v1/companies/{organization}/workspaces/{workspace}/staffing",operation_id="updateCompanyStaffing",
  security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String,Path),("workspace"=String,Path)),request_body=StaffingCommand,
  responses((status=200,body=StaffingReceipt),(status=401,description="Sign in"),(status=403,description="Administrator, scope or personal grant required"),(status=404,description="Unavailable"),(status=409,description="Changed or not ready"),(status=422,description="Invalid staffing command"),(status=503,description="Recover original input")))]
-// verus-boundary c6d1e67c89134e73ae3d67ac95b654515ec7cbfb770f9678f4c2b79ff94b54c2 Approve or resize a position, score a synthetic trial, hire, verify onboarding or retire. Bind once for this exact path and method.
+// verus-boundary a361813c9ef9d2924d7306609fef219d1158abfe524759ffe7144d85cc5b899d Approve or resize a position, score a synthetic trial, hire, verify onboarding or retire. Bind once for this exact path and method.
 async fn update(
     State(app): State<App>,
     headers: HeaderMap,
@@ -778,7 +771,7 @@ async fn update(
         org: &org,
         workspace: &workspace,
     };
-    staff.commit(payload.map_err(|_| BAD)?.0).await.map(Json)
+    staff.execute(payload.map_err(|_| BAD)?.0).await.map(Json)
 }
 
 /// Check the current workers eligible for one exact position and scope.
