@@ -204,7 +204,11 @@ struct Gate {
     mode: OperatingMode,
     resumed: u64,
 }
-// verus-boundary 0f8ab45cfd27f9f2c997013ed48a33f2240a6ed6119d5d80b3a994618f79768a One majority projection of the exact organization-wide state. A missing record predates lifecycle decisions. Missing state on an existing record fails closed.
+// verus-boundary 2cb454c5efb141771dff35ea0a7a0f9b012ef96181d0f20239d982580e868f24 Encodes the issuer and company with the year-zero lifecycle key for both preflight and transaction writes.
+fn lifecycle_id(issuer: &str, organization: &str) -> bson::Document {
+    doc! {"issuer":issuer,"organization":organization,"year":0_i64}
+}
+// verus-boundary 470304238b7e02881209b6493344359bd078921fc494f05652dee731d2a253ef One majority projection of the exact organization-wide state. A missing record predates lifecycle decisions. Missing state on an existing record fails closed.
 async fn allows(
     store: &Store,
     issuer: &str,
@@ -213,7 +217,7 @@ async fn allows(
 ) -> crate::Result<bool> {
     let row = store
         .durable_collection(COLLECTION)
-        .find_one(doc! {"_id":{"issuer":issuer,"organization":org,"year":0_i64}})
+        .find_one(doc! {"_id":lifecycle_id(issuer,org)})
         .projection(doc! {"records.mode":1,"records.resumed":1})
         .await?;
     let Some(row) = row else { return Ok(true) };
@@ -235,14 +239,22 @@ fn gate_allows(row: &bson::Document, scheduled_at: Option<u64>) -> crate::Result
 
 /// Only inside the caller's transaction. Abort on any error. The first decision
 /// inserts this same primary key, so absence also needs a conflicting write.
-// verus-boundary dff94a79fc3e015dc09a32f28874650067e46e9588b940c00c1c542306822d28 Acquires a real write conflict in the caller's MongoDB transaction. Checks company_operating, next_revision, revision_guard and temporary_key_removed before returning.
+// verus-boundary ed9edf783c8a6ad2be8a70cfa364cd905512f6e13d113acada2535b98c6a2af8 Passes the authorized member's ledger and active MongoDB transaction to guard_ledger_operating.
 pub(crate) async fn guard_operating(
     app: &App,
     member: &CompanyMember,
     session: &mut mongodb::ClientSession,
 ) -> crate::Result<()> {
-    let rows = app.store.db.collection::<bson::Document>(COLLECTION);
-    let id = register(app, member).id();
+    guard_ledger_operating(&ledger(app, member), session).await
+}
+
+// verus-boundary da5d9ddd6c1d10612cb469fe33c89974e740a3f9fbe7484cae8b8c1b5e215d5d Acquires a real write conflict in the caller's MongoDB transaction. Checks company_operating, next_revision, revision_guard and temporary_key_removed before returning.
+pub(super) async fn guard_ledger_operating(
+    ledger: &Ledger<'_>,
+    session: &mut mongodb::ClientSession,
+) -> crate::Result<()> {
+    let rows = ledger.store.db.collection::<bson::Document>(COLLECTION);
+    let id = lifecycle_id(ledger.issuer, ledger.organization);
     let before = rows
         .find_one_and_update(doc! {"_id": &id}, doc! {"$inc":{"revision":1_i64}})
         .projection(doc! {"revision":1,"records.mode":1,"records.resumed":1})

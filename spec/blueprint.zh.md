@@ -258,7 +258,7 @@ verify.blueprint 覆盖 decision_range、decision_hit、decision_leader、decisi
   + 已证实 -> 记录对原回执的引用，财务另凭账单结算
 ```
 
-只有涉及关联预占的发送、补偿和回执登记需要多文档事务。部署须支持 MongoDB 事务和多数持久写，并先升级全部预算写入者。月账 GET 返回的 protectedEffects 列出受保护的预占编号，空列表省略。财务 revision 只计收支流水，复查限制要读当次完整结果。结算条件写同时检查版本和限制。结算成功后不能通过这条路径补做冲销，需要另按原结算凭据办理退款。合成服务写入在事务外，查证失败没有自动解除或自动补发。没有合同的真实外发仍冻结。
+关联预占的发送标记、补偿和回执登记需要多文档事务。部署须支持 MongoDB 事务和多数持久写，并先升级全部预算写入者。月账 GET 返回的 protectedEffects 列出受保护的预占编号，空列表省略。财务 revision 只计收支流水，复查限制要读当次完整结果。结算条件写同时检查版本和限制。结算成功后不能通过这条路径补做冲销，需要另按原结算凭据办理退款。合成服务单独保存结果。副本集上，同库首发与营业状态检查同事务，资金保护和查证仍分别提交。查证失败没有自动解除或自动补发。没有合同的真实外发仍冻结。
 
 verify.budget 的 effect_hold、settle 核对金额、归属和受保护时的结算拒绝。MongoDB 事务、会话、条件写与回执读回由副本集行为测试覆盖。verify.blueprint 覆盖 effect_intent、effect_claim、effect_fence、effect_send、effect_compensate、effect_proof、effect_step、effect_replay、effect_authority、delivery_ready。BSON、公司身份、时钟、服务查询和消息映射是行为测试边界。两端通过同一命令和读模型访问，无额外守护进程。
 
@@ -798,6 +798,24 @@ Handle 报告信号 --> 去重并按动作停发 --> 提议交班 --> 已授权�
 | 3 | implement、verify 由 operating_change、company_operating、skip_slot 约束暂停和恢复。#36 新派工未入库，#45 已占用原键原文返回，新键被拒。#17 认领、#38 首发、#47 模拟发送、#73 试用及排程接同一判断。保留查证、纠正和结清。复业秒及之前的时段只消费，不创建新单 |
 | 4 | interrogate、implement 由 exit_entry、exit_clear、departure_pending、exit_complete 检查八类清单、责任人、账龄、独立核实和保留期。核对 #23 交接、未查证外部权限、未结订单、占用、凭证、税务和保全。合成测试先以缺项和未结预算阻断，再结清并归档。原绑定仍可读，另一公司仍营业 |
 | 5 | deploy-local、ship-change 见 blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work、lifecycle_resume_consumes_old_slots_without_starting_work、前端主体错配及 Chrome 合成撤权回放。匿名缺参最初返回 400，改为先鉴权后原发现测试通过 |
+
+### 暂停与同库首发（#75 第 3 项及 #38）
+
+在 cd24675 上，首发已经通过检查。独立执行人按动议暂停公司，代理看到 paused r1、未决订单和占用，接收方还没有记录。放行首发后却新增了一条服务记录，订单变为 confirmed，结算限制也被解除。
+
+```text
+recover 原键查证
+  + 已有原件 --> 核对绑定、登记结果，暂停期间也可查证
+  + 无原件且获准首发 --> 发送标记和月账保护先持久化
+     --> 同库副本集事务，按公司顺序核对工作区修订、营业状态、当前租约和授权
+         + 暂停先提交 --> 中止事务，保留未决、占用和责任人
+         + 首发先占用修订 --> 另一请求看不到未提交的效果，暂停冲突后按原键核实
+             --> 首发提交，原键暂停成功，原件可查证、冲销和结清
+```
+
+openchrono:interrogate、openchrono:implement 和 openchrono:deploy-local 对应 blueprint_pause_orders_local_delivery。既有章程指定的经办人获得个人授权，另一人按动议执行暂停。订单和盲发在暂停后都没有新增记录，盲发保持冻结。丢回包的订单按原键查证时只有一条服务记录。新增占用 1 被拒，原预占按原文回放。冲销另有凭据并引用原结果。
+
+openchrono:verify 对应 verify.blueprint 中的 local_delivery_transaction、company_operating、effect_authority、delivery_ready 和 verify.budget 中的 reserve_transaction。MongoDB 的 hello、事务写冲突、回滚和可见性由真实单机和单节点副本集演练核对。单机沿用多数写和预检，无法提交停业决议。拓扑未知或事务失败时不得改走普通首发。仅同库合成原始动作与本公司营业状态共用事务。无跨服务原子保证，未验证真实外发、身份服务、进程崩溃、切主或生产。
 
 ### 暂停、清点和新增预算占用（#75 第 3、4 项及 #45）
 

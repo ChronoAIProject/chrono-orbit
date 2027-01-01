@@ -760,6 +760,21 @@ pub fn effect_authority(original: bool, live: bool, reason: bool, proofs: usize)
     }
 }
 
+// A missing hello result blocks an original. Reversals and corrections use
+// their verified prior receipt and do not require a lifecycle admission.
+#[cfg_attr(verus_keep_ghost, verus_spec(plan => ensures
+    plan.is_some() == (!original || topology.is_some()),
+    (plan == Some(true)) == (original && topology == Some(true)),
+    (plan == Some(false)) == (!original || topology == Some(false)),
+))]
+pub fn local_delivery_transaction(original: bool, topology: Option<bool>) -> Option<bool> {
+    if original {
+        topology
+    } else {
+        Some(false)
+    }
+}
+
 #[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (same && armed && within && (blind || current))))]
 pub fn delivery_ready(same: bool, armed: bool, within: bool, blind: bool, current: bool) -> bool {
     same && armed && within && (blind || current)

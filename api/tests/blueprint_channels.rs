@@ -2247,7 +2247,7 @@ fn recover(revision: i64) -> Value {
     )
 }
 
-async fn prepare_funded(app: &App, blind: bool) -> (Value, Value, Value, Value) {
+async fn prepare_funded(app: &App, blind: bool, base: i64) -> (Value, Value, Value, Value) {
     use crate::blueprint::decision_tests::{row, table_graph};
     let admin = || browser(app, ACCOUNT, Some("g".into()));
     let root = format!("/api/v1/companies/{ORG}/blueprint");
@@ -2261,10 +2261,10 @@ async fn prepare_funded(app: &App, blind: bool) -> (Value, Value, Value, Value) 
     let mut run = Value::Null;
     for (i,action) in [
         json!({"kind":"save","graph":graph}),
-        json!({"kind":"publish","draft":1}),
-        json!({"kind":"start","version":2,"key":"order","trigger":"manual","input":{"amountMinor":70,"values":{"brief":"synthetic"}}}),
+        json!({"kind":"publish","draft":base+1}),
+        json!({"kind":"start","version":base+2,"key":"order","trigger":"manual","input":{"amountMinor":70,"values":{"brief":"synthetic"}}}),
     ].into_iter().enumerate(){
-        let r=expect(app,M::POST,&root,&keyed(admin(),&format!("setup-{i}")),flow_change(i as i64,action),200).await;
+        let r=expect(app,M::POST,&root,&keyed(admin(),&format!("setup-{i}")),flow_change(base+i as i64,action),200).await;
         run=r["instance"].clone()
     }
     let entry = |key: &str, command: Value| json!({"issuer":ISSUER,"subject":ACCOUNT,"entry":{"period":202701,"key":key,"command":command}});
@@ -2288,7 +2288,7 @@ async fn prepare_funded(app: &App, blind: bool) -> (Value, Value, Value, Value) 
     }
     let prepare = |month: u32, currency: &str, reservation: &str| {
         flow_change(
-            3,
+            base + 3,
             json!({"kind":"effect","request":{"kind":"prepare","key":"order-7","owner":"finance","run":run,"funding":{"period":month,"currency":currency,"reservation":reservation}}}),
         )
     };
@@ -2311,7 +2311,7 @@ async fn prepare_funded(app: &App, blind: bool) -> (Value, Value, Value, Value) 
     )
     .await;
     let mut changed = prepare(202702, "USD", "matching");
-    changed["expectedRevision"] = json!(4);
+    changed["expectedRevision"] = json!(base + 4);
     expect(app, M::POST, &root, &keyed(proxy(), "switch"), changed, 409).await;
     let settle = entry(
         "invoice",
@@ -2348,7 +2348,7 @@ async fn interrupt_funded(at: Cut) {
     use tokio::time::{sleep, timeout, Duration};
     let (app, provider, _, _, writes, _) = bound(funded_uri()).await;
     let database = app.store.db.name().to_owned();
-    let (prepared, accepted, settle, extra) = prepare_funded(&app, false).await;
+    let (prepared, accepted, settle, extra) = prepare_funded(&app, false, 0).await;
     let admin = || browser(&app, ACCOUNT, Some("g".into()));
     let root = format!("/api/v1/companies/{ORG}/blueprint");
     let budget = format!("/api/v1/companies/{ORG}/budget");
@@ -2551,7 +2551,7 @@ async fn funded_order(scenario: &str) {
     let root = format!("/api/v1/companies/{ORG}/blueprint");
     let budget = format!("/api/v1/companies/{ORG}/budget");
     let blind = matches!(scenario, "blind" | "race");
-    let (prepared, accepted, settle, _) = prepare_funded(&app, blind).await;
+    let (prepared, accepted, settle, _) = prepare_funded(&app, blind, 0).await;
     if blind || scenario == "settled" {
         let send = call(&app, M::POST, &root, keyed(proxy(), "submit"), recover(4));
         let release = call(&app, M::POST, &budget, admin(), settle);
@@ -5448,6 +5448,315 @@ async fn blueprint_budget_first_pause_conflicts_with_inflight_reserve() {
         true,
     )
     .await;
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn blueprint_pause_orders_local_delivery() {
+    tokio::join!(
+        Box::pin(pause_during_effect(Cut::BeforeSend, false)),
+        Box::pin(pause_during_effect(Cut::BeforeSend, true)),
+        Box::pin(pause_during_effect(Cut::BeforeCommit, false)),
+        Box::pin(pause_during_effect(Cut::BeforeReply, false)),
+    );
+}
+
+async fn pause_during_effect(at: Cut, blind: bool) {
+    use tokio::time::{sleep, timeout, Duration};
+    let (app, _provider, _, _, writes, _) = bound(funded_uri()).await;
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let root = format!("/api/v1/companies/{ORG}/blueprint");
+    let budget = format!("/api/v1/companies/{ORG}/budget");
+    let month = format!("{budget}?period=202701");
+    let path = format!("{root}/lifecycle");
+    let scope = if blind {
+        "simulate_blind"
+    } else {
+        "simulate_order"
+    };
+    let mut charter = crate::blueprint::lifecycle_tests::mandates(TWO);
+    let drills = crate::blueprint::incident_tests::mandates();
+    let article = drills["articles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["key"] == scope)
+        .unwrap();
+    charter["articles"]
+        .as_array_mut()
+        .unwrap()
+        .push(article.clone());
+    let mut rule = drills["controls"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["action"] == scope)
+        .unwrap()
+        .clone();
+    rule["grants"][0]["objects"] = json!(["order"]);
+    charter["controls"]["rules"]
+        .as_array_mut()
+        .unwrap()
+        .push(rule);
+    annual_foundation(&app, charter).await;
+    let motion = lifecycle_vote(&app, ORG, "2027 0 Pause".into()).await;
+    let (prepared, accepted, settle, mut extra) = prepare_funded(&app, blind, 7).await;
+    let permit = json!({"expectedRevision":accepted["revision"],"edition":4,"need":{"scope":scope},"action":{"kind":"process","action":scope,"grant":"operator","entries":[{"object":"order","amountMinor":70,"run":accepted["instance"]}]}});
+    let permit = expect(
+        &app,
+        M::POST,
+        &format!("{root}/controls"),
+        &keyed(web(), "operator"),
+        permit,
+        200,
+    )
+    .await;
+    let before = permit["revision"].as_i64().unwrap();
+    let original = expect(&app, M::GET, &month, &web(), Value::Null, 200).await;
+    let mark = Arc::new(Interruption {
+        at,
+        reached: Default::default(),
+        resume: Default::default(),
+    });
+    let send = INTERRUPT.scope(
+        mark.clone(),
+        call(
+            &app,
+            M::POST,
+            &root,
+            keyed(proxy(), "submit"),
+            recover(before),
+        ),
+    );
+    let stop = || {
+        let cmd = json!({"year":2027,"edition":4,"expectedRevision":0,"action":{"kind":"decide","motion":motion,"directive":"pause"}});
+        let executor = browser(&app, CHECK, Some("check".into()));
+        call(&app, M::POST, &path, keyed(executor, "first-stop"), cmd)
+    };
+    let pause = async {
+        mark.reached.notified().await;
+        let (status, _, stop) = stop().await;
+        if at == Cut::BeforeCommit {
+            assert!(
+                matches!(
+                    status,
+                    StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE
+                ),
+                "{stop}"
+            );
+            assert_eq!(sent_commands(&writes), 1);
+            service_record(&app, 0).await;
+            assert_eq!(
+                app.store
+                    .durable_collection("orbitLifecycle")
+                    .count_documents(doc! {})
+                    .await
+                    .unwrap(),
+                0
+            );
+            println!("{scope} {at:?} pause={status} {stop} staged=1 visible=0 decisions=0");
+            return;
+        }
+        assert_eq!(status, 200, "{stop}");
+        assert_eq!(stop["revision"], 1);
+        let view = expect(
+            &app,
+            M::GET,
+            &format!("{path}?year=2027"),
+            &proxy(),
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(view["mode"], "paused");
+        assert_eq!(view["revision"], 1);
+        for reason in ["reservation", "effect_pending"] {
+            assert!(view["blockers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["reason"] == reason));
+        }
+        let count = app
+            .store
+            .durable_collection("orbitSyntheticDeliveries")
+            .count_documents(doc! {})
+            .await
+            .unwrap();
+        println!(
+            "{scope} {at:?} pause confirmed {stop} mode={} delivered={count} blockers={}",
+            view["mode"], view["blockers"]
+        );
+        assert_eq!(count, u64::from(at == Cut::BeforeReply));
+    };
+    let receipt = timeout(Duration::from_secs(15), async {
+        tokio::pin!(send);
+        tokio::select! {
+            _=pause=>(),
+            r=&mut send=>panic!("{at:?} request returned early {} {}",r.0,r.2),
+        }
+        if at == Cut::BeforeReply {
+            return None;
+        }
+        mark.resume.notify_one();
+        let (status, _, receipt) = send.await;
+        assert_eq!(status, 200, "{receipt}");
+        Some(receipt)
+    })
+    .await
+    .unwrap();
+    let replay = expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(web(), "submit"),
+        recover(before),
+        200,
+    )
+    .await;
+    if let Some(r) = receipt {
+        assert_eq!(replay, r);
+    }
+    assert_eq!(replay["revision"], before + 1);
+    assert_eq!(
+        accepted,
+        expect(
+            &app,
+            M::POST,
+            &root,
+            &keyed(proxy(), "prepare"),
+            prepared,
+            200
+        )
+        .await
+    );
+    let snapshot = expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await;
+    let effect = &snapshot["workflows"]["effects"][0];
+    let first = expect(&app, M::GET, &month, &web(), Value::Null, 200).await;
+    if at == Cut::BeforeCommit {
+        let proof = service_record(&app, 1).await;
+        assert_eq!(effect["phase"], "confirmed");
+        assert_eq!(effect["proofs"], json!([proof]));
+        assert_eq!(first, original);
+        let (status, _, decision) = stop().await;
+        assert_eq!(status, 200, "{decision}");
+        assert_eq!(decision["revision"], 1);
+        let view = expect(
+            &app,
+            M::GET,
+            &format!("{path}?year=2027"),
+            &proxy(),
+            Value::Null,
+            200,
+        )
+        .await;
+        assert_eq!(view["mode"], "paused");
+        assert_eq!(view["history"].as_array().unwrap().len(), 1);
+        // The original was committed before the pause. An independent reversal
+        // still requires a verified prior effect and settlement stays separate.
+        let reverse = flow_change(
+            snapshot["revision"].as_i64().unwrap(),
+            json!({"kind":"effect","request":{"kind":"compensate","key":"order-7","reason":"cancel"}}),
+        );
+        let undo = expect(&app, M::POST, &root, &keyed(web(), "undo"), reverse, 200).await;
+        expect(&app, M::POST, &budget, &web(), settle.clone(), 409).await;
+        let recover = recover(undo["revision"].as_i64().unwrap());
+        for h in [proxy(), web()] {
+            expect(
+                &app,
+                M::POST,
+                &root,
+                &keyed(h, "repair"),
+                recover.clone(),
+                200,
+            )
+            .await;
+        }
+        let state = expect(&app, M::GET, &root, &web(), Value::Null, 200).await;
+        let reversed = &state["workflows"]["effects"][0];
+        assert_eq!(reversed["phase"], "reversed");
+        assert_eq!(reversed["proofs"][0], proof);
+        assert_eq!(reversed["proofs"][1]["previous"], proof["reference"]);
+        assert_eq!(sent_commands(&writes), 2);
+        assert_eq!(
+            app.store
+                .durable_collection("orbitSyntheticDeliveries")
+                .count_documents(doc! {})
+                .await
+                .unwrap(),
+            2
+        );
+        let invoice = expect(&app, M::POST, &budget, &proxy(), settle, 200).await;
+        assert_eq!(invoice["balance"]["held"], 90);
+        println!("{scope} {at:?} pause retry={decision} delivered=1 reversed=1 proofs={} settled={invoice}",reversed["proofs"]);
+        app.store.db.drop().await.unwrap();
+        return;
+    }
+    let delivered = app
+        .store
+        .durable_collection("orbitSyntheticDeliveries")
+        .count_documents(doc! {})
+        .await
+        .unwrap();
+    println!("{scope} {at:?} after pause submit={replay} phase={} delivered={delivered} inserts={} held={} protected={}",effect["phase"],sent_commands(&writes),first["receipts"][3]["balance"]["held"],first["protectedEffects"]);
+    let sent = at == Cut::BeforeReply;
+    let proof = service_record(&app, u64::from(sent)).await;
+    assert_eq!(effect["phase"], if blind { "frozen" } else { "checking" });
+    assert_eq!(effect["attempts"][0]["armed"], true);
+    assert_eq!(effect["proofs"], json!([]));
+    assert_eq!(first["protectedEffects"], json!(["matching"]));
+    assert_eq!(first["receipts"], original["receipts"]);
+    extra["entry"]["command"]["amount"] = json!(1);
+    assert_eq!(
+        expect(&app, M::POST, &budget, &proxy(), extra, 409).await["error"],
+        "company_paused"
+    );
+    let reserve = json!({"issuer":ISSUER,"subject":ACCOUNT,"entry":first["receipts"][3]["entry"]});
+    assert_eq!(
+        expect(&app, M::POST, &budget, &web(), reserve, 200).await,
+        first["receipts"][3]
+    );
+    assert_eq!(
+        expect(&app, M::POST, &budget, &web(), settle.clone(), 409).await["error"],
+        "budget_effect_pending"
+    );
+    let until = effect["attempts"][0]["until"].as_u64().unwrap();
+    if !blind {
+        sleep(Duration::from_secs(until.saturating_sub(now()) + 1)).await;
+    }
+    let retry = recover(snapshot["revision"].as_i64().unwrap());
+    for h in [web(), proxy()] {
+        expect(
+            &app,
+            M::POST,
+            &root,
+            &keyed(h, "check"),
+            retry.clone(),
+            if blind { 409 } else { 200 },
+        )
+        .await;
+    }
+    let after = expect(&app, M::GET, &root, &web(), Value::Null, 200).await;
+    let last = &after["workflows"]["effects"][0];
+    let book = expect(&app, M::GET, &month, &proxy(), Value::Null, 200).await;
+    assert_eq!(service_record(&app, delivered).await, proof);
+    assert_eq!(sent_commands(&writes), usize::from(sent));
+    assert_eq!(book["receipts"], original["receipts"]);
+    assert_eq!(book["receipts"][3]["balance"]["held"], 160);
+    if sent {
+        assert_eq!(last["phase"], "confirmed");
+        assert_eq!(last["proofs"], json!([proof]));
+        assert!(book.get("protectedEffects").is_none());
+        let invoice = expect(&app, M::POST, &budget, &proxy(), settle, 200).await;
+        assert_eq!(invoice["balance"]["held"], 90);
+    } else {
+        assert_eq!(last["phase"], effect["phase"]);
+        assert_eq!(last["proofs"], json!([]));
+        assert_eq!(first, book);
+        expect(&app, M::POST, &budget, &proxy(), settle, 409).await;
+    }
+    println!("{scope} {at:?} paused recovery phase={} delivered={delivered} held={} protected={} extra1=409 proof={proof}",last["phase"],book["receipts"][3]["balance"]["held"],book["protectedEffects"]);
+    app.store.db.drop().await.unwrap();
 }
 
 async fn first_budget_pause(uri: String, require_replica: bool) {

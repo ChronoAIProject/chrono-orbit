@@ -460,8 +460,8 @@ async fn apply(
 
 // A standalone server cannot commit #75 decisions. Never infer standalone
 // from a missing lifecycle row, a URI parameter or a failed transaction.
-// verus-boundary 4424668965a9d472a757360e5fd0a25e420ec8712c07914baf67ad77fc28345d Reads the actual server hello for reserve_transaction. Failure is never a reason to revert to a plain write.
-async fn transactional(db: &mongodb::Database) -> Result<bool> {
+// verus-boundary 267dec8e6cfc44774e5a58891ce28e1c9b29ff7e44ab507c233b17ff562198ae Reads the actual server hello for reserve_transaction. Failure is never a reason to revert to a plain write.
+pub(crate) async fn transactional(db: &mongodb::Database) -> Result<bool> {
     let hello = db.run_command(doc! {"hello":1}).await?;
     let primary = hello.get_bool("isWritablePrimary").map_err(|_| UNKNOWN)?;
     let clustered = ["setName", "isreplicaset", "msg", "serviceId"]

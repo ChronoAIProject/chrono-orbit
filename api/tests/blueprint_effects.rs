@@ -7,6 +7,7 @@ use tokio::sync::Notify;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Cut {
     BeforeSend,
+    BeforeCommit,
     BeforeReply,
     BeforeRecord,
     AfterRecord,
@@ -62,6 +63,17 @@ fn setup(action: &str) -> FlowBook {
     let run = b.runs[0].id.clone();
     request(&mut b, prepare(&run), 4, 101).unwrap();
     b
+}
+#[test]
+fn original_requires_a_known_local_delivery_mode() {
+    assert_eq!(policy::local_delivery_transaction(true, None), None);
+    for cluster in [false, true] {
+        assert_eq!(
+            policy::local_delivery_transaction(true, Some(cluster)),
+            Some(cluster)
+        );
+    }
+    assert_eq!(policy::local_delivery_transaction(false, None), Some(false));
 }
 #[test]
 fn no_contract_expired_lease_and_revoked_before_execution() {
