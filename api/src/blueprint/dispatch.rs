@@ -48,13 +48,13 @@ pub enum DispatchState {
 }
 
 impl FlowRun {
-    // verus-boundary a21fbe4e5cd55aabcf62af97fac9191b7490e44f255ce58702da707b86b5000b Projects a typed Guild node and its persisted frame after policy::can_wake filters expired and paused waits.
+    // verus-boundary 73c961a4c72e5748a3c19fa87dbe62ef4a5e427b0bf9516172950224bd68190e Projects a typed Guild node and its persisted frame after policy::can_wake filters expired and paused waits.
     pub(super) fn dispatch(&self, versions: &[FlowVersion], at: u64) -> Outcome<Option<Dispatch>> {
         let Some(deadline) = self.deadline else {
             return Ok(None);
         };
         if !policy::can_wake(
-            true,
+            !self.archived && self.input.admissible(),
             !self.paused.is_empty(),
             self.activation,
             self.activation,
@@ -172,7 +172,7 @@ fn dispatch_error(failure: Failure) -> ApiError {
         _ => ApiError(StatusCode::SERVICE_UNAVAILABLE, "blueprint_unavailable"),
     }
 }
-// verus-boundary ecc6ad6034a1fbfe582a251ef2ee4b5e8d385e9ec62eb15609dec50aa92ffd75 Requests the MongoDB tenant document after crate::company_policy::allowed and renders pending Guild steps.
+// verus-boundary 2f8a99155145875d2099d2cfaac8d0b9dadea6c8f43a8bf25c55c3616913c8c8 Requests the MongoDB tenant document after crate::company_policy::allowed and renders pending Guild steps.
 pub(crate) async fn pending_dispatches(
     app: &App,
     member: &CompanyMember,
@@ -200,21 +200,14 @@ pub(crate) async fn pending_dispatches(
     let at = now();
     let mut out = vec![];
     for run in &book.runs {
-        if !workspace.delivery.in_slot(&run.id, at)
-            || !workspace.sales.dispatch_current(&run.id, at)
-            || !workspace.support_dispatch(&run.id, at)
-            || !workspace.send_allowed(run, at)
-            || !run.permitted(&book.versions, at)
-        {
+        if !workspace.send_allowed(run, at) || !run.permitted(&book.versions, at) {
             continue;
         }
         if let Some(next) = workspace
             .scoped_dispatch(&member.subject, run, at)
             .map_err(dispatch_error)?
         {
-            if super::service_job(app, member, &next).await? {
-                out.push(next)
-            }
+            out.push(next)
         }
     }
     Ok(out)
@@ -258,7 +251,7 @@ pub(crate) async fn record_dispatch(
 }
 
 impl DispatchReport {
-    // verus-boundary 648f47b01c6a4109f041d0b85d76e05acf27e919b8b223bb936849a46ad9b286 Decode the #36 verified result envelope shared by delivery and support.
+    // verus-boundary 648f47b01c6a4109f041d0b85d76e05acf27e919b8b223bb936849a46ad9b286 Decode the #36 verified result envelope for a reviewed work artifact.
     pub(super) fn result_digest(&self) -> Option<&str> {
         let mut fields = self.evidence.split(':');
         let (Some("guild"), Some(workspace), Some(revision), Some(hash), None) = (

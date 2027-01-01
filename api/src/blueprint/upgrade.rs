@@ -276,15 +276,12 @@ impl TemplateBook {
     pub(super) fn retired(&self, v: i64) -> bool {
         self.retired.iter().any(|r| r.version == v)
     }
-    // verus-boundary fe12ffdde6a3f9d748265be611bbc08bd34de2eb33d948ed86df7b7eade8e109 Projects the active checkpoint, paused record and action for policy::during_upgrade and performs version retirement lookups.
+    // verus-boundary 3fb82e879557ce074a8bae227eaf174e6d340b5d9455ceb459af2a3bd2a3ca1a Projects the active checkpoint, paused record and action for policy::during_upgrade and performs version retirement lookups.
     pub(super) fn guard(&self, change: &Change) -> Outcome<()> {
         let job = self.open_job();
         let active = job.is_some_and(|j| j.phase == Phase::Active);
         let (paused, new_record, keep) = match change {
-            Change::Template { .. }
-            | Change::Market {
-                action: super::MarketAction::Consent { until: None, .. },
-            } => return Ok(()),
+            Change::Template { .. } => return Ok(()),
             Change::Flow { action }
                 if job.is_none() || !matches!(action, FlowAction::Publish { .. }) =>
             {
@@ -344,7 +341,7 @@ impl Workspace {
         false
     }
 
-    // verus-boundary c427a49d1bff976354bcad44a96f23b11fe92c1f318163c8e2f99624134c9938 Indexes transitive published dependencies and live run stacks for policy::role_preserved.
+    // verus-boundary a2ff241172280566a1c08e80b31ada7152863b422b81874f0b48d33e95b9d60a Indexes transitive published dependencies and live run stacks for policy::role_preserved.
     pub(super) fn role_problems(&self, prior: &Version, next: &Definition) -> Vec<UpgradeProblem> {
         let mut problems = vec![];
         for role in &prior.definition.roles {
@@ -375,10 +372,11 @@ impl Workspace {
                 .rev()
                 .filter(|v| v.published && found.insert(&v.graph.key))
                 .any(|v| uses(v.revision));
-            let plan = prior
-                .plan
-                .as_ref()
-                .is_some_and(|p| p.outline.operator == *role || p.outline.reviewer == *role);
+            let plan = self.archive.has_plan(prior.revision)
+                || prior
+                    .plan
+                    .as_ref()
+                    .is_some_and(|p| p.outline.definition.roles.contains(role));
             if !policy::role_preserved(removed, !runs.is_empty(), active || plan) {
                 let rows = self
                     .instances

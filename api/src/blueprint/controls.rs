@@ -782,9 +782,9 @@ impl Workspace {
 impl Workspace {
     // #36 and #38 call this at dispatch. A membership-bound post cannot be
     // inferred from a stored step, so unattended sends requiring it stay frozen.
-    // verus-boundary dc745457b289fc15f16554a2cf60778cb1df8e93909a588578d98e377b9b1792 Indexes pinned decisions, emergency records and case steps for duty_gate and stop_applies immediately before a send.
+    // verus-boundary 99ae73c3be1ccf976bc54b0a2e4013296b9d566386427ef67b96b84fa6ece306 Indexes pinned decisions, emergency records and case steps for duty_gate and stop_applies immediately before a send.
     pub(super) fn send_allowed(&self, run: &super::FlowRun, at: u64) -> bool {
-        if self.controls.halted(&run.flow, None) {
+        if run.archived || self.controls.halted(&run.flow, None) {
             return false;
         }
         let Some(e) = self.governance.effective(at) else {
@@ -842,74 +842,6 @@ impl Workspace {
             self.controls
                 .halted(flow, Some(g.need.agent.as_deref().unwrap_or(&g.subject))),
         )
-    }
-
-    // An agenda does not confer Review. Join the original decision and control case
-    // before projecting the existing personal authority. No staffing inference.
-    // verus-boundary b5d3c3096036d41fa1c40b81e8ddf69f919b559f5bb2f00cdc5691146a7f412a Joins the effective charter, original decision and case with desk_review, control_choice and review_action. Projects public meeting fields only.
-    pub(super) fn meeting_review(
-        &self,
-        actor: &str,
-        role: &str,
-        job: &super::Assignment,
-        run: &super::FlowRun,
-        at: u64,
-    ) -> Option<super::DeskReview> {
-        let (plan, _) = self
-            .governance
-            .effective(at)?
-            .controls_for(actor, role, true, at)
-            .ok()?;
-        let mut visible = None;
-        for c in &self.controls.cases {
-            if c.item.run.as_ref() != Some(&run.id) || c.item.object != run.key {
-                continue;
-            }
-            let bound = run.decisions.iter().any(|d| {
-                let b = &d.binding;
-                b.run == run.id
-                    && b.action == c.action
-                    && b.object == c.item.object
-                    && b.amount_minor == c.item.amount_minor
-            });
-            let Some(rule) = plan.rules.iter().find(|r| r.action == c.action) else {
-                continue;
-            };
-            for g in rule
-                .grants
-                .iter()
-                .filter(|g| g.subject == actor && g.role == Review)
-            {
-                let Ok(path) = rule.lineage(&g.key) else {
-                    continue;
-                };
-                if policy::desk_review(
-                    role == "member",
-                    job.subject == actor,
-                    job.run == run.id && job.version == run.version,
-                    bound,
-                    path.iter().all(|p| p.need.personal()),
-                    path.iter().all(|p| p.covers(&c.item, at)),
-                    self.controls.halted(&run.flow, Some(actor)),
-                ) {
-                    let review = super::DeskReview {
-                        decision: job.decision.clone(),
-                        responsible: job.subject.clone(),
-                        action: c.action.clone(),
-                        object: c.item.object.clone(),
-                        can_review: policy::review_action(
-                            self.next_control(c, g, &path, at),
-                            run.permitted(&self.workflows.versions, at),
-                        ),
-                    };
-                    if review.can_review {
-                        return Some(review);
-                    }
-                    visible = Some(review);
-                }
-            }
-        }
-        visible
     }
 
     // verus-boundary 1b8e6f60a1427a628b7e52a461d0d5066f87b960ef26a11b22fd807f2bf66ffe Projects the current member's cases, emergency grants and officer-only inventory after control_actor.
@@ -1110,7 +1042,7 @@ pub(super) struct AnnualDuty<'a> {
 
 impl Workspace {
     // A named personal mandate is required. A position or an employee ID never proves human identity.
-    // verus-boundary f57625c4a5c4592a359dd890cea1972ae82d519b8e685bf30d6cc5a5111352c7 Resolves effective charter and personal grant lineage for finance_duty, routine_allowed and duty_covers.
+    // verus-boundary f57625c4a5c4592a359dd890cea1972ae82d519b8e685bf30d6cc5a5111352c7 Resolves effective charter and personal grant lineage for the scoped authority check.
     pub(super) fn annual_duty(
         &self,
         actor: &str,
@@ -1119,7 +1051,7 @@ impl Workspace {
     ) -> Outcome<(i64, Vec<DutyGrant>)> {
         self.scoped_duty(actor, membership, request, None)
     }
-    // verus-boundary 76424fabb2075c03f444695ade9489cfb22dd90f3ac2921f7c6052e0ac73d8c9 Checks the charter grant lineage, optional peer scope and annual effective dates using finance_duty and duty_covers.
+    // verus-boundary cf48edb00dcc41c633dcdf3039689e38a90372df7bfc13f0e095a20b951f0794 Checks the charter grant lineage, optional peer scope and annual effective dates using finance_duty and duty_covers.
     pub(super) fn scoped_duty(
         &self,
         actor: &str,
@@ -1142,14 +1074,6 @@ impl Workspace {
             r.obligation == Obligation::Internal,
         );
         let object = request.year.to_string();
-        // The yearly plan replaces a single ceiling. Forecasts never accumulate as new spending.
-        if request.action == "annual_plan"
-            && request.role.is_some()
-            && !(policy::routine_allowed(r.low_impact, r.reversible, r.separate, r.review)
-                && policy::within_allowance(0, request.amount, r.per_item, r.total))
-        {
-            return Err(denied());
-        }
         for g in &r.grants {
             if g.subject != actor {
                 continue;

@@ -52,6 +52,9 @@ use EffectPhase::*;
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Provider {
+    Local,
+    // Legacy wire identities are required to verify original receipts and
+    // compensate confirmed results. They have no new admission path.
     SyntheticOrder,
     SyntheticPublication,
     SyntheticBlind,
@@ -109,18 +112,12 @@ pub(super) enum Observation {
 }
 
 impl Provider {
-    // verus-boundary 91b4e9d516a7f2c371f03da06e99de14cdc2ebe7edb867b9755237c83ecb5147 Maps the three named synthetic exercise actions to their fixed provider contracts. Every other action lacks a provider.
-    fn for_action(action: &str) -> Self {
-        match action {
-            "simulate_order" => Self::SyntheticOrder,
-            "simulate_publish" => Self::SyntheticPublication,
-            "simulate_blind" => Self::SyntheticBlind,
-            _ => Self::Unavailable,
-        }
-    }
-    // verus-boundary 6ed845564ca94a6c9583ac93e1a0a304058161f057103fd1d9c61e153c4f0bf6 Encodes which synthetic provider collections have a scoped step index and a read contract.
+    // verus-boundary a58b703b70bc570bfce58e6bec387ca96358f1cc05e0b0bc02cab1ce6baf7c4d Encodes which synthetic provider collections have a scoped step index and a read contract.
     fn queryable(self) -> bool {
-        matches!(self, Self::SyntheticOrder | Self::SyntheticPublication)
+        matches!(
+            self,
+            Self::Local | Self::SyntheticOrder | Self::SyntheticPublication
+        )
     }
 }
 
@@ -170,7 +167,7 @@ impl EffectIntent {
 }
 
 impl FlowBook {
-    // verus-boundary fea2851ff6d27410b8225f6212742c5aa5e2f0d445384d5c17e7fab0108e0a53 Indexes the run and operation and encodes policy::effect_intent, effect_replay, effect_claim and effect_compensate outcomes as persisted attempts.
+    // verus-boundary 9456cc0cf9e6788e295e5a4ffb099dea88bfe898e48b8ccbabd0d54b4fb259d7 Indexes the run and operation and encodes policy::effect_intent, effect_replay, effect_claim and effect_compensate outcomes as persisted attempts.
     pub(super) fn effect_request(
         &mut self,
         author: &str,
@@ -215,7 +212,7 @@ impl FlowBook {
                         .binding
                         .clone();
                     if !policy::effect_intent(
-                        r.result == Some(true),
+                        !r.archived && r.result == Some(true),
                         binding.subject == author,
                         r.permitted(&self.versions, at),
                         !self.effects.iter().any(|x| x.binding.run == run),
@@ -229,7 +226,11 @@ impl FlowBook {
                     ) {
                         return Err(Failure::Conflict("effect_not_permitted"));
                     }
-                    let provider = Provider::for_action(&binding.action);
+                    let provider = if binding.action == "simulate_effect" {
+                        Provider::Local
+                    } else {
+                        Provider::Unavailable
+                    };
                     let phase = if provider == Provider::Unavailable {
                         Frozen
                     } else {
@@ -370,15 +371,40 @@ impl Ledger<'_> {
         doc! {"issuer":self.issuer,"organization":self.organization,"key":&item.key,"step":format!("{:?}",item.effect_step())}
     }
 
+    // verus-boundary fb701e826e90c9044e09963ec84e61649aee7ff6f7fc70492b9b131f6adbea05 Check policy::local_effect_allowed and the live operating status before a new local effect. A verified readback or compensation never requires a new admission.
+    async fn admit_effect(&self, item: &EffectIntent, step: EffectStep) -> Outcome<()> {
+        if step != EffectStep::Original {
+            return Ok(());
+        }
+        if !self.operating(None).await? {
+            return Err(Failure::Conflict("company_paused"));
+        }
+        // Removed incident handlers cannot clear a hold. Require positive
+        // closure for every prior case before a first send, in every year.
+        let pending = self.store.durable_collection("orbitIncident")
+            .find_one(doc! {"_id.issuer":self.issuer,"_id.organization":self.organization,
+                "$or":[{"records.cases":{"$not":{"$type":"array"}}},{"records.cases":{"$elemMatch":{"closed":{"$ne":true}}}}]})
+            .projection(doc! {"_id":1})
+            .await?;
+        if !policy::local_effect_allowed(item.provider == Provider::Local, pending.is_some()) {
+            return Err(Failure::Conflict(if pending.is_some() {
+                "incident_pending"
+            } else {
+                "retired_provider"
+            }));
+        }
+        Ok(())
+    }
+
     // The provider owns a separate majority record. It cannot mutate the Orbit intent.
-    // verus-boundary 8fb48f05c72645ef9442600aac0a11e61bdd298b57e913610dd6435de712d2d0 Checks the incident gate and supplies the original effect, lease and current clock to the local receipt writer.
+    // verus-boundary b03962e19a5ff042734e15f8c67a484183f088d89e53ff24928e87c608b40674 Checks the incident gate and supplies the original effect, lease and current clock to the local receipt writer.
     pub(super) async fn simulate_delivery(
         &self,
         item: &EffectIntent,
         lease: &Attempt,
         clock: impl FnOnce() -> u64,
     ) -> Outcome<()> {
-        super::incident::admit_effect(self, item, lease.step).await?;
+        self.admit_effect(item, lease.step).await?;
         let w = self.load().await?;
         self.insert_simulated(
             "orbitSyntheticDeliveries",
@@ -390,7 +416,7 @@ impl Ledger<'_> {
         .await
     }
 
-    // verus-boundary 7bf04ebe9edbf4cb674b348db497035cc8f974a38ab992d78d3f5fe30ea1aa71 Routes local bank and effect inserts via local_delivery_transaction. Acquire both version guards before final time checks. Abort on guard or insert error.
+    // verus-boundary 7bf04ebe9edbf4cb674b348db497035cc8f974a38ab992d78d3f5fe30ea1aa71 Routes local receipt inserts via local_delivery_transaction. Acquire both version guards before final time checks. Abort on guard or insert error.
     pub(super) async fn insert_simulated(
         &self,
         collection: &str,
@@ -623,7 +649,7 @@ impl Ledger<'_> {
             .map(|_| ())
     }
 
-    // verus-boundary b2e1b3cf55f94325e34c6a7e2d843be9247ac0501e5354abdafc0247b5db56e1 Performs the provider query, durable pre-send marker, delivery and independent readback around fenced effect_transition writes.
+    // verus-boundary 76f7f0a9fcbbf154ec49792cfa5b540ee042ed22e8cd027d5ac788e8d2b15dc6 Performs the provider query, durable pre-send marker, delivery and independent readback around fenced effect_transition writes.
     pub(super) async fn drive_effect(&self, item: &EffectIntent, lease: &Attempt) -> Outcome<()> {
         let observed = if item.provider.queryable() {
             match self.probe_effect(item).await? {
@@ -637,7 +663,7 @@ impl Ledger<'_> {
         } else {
             Observation::NoContract
         };
-        super::incident::admit_effect(self, item, lease.step).await?;
+        self.admit_effect(item, lease.step).await?;
         self.effect_transition(item, lease, observed, now).await?;
         self.simulate_delivery(item, lease, now).await?;
         if item.provider.queryable() {

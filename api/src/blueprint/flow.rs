@@ -1,6 +1,5 @@
 use super::{
     decision::DecisionTable,
-    desk::{DeskBook, DeskRequest},
     effect::{EffectIntent, EffectRequest},
     execution::*,
     model::{identifier, instance_id, issue, keys, label},
@@ -16,8 +15,6 @@ use utoipa::ToSchema;
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FlowBook {
-    #[serde(default)]
-    pub desk: DeskBook,
     #[serde(default)]
     pub effects: Vec<EffectIntent>,
     pub versions: Vec<FlowVersion>,
@@ -160,9 +157,6 @@ pub enum Action {
     rename_all_fields = "camelCase"
 )]
 pub enum FlowAction {
-    Desk {
-        request: DeskRequest,
-    },
     Effect {
         request: EffectRequest,
     },
@@ -204,6 +198,16 @@ pub enum FlowAction {
     },
 }
 
+impl FlowInput {
+    // verus-boundary 6f373cc44a52b6e32f3b4cee000cb82f44b8c31eb74766f101ccf9174bf5d878 Reject the retired private input on manual and scheduled starts through policy::active_input.
+    pub(super) fn admissible(&self) -> bool {
+        policy::active_input(
+            self.values.contains_key("service_case"),
+            self.facts.contains_key("service_case"),
+        )
+    }
+}
+
 impl FlowGraph {
     // verus-boundary 85c9f69d845c079d93445a8f6072c8debd891d1254174517218046bc9c072579 mechanical: resolves a key in an immutable node list.
     pub(super) fn node(&self, key: &str) -> Outcome<&FlowNode> {
@@ -212,24 +216,26 @@ impl FlowGraph {
             .find(|n| n.key == key)
             .ok_or(Failure::Missing)
     }
-    // verus-boundary a84e9f9ce2f56736c0105609aa87eab29df748f5ab3866c55cb24d9978a49e0d Extracts required wire fields and sizes for policy::flow_form.
+    // verus-boundary 2898380018a51274f8c8c64f5c67d3175e6b015c733f8e1691848503ec5264a0 Extracts required wire fields and sizes for policy::flow_form.
     pub(super) fn accepts(&self, input: &FlowInput) -> bool {
-        policy::plan_items(
-            input.facts.len(),
-            true,
-            input.facts.iter().all(|(k, v)| {
-                identifier(k) && !input.values.contains_key(k) && v.as_deref().is_none_or(label)
-            }),
-        ) && policy::flow_form(
-            input.amount_minor,
-            self.fields.len(),
-            input.values.len(),
-            self.fields
-                .iter()
-                .all(|key| input.values.get(key).is_some_and(|s| label(s))),
-        )
+        input.admissible()
+            && policy::plan_items(
+                input.facts.len(),
+                true,
+                input.facts.iter().all(|(k, v)| {
+                    identifier(k) && !input.values.contains_key(k) && v.as_deref().is_none_or(label)
+                }),
+            )
+            && policy::flow_form(
+                input.amount_minor,
+                self.fields.len(),
+                input.values.len(),
+                self.fields
+                    .iter()
+                    .all(|key| input.values.get(key).is_some_and(|s| label(s))),
+            )
     }
-    // verus-boundary 9f925d2223e6a7fe11428c33916430cd100b37e750186653079adfbb422046f6 Indexes node references and computes graph reachability and termination for policy::path_problem, policy::flow_limits, policy::join_possible and policy::deadline_valid.
+    // verus-boundary 6cd8a2e8055c9674788b2f07edf3e179e2aebdedcb5af9fe79b3962c6b84b61e Indexes node references and computes graph reachability and termination for policy::path_problem, policy::flow_limits, policy::join_possible and policy::deadline_valid.
     pub(super) fn validate_flow(&self, versions: &[FlowVersion]) -> Outcome<()> {
         let mut errors = vec![];
         let mut error = |path: &str, code| errors.push(issue(format!("/graph/{path}"), code));
@@ -248,7 +254,9 @@ impl FlowGraph {
         if !policy::plan_items(
             self.fields.len(),
             true,
-            self.fields.iter().all(|n| identifier(n))
+            self.fields
+                .iter()
+                .all(|n| identifier(n) && n != "service_case")
                 && self.fields.iter().collect::<BTreeSet<_>>().len() == self.fields.len(),
         ) {
             error("fields", "invalid_form")
@@ -492,7 +500,7 @@ impl FlowBook {
         }
         Ok(g)
     }
-    // verus-boundary c163c629951b1c5a107fe0978045dab819141ef8bf49717a34256fcff267a1a4 Decodes the action and extracts revision, input and sequence facts for policy::can_publish, policy::daily_allowed, policy::accept_trigger and the pinned interpreter.
+    // verus-boundary df89221005b483b5c8e01fb4ba8f85174c475818ce54d456c22e1da7d7b42c27 Decodes the action and extracts revision, input and sequence facts for policy::can_publish, policy::daily_allowed, policy::accept_trigger and the pinned interpreter.
     pub(super) fn change(
         &mut self,
         author: &str,
@@ -502,7 +510,6 @@ impl FlowBook {
     ) -> Outcome<()> {
         let revision = receipt.revision;
         match action {
-            FlowAction::Desk { request } => self.desk_change(author, request, receipt, now)?,
             FlowAction::Effect { request } => self.effect_request(author, request, receipt, now)?,
             FlowAction::Save { base, graph } => {
                 graph.validate_flow(&self.versions)?;
@@ -657,6 +664,9 @@ impl FlowBook {
                     .iter()
                     .position(|r| r.id == *id)
                     .ok_or(Failure::Missing)?;
+                if self.runs[row].archived {
+                    return Err(Failure::Conflict("archived_run"));
+                }
                 let mut item = self.runs[row].clone();
                 match action {
                     FlowAction::Signal {

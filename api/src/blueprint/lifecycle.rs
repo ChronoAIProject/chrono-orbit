@@ -1,17 +1,16 @@
 //! Restricted lifecycle records. Eligibility is evaluated on each operation and replay.
 use super::{
-    accounting::check_text,
-    annual_member, ledger,
-    model::identifier,
-    parse, policy,
-    private::{Cabinet, Officer},
-    request_key, App, Bytes, DutyRole, Failure, FiscalYear, HeaderMap, Json, Method, Outcome, Path,
-    Receipt, State,
-};
-use super::{
     companies,
     governance::{person, Proposal},
-    CompanyMember, EffectPhase, JournalEvent, Ledger, ReportingSide, Workspace,
+    CompanyMember, EffectPhase, Ledger, Workspace,
+};
+use super::{
+    ledger,
+    model::{identifier, label},
+    parse, policy,
+    private::{Cabinet, Officer},
+    request_key, App, Bytes, CompanyAction, DutyRole, Failure, HeaderMap, Json, Method, Outcome,
+    Path, Receipt, State,
 };
 use crate::identity::now;
 use crate::store::Store;
@@ -20,6 +19,31 @@ use mongodb::bson::{self, doc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use DutyRole::{Approve, Handle, Review};
+#[derive(Deserialize)]
+pub(super) struct FiscalYear {
+    pub year: Option<u32>,
+}
+
+// verus-boundary fca7e909dc9d093fb8823c419cd90a101164cc8570b373ec2a610dfeb97c2b79 Requests fresh company membership before narrowing to personal charter grants.
+pub(super) async fn annual_member(
+    a: &App,
+    h: &HeaderMap,
+    method: &Method,
+    org: &str,
+) -> Outcome<CompanyMember> {
+    let m = companies::authorize(a, h, method, org, CompanyAction::Read)
+        .await
+        .map_err(Failure::Auth)?;
+    if !matches!(m.role.as_str(), "admin" | "member") {
+        return Err(Failure::Auth(crate::DENIED));
+    }
+    Ok(m)
+}
+
+// verus-boundary 5a33e6dbb8f74875f31d6f815f7afe818f3ca6084eb5c1736c6b39561f4b8f74 Trims event and evidence keys before the registered label length check.
+pub(super) fn check_text(s: &str) -> bool {
+    label(s) && s.trim() == s
+}
 const COLLECTION: &str = "orbitLifecycle";
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -632,8 +656,8 @@ impl Officer<'_> {
     }
 }
 
-// verus-boundary c4c993dc1aa436afefb375a51182a7686e16de182b882cb1bb557bd62228299d Reads local unresolved work and fiscal facts without returning client bodies, personnel data, protected subjects or other-year detail.
-fn outstanding(w: &Workspace, at: u64) -> Outcome<Vec<ExitBlocker>> {
+// verus-boundary 299f962906e936d140ad6e28abebda95abb0d4ad4fe9de7e0c5646fd233fbbca Reads local unresolved work and archive blockers without returning client bodies, personnel data, protected subjects or other-year detail.
+fn outstanding(w: &Workspace, _at: u64) -> Outcome<Vec<ExitBlocker>> {
     let mut out = vec![];
     let mut mark = |category, reason: &str| {
         out.push(ExitBlocker {
@@ -654,73 +678,10 @@ fn outstanding(w: &Workspace, at: u64) -> Outcome<Vec<ExitBlocker>> {
             mark(Orders, "effect_pending")
         }
     }
-    let date = chrono::DateTime::from_timestamp(at as i64, 0)
-        .ok_or(Failure::Unavailable)?
-        .date_naive();
-    for book in &w.settlements {
-        let j = w
-            .journals
-            .iter()
-            .find(|j| j.year == book.year)
-            .ok_or_else(pending)?;
-        if w.bank_pending(book.year, 12) {
-            mark(Refunds, "bank_pending")
-        }
-        for item in book.balances(j, date)? {
-            if item.open != 0 || item.state != "cleared" {
-                mark(
-                    if item.collection { Receivables } else { Debts },
-                    "unsettled",
-                )
-            }
-        }
-    }
-    for j in &w.journals {
-        j.trial_balance()?;
-        if j.vouchers
-            .iter()
-            .any(|v| v.posted.is_none() && v.rejected.is_none())
-        {
-            mark(Debts, "voucher_pending")
-        }
-        for v in j.active_entries() {
-            if !w.reports.iter().any(|r| {
-                r.year == j.year
-                    && r.month == v.input.month
-                    && r.close_revision.is_some()
-                    && r.blocked.is_empty()
-                    && r.tax_rule_known
-                    && r.filing_receipt.is_some()
-            }) {
-                mark(Taxes, "tax_unverified")
-            }
-            match v.input.entry {
-                JournalEvent::Sale { .. } => {
-                    let s = j.schedule(v.id())?;
-                    if s.receivable > 0 {
-                        mark(Receivables, "open_sale")
-                    }
-                    if s.remaining > 0 {
-                        mark(Orders, "unfulfilled")
-                    }
-                }
-                JournalEvent::Charge { gross, .. } => {
-                    let paid = j
-                        .active_entries()
-                        .filter_map(|i| match i.input.entry {
-                            JournalEvent::Payout { charge, amount } if charge == v.id() => {
-                                Some(amount)
-                            }
-                            _ => None,
-                        })
-                        .try_fold(0u64, |s, n| s.checked_add(n));
-                    if paid != Some(gross) {
-                        mark(Debts, "open_charge")
-                    }
-                }
-                _ => {}
-            }
-        }
+    // Retired books cannot certify settlement. Preserve their original bytes
+    // and withhold archive clearance until their obligations are reconciled.
+    if w.archive.pending() {
+        mark(Retention, "legacy_unverified")
     }
     Ok(out)
 }
@@ -749,7 +710,7 @@ struct ExitUnit {
     owner: Option<String>,
     evidence: Option<String>,
 }
-// verus-boundary 06ea74dbb0cdf4856163937c2f7ca6e02ba2501119dff0eda34da89f0f801286 Reads only the #23 appointment and handoff projection, unresolved work, restricted holds and #45 reservations in the same tenant. An external revocation never follows from local acceptance alone.
+// verus-boundary 3a624d36a36f6749ecdad4d8d3cc6e99896d73fabaa3723b5300cf2533ac342e Reads only the #23 appointment and handoff projection, unresolved work, restricted holds and #45 reservations in the same tenant. An external revocation never follows from local acceptance alone.
 async fn remaining(app: &App, m: &CompanyMember, at: u64) -> Outcome<Vec<ExitBlocker>> {
     let common = doc! {"_id.issuer":&m.issuer,"_id.organizationId":&m.organization_id};
     let mut out = vec![];
@@ -815,26 +776,16 @@ async fn remaining(app: &App, m: &CompanyMember, at: u64) -> Outcome<Vec<ExitBlo
             mark(Access, "externalVerification")
         }
     }
-    for (name, check) in [
-        (
-            "orbitPrivacy",
-            doc! {"records.items":{"$elemMatch":{"$or":[{"held":true},{"terms.locations":"external"}]}}},
-        ),
-        (
-            "orbitIncident",
-            doc! {"records.cases":{"$elemMatch":{"closed":false}}},
-        ),
-        (
-            "orbitConsulting",
-            doc! {"records.projects":{"$elemMatch":{"$or":[{"proof":null},{"disposed":false}]}}},
-        ),
-        (
-            "orbitRegulated",
-            doc! {"records.cases":{"$elemMatch":{"material":{"$ne":null}}}},
-        ),
+    // A retired private book cannot be inferred to be released or empty.
+    for name in [
+        "orbitPrivacy",
+        "orbitIncident",
+        "orbitConsulting",
+        "orbitRegulated",
+        "orbitIntegrity",
+        "orbitQuality",
     ] {
-        let mut filter = doc! {"_id.issuer":&m.issuer,"_id.organization":&m.organization_id};
-        filter.extend(check);
+        let filter = doc! {"_id.issuer":&m.issuer,"_id.organization":&m.organization_id};
         if app
             .store
             .durable_collection(name)
@@ -857,7 +808,7 @@ fn register<'a>(app: &'a App, member: &'a CompanyMember) -> Cabinet<'a> {
         collection: COLLECTION,
     }
 }
-// verus-boundary 69bc57d1e31bd18e28b34452b60baed5aa66c8c3479ae9e4e0d6c5e9e36a8d11 Maps each side to the original #48 counterparty scope plus #42 annual lifecycle role, with no new identity authentication.
+// verus-boundary 78cdb995ed83571d5bb065b0327a88557ad2e12b273dc609c460565f39cfca1a Maps each side to the original #48 counterparty scope plus #42 annual lifecycle role, with no new identity authentication.
 fn relationship_scope(
     w: &Workspace,
     m: &CompanyMember,
@@ -865,14 +816,16 @@ fn relationship_scope(
     peer: &str,
     at: u64,
 ) -> Outcome<i64> {
-    let side = ReportingSide {
-        issuer: &m.issuer,
-        who: &m.subject,
-        org: &m.organization_id,
-        role: &m.role,
-        workspace: w,
+    let grant = super::AnnualDuty {
+        action: "consolidate",
+        role: Some(DutyRole::Consult),
+        year,
+        amount: 0,
+        at,
     };
-    if !side.scope(year, peer, at) {
+    if w.scoped_duty(&m.subject, &m.role, grant, Some(&format!("{year}:{peer}")))
+        .is_err()
+    {
         return Err(Failure::Missing);
     }
     let a = Officer {

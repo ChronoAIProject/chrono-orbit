@@ -22,11 +22,6 @@ pub(super) struct Cabinet<'a> {
     pub collection: &'static str,
 }
 
-pub(super) enum Precommit<'a> {
-    Admission { new_work: bool },
-    Incident(&'a crate::auth::CompanyAccount),
-}
-
 impl Cabinet<'_> {
     // verus-boundary ab2f22faa30ddd0bc05fd5d68efdfd1366792cce90e02032f02bf09350278c9f Encodes issuer, tenant and period into the Mongo primary key.
     fn tenant(&self) -> Document {
@@ -53,13 +48,12 @@ impl Cabinet<'_> {
         bson::deserialize_from_document(row).map_err(|_| Failure::Unavailable)
     }
 
-    // verus-boundary ce16477dba5639b41e74c0c8047a7d2e97d51198e6683272f6bd360232f1f481 Acquires guard_revision before check_staged_work for new actions. Rechecks personal duty and aborts on guard or MongoDB failure.
+    // verus-boundary 880ddfa24970fd0799ebe8c95c10a41abdaa483968f143f7304901c48286194b Acquires guard_revision before updating the private lifecycle book. Rechecks personal duty and aborts on guard or MongoDB failure.
     async fn persist(
         &self,
         charter_revision: i64,
         old: i64,
         row: Document,
-        new_work: bool,
         recheck: impl FnOnce(u64) -> Outcome<()>,
     ) -> Outcome<()> {
         let db = &self.app.store.db;
@@ -73,15 +67,6 @@ impl Cabinet<'_> {
             super::guard_revision(self.app, self.member, &mut session, charter_revision)
                 .await
                 .map_err(Failure::Auth)?;
-            if new_work {
-                // A pause writes this same charter key, including the first
-                // decision when the lifecycle register does not yet exist.
-                super::ledger(self.app, self.member)
-                    .check_staged_work(&mut session, None)
-                    .await?;
-                #[cfg(test)]
-                super::effect_tests::checkpoint(super::effect_tests::Cut::JournalStaged).await;
-            }
             recheck(crate::identity::now())?;
             let stored = db
                 .collection::<Document>(self.collection)
@@ -103,47 +88,12 @@ impl Cabinet<'_> {
         Ok(())
     }
 
-    // verus-boundary de74edf0f3322bc256dce29e2623ca3d89eaec0d797aa43c6ea00627eb4365cc Forwards existing private records and lifecycle decisions, including resumption, without an operating prerequisite.
+    // verus-boundary 69fefc26dd35a25e4e2cd70e6f87a28f5a2fe79364f0ea90d8718f0bff81b047 Reconcile the authorized private command through replay_matches and next_revision. A lifecycle decision must remain possible while paused.
     pub async fn commit<T: Default + Serialize + DeserializeOwned, C: Serialize>(
         &self,
         key: &str,
         expected: i64,
         command: &C,
-        authorize: impl Fn(&Workspace, u64) -> Outcome<()>,
-        mutate: impl FnOnce(&mut T, &Workspace, i64, u64) -> Outcome<()>,
-    ) -> Outcome<Receipt> {
-        self.commit_with_admission(key, expected, command, false, authorize, mutate)
-            .await
-    }
-
-    // verus-boundary 715cc1293faa83aecdee28e0c46949ea5709dd29a5a363fac523177e90746a69 Forwards the caller's operating requirement unchanged to the guarded private commit.
-    pub async fn commit_with_admission<T: Default + Serialize + DeserializeOwned, C: Serialize>(
-        &self,
-        key: &str,
-        expected: i64,
-        command: &C,
-        new_work: bool,
-        authorize: impl Fn(&Workspace, u64) -> Outcome<()>,
-        mutate: impl FnOnce(&mut T, &Workspace, i64, u64) -> Outcome<()>,
-    ) -> Outcome<Receipt> {
-        self.commit_checked(
-            key,
-            expected,
-            command,
-            Precommit::Admission { new_work },
-            authorize,
-            mutate,
-        )
-        .await
-    }
-
-    // verus-boundary c2638b43624a16fd6521affdd85d7089e1ad18c2a946d0a364cdca740ddad3c4 Replays by authorized subject and digest. Before a new CAS, checks incident_actor against fresh membership or retains the existing operating requirement.
-    pub async fn commit_checked<T: Default + Serialize + DeserializeOwned, C: Serialize>(
-        &self,
-        key: &str,
-        expected: i64,
-        command: &C,
-        check: Precommit<'_>,
         authorize: impl Fn(&Workspace, u64) -> Outcome<()>,
         mutate: impl FnOnce(&mut T, &Workspace, i64, u64) -> Outcome<()>,
     ) -> Outcome<Receipt> {
@@ -201,28 +151,8 @@ impl Cabinet<'_> {
         }
         #[cfg(test)]
         super::effect_tests::checkpoint(super::effect_tests::Cut::BeforeJournal).await;
-        // No provider I/O inside the Mongo transaction. A failed read must
-        // not fall through to persist error recovery under the cached role.
-        let new_work = match check {
-            Precommit::Admission { new_work } => new_work,
-            Precommit::Incident(account) => {
-                let role = account
-                    .role(&self.member.organization_id)
-                    .await
-                    .map_err(Failure::Auth)?;
-                if !policy::incident_actor(
-                    account.issuer == self.member.issuer,
-                    account.subject == self.member.subject,
-                    role == "admin",
-                    role == "member",
-                ) {
-                    return Err(Failure::Auth(crate::DENIED));
-                }
-                false
-            }
-        };
         if let Err(error) = self
-            .persist(workspace.revision, expected, row, new_work, |t| {
+            .persist(workspace.revision, expected, row, |t| {
                 authorize(&workspace, t)
             })
             .await

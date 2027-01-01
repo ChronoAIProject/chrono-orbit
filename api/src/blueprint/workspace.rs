@@ -17,9 +17,6 @@ pub enum Change {
     RequestWork {
         request: super::WorkRequest,
     },
-    Market {
-        action: super::MarketAction,
-    },
     Template {
         action: TemplateAction,
     },
@@ -120,39 +117,18 @@ pub struct Operation {
 pub struct Workspace {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) outputs: Vec<super::WorkOutput>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) editorial: Option<super::EditorialBook>,
-    #[serde(default)]
-    pub market: super::MarketBook,
-    #[serde(default)]
-    pub sales: super::SalesBook,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub support: Vec<super::SupportCase>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub releases: Vec<super::Rollout>,
-    #[serde(default)]
-    pub delivery: super::DeliveryBook,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub services: Vec<super::ServiceEvent>,
+    // Kept outside both command decoding and the public snapshot.
+    #[serde(skip)]
+    pub(super) archive: super::storage::Archive,
     #[serde(default)]
     pub governance: super::governance::Governance,
     #[serde(default)]
     pub controls: super::ControlBook,
     #[serde(default)]
-    pub strategy: Vec<super::PlanEdition>,
-    #[serde(default)]
-    pub improvements: Vec<super::Improvement>,
-    #[serde(default)]
-    pub journals: Vec<super::FiscalJournal>,
-    #[serde(default)]
-    pub settlements: Vec<super::SettlementBook>,
-    #[serde(default)]
-    pub reports: Vec<super::MonthlyReport>,
-    #[serde(default)]
     pub templates: TemplateBook,
     #[serde(default)]
     pub workflows: FlowBook,
-    #[serde(default)]
+    #[serde(default, rename = "generationJobs")]
     pub plans: Vec<PlanJob>,
     pub revision: i64,
     pub versions: Vec<Version>,
@@ -166,13 +142,6 @@ pub struct Workspace {
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BlueprintSnapshot {
-    sales: super::SalesBook,
-    support: super::SupportView,
-    software: super::SoftwareView,
-    delivery: super::DeliveryBook,
-    subscriptions: Option<Vec<super::ServiceStatus>>,
-    services: Vec<super::ServiceEvent>,
-    market: super::MarketBook,
     templates: TemplateBook,
     workflows: FlowBook,
     revision: i64,
@@ -212,8 +181,11 @@ impl Workspace {
         self.versions.iter().rev().find(|v| v.draft.is_some())
     }
 
-    // verus-boundary 7bebf06df0fef685cd9b41edfe32a2db3f3254f38120bc09a13012e23ccf96c2 mechanical: looks up the requested immutable version in the tenant document.
+    // verus-boundary e7c4e919c81144453414b469da967a947426e284ea571cd0d8f5f87dae990b18 Reject retired plan metadata before looking up the immutable version in the tenant document.
     pub fn version(&self, id: i64) -> Outcome<&Version> {
+        if self.archive.has_plan(id) {
+            return Err(Failure::Conflict("archived_plan"));
+        }
         self.versions
             .iter()
             .find(|v| v.revision == id)
@@ -239,7 +211,7 @@ impl Workspace {
         }
     }
 
-    // verus-boundary 5a415ee773089b68949dc94e90b39007eda18b96d01fe6ee9af7fd77174700e6 Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
+    // verus-boundary 42efe8db643e81acdb19a24f26d4a5f441b6c14e48f0689f6bf360f1e85ce186 Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
     pub fn apply(&mut self, author: &str, command: Command) -> Outcome<Receipt> {
         let revision = policy::next_revision(self.revision, command.expected_revision)
             .ok_or(Failure::Conflict("revision_conflict"))?;
@@ -253,9 +225,6 @@ impl Workspace {
         match command.change {
             Change::RequestWork { request } => {
                 self.request_work(author, request, &mut receipt, crate::identity::now())?
-            }
-            Change::Market { action } => {
-                self.market_change(author, action, &mut receipt, crate::identity::now())?
             }
             Change::Template { action } => self.template_change(author, action, &mut receipt)?,
             Change::Flow { action } => {
@@ -304,13 +273,12 @@ impl Workspace {
                 ) {
                     return Err(Failure::Conflict("plan_changed"));
                 }
-                let base = job.request.base.map(|n| self.version(n)).transpose()?;
-                let (definition, plan) = outline.compile(&job, &model, usage, base)?;
+                let (definition, plan) = outline.compile(&job, &model, usage)?;
                 let problems = validate(&definition);
                 if !problems.is_empty() {
                     return Err(Failure::Invalid(problems));
                 }
-                record(&definition, &plan.sample).map_err(Failure::Invalid)?;
+                plan.validate_sample(&definition)?;
                 self.plans
                     .iter_mut()
                     .find(|j| j.id == id)
@@ -339,12 +307,8 @@ impl Workspace {
                             .as_ref()
                             .ok_or(Failure::Conflict("not_generated"))?;
                         let job = self.work(&generated.generator, generated.request_id)?.job;
-                        let (definition, plan) = outline.compile(
-                            &job,
-                            &generated.model,
-                            generated.usage.clone(),
-                            Some(prior),
-                        )?;
+                        let (definition, plan) =
+                            outline.compile(&job, &generated.model, generated.usage.clone())?;
                         (definition, Some(base), Some(plan))
                     }
                     Change::Edit { base, definition } => {
@@ -377,7 +341,7 @@ impl Workspace {
                     return Err(Failure::Invalid(problems));
                 }
                 if let Some(p) = &plan {
-                    record(&definition, &p.sample).map_err(Failure::Invalid)?;
+                    p.validate_sample(&definition)?;
                 }
                 self.versions.push(Version {
                     plan,
@@ -425,7 +389,9 @@ impl Workspace {
                 record: input,
             } => {
                 let published = self.published().ok_or(Failure::Conflict("not_published"))?;
-                if !policy::current_publication(published.revision, version) {
+                if self.archive.has_plan(version)
+                    || !policy::current_publication(published.revision, version)
+                {
                     return Err(Failure::Conflict("publication_changed"));
                 }
                 let (state, refs) =
@@ -495,11 +461,9 @@ impl Workspace {
         Ok(receipt)
     }
 
-    // verus-boundary d46785b6f54e5c3ba5373817ab983c62886f2ccc0b90cd38b60582f45ea5c5e8 Maps policy::open_plan to owned pending request ids, and policy::view_member to the rows and state counts.
+    // verus-boundary 8193b1c5cb14f9e7d2a3e609f3d9126fcab56f4b2ca082b945a69d174ca79c98 Maps policy::open_plan to owned pending request ids, and policy::view_member to the rows and state counts.
     pub fn snapshot(mut self, author: &str) -> BlueprintSnapshot {
-        let at = crate::identity::now();
-        let software = self.software_view(author, at);
-        let support = self.support_view(author, at);
+        self.workflows.runs.retain(|r| !r.archived);
         let published = self.published();
         let mut views = Vec::new();
         if let Some(version) = published {
@@ -536,8 +500,6 @@ impl Workspace {
             }
         }
         BlueprintSnapshot {
-            support,
-            software,
             revision: self.revision,
             pending_plans: self
                 .plans
@@ -552,11 +514,6 @@ impl Workspace {
                 .map(|p| p.id)
                 .collect(),
             published: published.map(|v| v.revision),
-            subscriptions: self.service_views(at),
-            services: self.services,
-            market: self.market,
-            sales: self.sales,
-            delivery: self.delivery,
             workflows: self.workflows,
             templates: self.templates,
             versions: self.versions,

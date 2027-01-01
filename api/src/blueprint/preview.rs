@@ -14,10 +14,6 @@ pub struct Scenario {
     pub sample: RecordInput,
     pub budget_minor: u64,
     pub estimated_minor: Option<u64>,
-    pub reviewer: Option<String>,
-    pub qualification: bool,
-    pub requested_permissions: Vec<String>,
-    pub allowed_permissions: Vec<String>,
     pub step_limit: usize,
 }
 
@@ -31,7 +27,7 @@ pub struct Preview {
 }
 
 /// No actor, network client, credential or storage handle enters this interpreter.
-// verus-boundary 58e3f3636fc46b3c9b6788d1dcf11bcbb13ac8381456919a28c09f3590c90393 Maps synthetic inputs to policy::simulation_limit, policy::affordable and policy::allow_simulation and emits the trace bounded by policy::stop_simulation.
+// verus-boundary 9f385e90fbb0df480fdca4913a64e45934a9028e2f255a0d7c353e35f7a02323 Maps synthetic inputs to policy::simulation_limit, policy::affordable and emits the trace bounded by policy::stop_simulation.
 pub fn simulate(scenario: Scenario) -> Outcome<Preview> {
     let mut problems = validate(&scenario.definition);
     if !policy::simulation_limit(scenario.step_limit) {
@@ -57,14 +53,6 @@ pub fn simulate(scenario: Scenario) -> Outcome<Preview> {
             "missing_sample_target",
         ));
     }
-    let reviewer = scenario
-        .reviewer
-        .as_deref()
-        .is_some_and(|v| !v.trim().is_empty());
-    let permission = scenario
-        .requested_permissions
-        .iter()
-        .all(|p| scenario.allowed_permissions.contains(p));
     let within_budget = scenario
         .estimated_minor
         .is_some_and(|v| policy::affordable(v, scenario.budget_minor));
@@ -78,29 +66,13 @@ pub fn simulate(scenario: Scenario) -> Outcome<Preview> {
             },
         ));
     }
-    if !reviewer {
-        problems.push(issue("/reviewer", "reviewer_missing"));
-    }
-    if !scenario.qualification {
-        problems.push(issue("/qualification", "qualification_missing"));
-    }
-    if !permission {
-        problems.push(issue("/requestedPermissions", "scope_too_broad"));
-    }
     let mut preview = Preview {
         status: "rejected",
         estimated_minor: scenario.estimated_minor,
         problems,
         trace: vec![state.clone()],
     };
-    if !policy::allow_simulation(
-        scenario.estimated_minor.is_some(),
-        within_budget,
-        reviewer,
-        scenario.qualification,
-        permission,
-    ) || !preview.problems.is_empty()
-    {
+    if !preview.problems.is_empty() {
         return Ok(preview);
     }
     let mut sample = Instance {
