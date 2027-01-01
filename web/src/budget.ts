@@ -14,7 +14,7 @@ export type Receipt = {
   revision: number; subject: string; entry: Entry; scope: Scope | null
   holdDelta: number; costDelta: number; balance: { held: number; spent: number; available: number }
 }
-export type Book = { revision: number; receipts: Receipt[] }
+export type Book = { revision: number; receipts: Receipt[]; protectedEffects?: string[] }
 
 function matches(receipt: Receipt | undefined, subject: string, entry: Entry) {
   return receipt?.subject === subject && equalFields(receipt.entry, entry)

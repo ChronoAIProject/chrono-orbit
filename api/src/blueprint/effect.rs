@@ -7,7 +7,7 @@ use super::{
     workspace::Receipt,
     Failure, Ledger, Outcome,
 };
-use crate::identity::now;
+use crate::{budget::EffectFunding, identity::now};
 use mongodb::bson::{self, doc, Document};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -24,6 +24,8 @@ pub enum EffectRequest {
         run: String,
         key: String,
         owner: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        funding: Option<EffectFunding>,
     },
     Recover {
         key: String,
@@ -65,6 +67,8 @@ pub enum EffectStep {
 pub struct EffectIntent {
     pub key: String,
     pub owner: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub funding: Option<EffectFunding>,
     pub binding: DecisionBinding,
     pub provider: Provider,
     pub phase: EffectPhase,
@@ -164,7 +168,7 @@ impl EffectIntent {
 }
 
 impl FlowBook {
-    // verus-boundary c74b695d31edfb98733b4a9f768ecbdbcf55f5ffec73c25ff5763c8996b7052e Indexes the run and operation and encodes policy::effect_intent, effect_replay, effect_claim and effect_compensate outcomes as persisted attempts.
+    // verus-boundary fea2851ff6d27410b8225f6212742c5aa5e2f0d445384d5c17e7fab0108e0a53 Indexes the run and operation and encodes policy::effect_intent, effect_replay, effect_claim and effect_compensate outcomes as persisted attempts.
     pub(super) fn effect_request(
         &mut self,
         author: &str,
@@ -180,12 +184,18 @@ impl FlowBook {
         let prior = self.effects.iter_mut().find(|x| &x.key == key);
         let mismatch = Failure::Conflict("effect_key_conflict");
         let item = match request {
-            EffectRequest::Prepare { run, key, owner } => {
+            EffectRequest::Prepare {
+                run,
+                key,
+                owner,
+                funding,
+            } => {
                 if let Some(item) = prior {
                     if !policy::effect_replay(
                         item.binding.run == run,
                         item.owner == owner,
                         item.binding.subject == author,
+                        item.funding == funding,
                     ) {
                         return Err(mismatch);
                     }
@@ -226,6 +236,7 @@ impl FlowBook {
                     self.effects.push(EffectIntent {
                         key,
                         owner,
+                        funding,
                         binding,
                         provider,
                         phase,
@@ -358,7 +369,7 @@ impl Ledger<'_> {
     }
 
     // The provider owns a separate majority record. It cannot mutate the Orbit intent.
-    // verus-boundary 63ab405a73c18a75ecb6fb3e738a11ba7f70f95322cf1d619e52bbdf5e405ada Reads current rights and lease for delivery_ready and inserts a majority-acknowledged document in the synthetic service collection.
+    // verus-boundary 5d04200505240df402cf948f9b57506180f065f1173b51e30fe627ad719288c2 Reads current rights and lease for delivery_ready and inserts a majority-acknowledged document in the synthetic service collection.
     pub(super) async fn simulate_delivery(
         &self,
         item: &EffectIntent,
@@ -398,7 +409,8 @@ impl Ledger<'_> {
         if !policy::delivery_ready(
             last.token == lease.token
                 && last.generation == lease.generation
-                && current.binding.same_binding(&item.binding),
+                && current.binding.same_binding(&item.binding)
+                && current.funding == item.funding,
             last.armed,
             at < last.until,
             current.provider == Provider::SyntheticBlind && current.phase == Frozen,
@@ -458,7 +470,7 @@ impl Ledger<'_> {
             .transpose()
     }
 
-    // verus-boundary a0c75527be3e08c8e07de65e3ffe5fbe57975849d7e02af6e9ec7a5377aae317 Serializes original step or proof and applies advance_effect through the tenant revision CAS.
+    // verus-boundary 22759d80031e28f2bddf3ae173f5ce57d48011f70c9c1e0057f38a1c49253612 Serializes original step or proof and applies advance_effect through the tenant revision CAS.
     pub(super) async fn effect_transition(
         &self,
         item: &EffectIntent,
@@ -489,27 +501,36 @@ impl Ledger<'_> {
         ))
         .map_err(|_| Failure::Unavailable)?;
         ledger
-            .transact(&operation, &bytes, |w| {
-                let revision =
-                    policy::next_revision(w.revision, w.revision).ok_or(Failure::Capacity)?;
-                let at = clock();
-                if !matches!(&proof, Observation::Found(_))
-                    && !w
-                        .workflows
-                        .runs
-                        .iter()
-                        .any(|r| r.id == item.binding.run && w.send_allowed(r, at))
-                {
-                    return Err(Failure::Conflict("control_stopped"));
-                }
-                w.workflows.advance_effect(&item.key, lease, proof, at)?;
-                w.revision = revision;
-                Ok(Receipt {
-                    revision,
-                    version: item.binding.version,
-                    instance: Some(item.binding.run.clone()),
-                })
-            })
+            .transact_funded(
+                &operation,
+                &bytes,
+                if matches!(&proof, Observation::Found(_)) {
+                    super::storage::Hold::Unblock
+                } else {
+                    super::storage::Hold::Protect
+                },
+                |w| {
+                    let revision =
+                        policy::next_revision(w.revision, w.revision).ok_or(Failure::Capacity)?;
+                    let at = clock();
+                    if !matches!(&proof, Observation::Found(_))
+                        && !w
+                            .workflows
+                            .runs
+                            .iter()
+                            .any(|r| r.id == item.binding.run && w.send_allowed(r, at))
+                    {
+                        return Err(Failure::Conflict("control_stopped"));
+                    }
+                    w.workflows.advance_effect(&item.key, lease, proof, at)?;
+                    w.revision = revision;
+                    Ok(Receipt {
+                        revision,
+                        version: item.binding.version,
+                        instance: Some(item.binding.run.clone()),
+                    })
+                },
+            )
             .await
             .map(|_| ())
     }

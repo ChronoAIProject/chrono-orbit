@@ -114,6 +114,7 @@ function Ledger({ company, period, t, recheck }: {
         <strong>{last.balance[k]} <small>{plan.currency}</small></strong></div>)}
     </div>}
     <p role="status" aria-live="polite">{busy ? t.working : t[notice]} {book && pending && <code>{pending.key}</code>}</p>
+    {book?.protectedEffects?.length ? <p>{t.budget_effect_pending} <code>{book.protectedEffects.join(' · ')}</code></p> : null}
     {book && pending && notice === 'missing' && <div>
       <p>{t[pending.command.kind]} · {pending.period}</p>
       <dl>{Object.entries(pending.command).filter(([k]) => k !== 'kind').flatMap(([key, value]) =>
@@ -141,7 +142,7 @@ function Ledger({ company, period, t, recheck }: {
           {kind === 'reserve' && dimensions.map(n => field(n))}
           {(kind === 'usage' || kind === 'settle') && <label>{t.reservation}
             <select required name="reservation" defaultValue=""><option value="" disabled>{t.choose}</option>
-              {open?.map(r => <option key={r.revision} value={r.entry.key}>{r.entry.key} · {r.scope?.root}</option>)}
+              {open?.map(r => <option key={r.revision} disabled={kind === 'settle' && book.protectedEffects?.includes(r.entry.key)} value={r.entry.key}>{r.entry.key} · {r.scope?.root}</option>)}
             </select></label>}
           {kind === 'usage' && <>{field('unit')}{field('quantity', true)}</>}
           {kind === 'refund' && field('invoice')}

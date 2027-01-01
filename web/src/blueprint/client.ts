@@ -313,11 +313,13 @@ export type FlowRun = {
   reports: { ticket: string; state: string; evidence: string }[]
 }
 type Calendar = { zone: string; first: string; days: number; hour: number; minute: number }
+type EffectFunding = {period:number; currency:string; reservation:string}
 export type EffectRequest =
-  | {kind:'prepare'; run:string; key:string; owner:string}
+  | {kind:'prepare'; run:string; key:string; owner:string; funding?:EffectFunding}
   | {kind:'recover'; key:string}
   | {kind:'compensate'; key:string; reason:string}
 export type EffectIntent = {
+  funding?: EffectFunding
   key:string; owner:string; binding:DecisionBinding; provider:'syntheticOrder'|'syntheticPublication'|'syntheticBlind'|'unavailable'
   phase:'prepared'|'checking'|'confirmed'|'compensating'|'reversed'|'corrected'|'frozen'
   attempts:{generation:number;holder:string;step:string;started:number;until:number;armed:boolean}[]

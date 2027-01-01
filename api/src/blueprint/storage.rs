@@ -37,6 +37,14 @@ fn version_roles(document: &mut Document, encode: bool) -> Outcome<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Hold {
+    None,
+    Check,
+    Protect,
+    Unblock,
+}
+
 impl Ledger<'_> {
     // verus-boundary 7fc7a4eb890fdaf6a9282a5df74f81206b75de3f99a9c298569a26c8920279c6 mechanical: subscribes to a tenant and author scoped MongoDB change stream before reading the job and waits for one completion within the deadline.
     pub async fn wait_once(&self, id: i64) -> Outcome<()> {
@@ -86,12 +94,24 @@ impl Ledger<'_> {
     }
 
     /// A single majority-acknowledged CAS includes the new version and original receipt.
-    // verus-boundary e55d2c9e06a27dbb2b9d4b4c0ca7d743467c0c41782e9bf0d7bac42399c9139d mechanical: serializes the administrator command for the shared MongoDB transaction and receipt lookup.
+    // verus-boundary 84bc1efdaca3d142c734bbb038430672ff1a02889b92a8c326c5e29b3d451088 mechanical: serializes the administrator command for the shared MongoDB transaction and receipt lookup.
     pub async fn commit(&self, key: &str, command: Command) -> Outcome<Receipt> {
         let bytes = serde_json::to_vec(&command).map_err(|_| Failure::Unavailable)?;
         let mut work = None;
+        let hold = match &command.change {
+            Change::Flow {
+                action: super::FlowAction::Effect { request },
+            } => match request {
+                super::EffectRequest::Prepare {
+                    funding: Some(_), ..
+                } => Hold::Check,
+                super::EffectRequest::Compensate { .. } => Hold::Protect,
+                _ => Hold::None,
+            },
+            _ => Hold::None,
+        };
         let receipt = self
-            .transact(key, &bytes, |book| {
+            .transact_funded(key, &bytes, hold, |book| {
                 let recover = match &command.change {
                     Change::Flow {
                         action:
@@ -131,11 +151,64 @@ impl Ledger<'_> {
         Ok(receipt)
     }
 
-    // verus-boundary af6dd8649e4c7f84ff99530fc203bc9f3915920b02cebd628b211847aa8e1dc4 Serializes the candidate for super::policy::fits_workspace and performs the journaled MongoDB CAS and receipt reconciliation.
+    // verus-boundary f971f35af07c77b93d0a9f4cebc7eaf58790e857a1544a21217d23e09246beeb Forwards commands without a funded effect to the same workspace CAS.
     pub(super) async fn transact(
         &self,
         key: &str,
         bytes: &[u8],
+        mutate: impl FnOnce(&mut Workspace) -> Outcome<Receipt>,
+    ) -> Outcome<Receipt> {
+        self.transact_funded(key, bytes, Hold::None, mutate).await
+    }
+
+    // verus-boundary 6252be50e8b935bdb2280ad23d9884836c44d00188a44c5fbcf4b3ebf8663ed1 Performs version-conditional writes of the scoped reservation guard and the tenant blueprint in one journaled majority transaction. No provider operation occurs inside it.
+    async fn persist_funded(
+        &self,
+        reservation: &str,
+        id: Document,
+        hold: Hold,
+        filter: Document,
+        row: Document,
+    ) -> Outcome<()> {
+        use mongodb::options::{Acknowledgment, WriteConcern};
+        let db = &self.store.db;
+        let mut session = db.client().start_session().await?;
+        let concern = WriteConcern::builder()
+            .w(Acknowledgment::Majority)
+            .journal(true)
+            .build();
+        session.start_transaction().write_concern(concern).await?;
+        let guard = match hold {
+            Hold::Unblock => doc! {"$pull":{"protectedEffects":reservation}},
+            Hold::Protect => doc! {"$addToSet":{"protectedEffects":reservation}},
+            _ => return Err(Failure::Unavailable),
+        };
+        let written = db
+            .collection::<Document>("companyBudgets")
+            .update_one(id, guard)
+            .session(&mut session)
+            .await?;
+        if written.matched_count != 1 {
+            return Err(Failure::Conflict("budget_changed"));
+        }
+        let stored = db
+            .collection::<Document>("orbitBlueprints")
+            .replace_one(filter, row)
+            .session(&mut session)
+            .await?;
+        if stored.matched_count != 1 {
+            return Err(Failure::Conflict("revision_conflict"));
+        }
+        session.commit_transaction().await?;
+        Ok(())
+    }
+
+    // verus-boundary 18ad4cf766156e3363ee3d876f580a57d59519b00f21509b8a5de15c81febdf6 Serializes the candidate for fits_workspace and checks the scoped effect hold before CAS. An operation replay precedes live budget checks and recovers uncertain commits.
+    pub(super) async fn transact_funded(
+        &self,
+        key: &str,
+        bytes: &[u8],
+        hold: Hold,
         mutate: impl FnOnce(&mut Workspace) -> Outcome<Receipt>,
     ) -> Outcome<Receipt> {
         let fingerprint = digest(&SHA256, bytes)
@@ -168,10 +241,46 @@ impl Ledger<'_> {
         ) {
             return Err(Failure::Capacity);
         }
+        let filter = doc! { "_id": self.tenant(), "revision": previous };
+        if !matches!(hold, Hold::None) {
+            let effect = ledger
+                .workflows
+                .effects
+                .iter()
+                .find(|e| Some(&e.binding.run) == receipt.instance.as_ref())
+                .ok_or(Failure::Unavailable)?;
+            if let Some(reference) = &effect.funding {
+                // Preparing an intent does not arm it. The arming transaction rechecks this version.
+                let id = reference
+                    .checked_book(
+                        self.store,
+                        self.issuer,
+                        self.organization,
+                        &effect.binding.subject,
+                        &effect.binding.run,
+                        effect.binding.amount_minor,
+                    )
+                    .await
+                    .map_err(Failure::Auth)?;
+                if !matches!(hold, Hold::Check) {
+                    return match self
+                        .persist_funded(&reference.reservation, id, hold, filter, row)
+                        .await
+                    {
+                        Ok(()) => Ok(receipt),
+                        Err(error) => self
+                            .load()
+                            .await?
+                            .replay(self.author, key, &fingerprint)?
+                            .ok_or(error),
+                    };
+                }
+            }
+        }
         let write = self
             .store
             .durable_collection("orbitBlueprints")
-            .replace_one(doc! { "_id": self.tenant(), "revision": previous }, row)
+            .replace_one(filter, row)
             .upsert(previous == 0)
             .await;
         let conflict = match write {

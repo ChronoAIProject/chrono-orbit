@@ -115,3 +115,16 @@ test('both the write and readback must match all fields, independent of JSON key
   await budgetRequest(company, entry.period, new AbortController().signal, entry, async (_, init) =>
     Response.json(init?.method === 'POST' ? reordered : { revision: 1, receipts: [reordered] }))
 })
+
+test('a workflow guard can change independently of the monetary revision', async () => {
+  const signal = new AbortController().signal
+  const reservation = { ...receipt, entry:{...entry,key:'brief',command:{kind:'reserve',amount:70,scope:{root:'r'}}} }
+  for (const protectedEffects of [['brief'], []]) {
+    const book = await budgetRequest(company, 202701, signal, undefined,
+      async () => Response.json({revision:1,receipts:[reservation],protectedEffects}))
+    assert.deepEqual(book.protectedEffects, protectedEffects)
+  }
+  await assert.rejects(budgetRequest(company, 202701, signal, entry,
+    async () => Response.json({error:'budget_effect_pending'},{status:409})),
+  (error:unknown) => error instanceof EntryRejected && error.message === 'budget_effect_pending')
+})

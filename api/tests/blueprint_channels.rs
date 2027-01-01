@@ -2171,3 +2171,267 @@ async fn blueprint_accounting_source_approval_and_recovery_on_both_channels() {
     }
     app.store.db.drop().await.unwrap()
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn funded_effect_keeps_the_actual_hold_when_compensation_is_unconfirmed() {
+    for scenario in ["failed", "reversed", "settled", "blind", "race"] {
+        funded_order(scenario).await;
+    }
+}
+async fn funded_order(scenario: &str) {
+    use crate::blueprint::decision_tests::{row, table_graph};
+    let (app, _provider, _, _, _, _) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let admin = || browser(&app, ACCOUNT, Some("g".into()));
+    let root = format!("/api/v1/companies/{ORG}/blueprint");
+    let budget = format!("/api/v1/companies/{ORG}/budget");
+    let mut graph = table_graph(json!([row("auto", "permit")]));
+    let blind = matches!(scenario, "blind" | "race");
+    graph["nodes"][0]["action"]["table"]["action"] = json!(if blind {
+        "simulate_blind"
+    } else {
+        "simulate_order"
+    });
+    let mut run = Value::Null;
+    for (i,action) in [
+        json!({"kind":"save","graph":graph}),
+        json!({"kind":"publish","draft":1}),
+        json!({"kind":"start","version":2,"key":"order","trigger":"manual","input":{"amountMinor":70,"values":{"brief":"synthetic"}}}),
+    ].into_iter().enumerate(){
+        let r=expect(&app,M::POST,&root,&keyed(admin(),&format!("setup-{i}")),flow_change(i as i64,action),200).await;
+        run=r["instance"].clone()
+    }
+    let entry = |key: &str, command: Value| json!({"issuer":ISSUER,"subject":ACCOUNT,"entry":{"period":202701,"key":key,"command":command}});
+    let open = entry(
+        "caps",
+        json!({"kind":"open","currency":"USD","limits":{"company":200,"project":200,"department":200,"employee":200,"root":200}}),
+    );
+    expect(&app, M::POST, &budget, &admin(), open, 200).await;
+    let reserve = |key: &str, root: &Value, amount: i64| {
+        entry(
+            key,
+            json!({"kind":"reserve","scope":{"root":root,"department":"ops","project":"orders","employee":"alpha"},"amount":amount}),
+        )
+    };
+    for request in [
+        reserve("other", &json!("wrong"), 70),
+        reserve("short", &run, 20),
+        reserve("matching", &run, 70),
+    ] {
+        expect(&app, M::POST, &budget, &proxy(), request, 200).await;
+    }
+    let prepare = |month: u32, currency: &str, reservation: &str| {
+        flow_change(
+            3,
+            json!({"kind":"effect","request":{"kind":"prepare","key":"order-7","owner":"finance","run":run,"funding":{"period":month,"currency":currency,"reservation":reservation}}}),
+        )
+    };
+    for bad in [
+        prepare(202702, "USD", "matching"),
+        prepare(202701, "EUR", "matching"),
+        prepare(202701, "USD", "short"),
+        prepare(202701, "USD", "other"),
+    ] {
+        expect(&app, M::POST, &root, &keyed(admin(), "prepare"), bad, 409).await;
+    }
+    let prepared = prepare(202701, "USD", "matching");
+    let accepted = expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(admin(), "prepare"),
+        prepared.clone(),
+        200,
+    )
+    .await;
+    let mut changed = prepare(202702, "USD", "matching");
+    changed["expectedRevision"] = json!(4);
+    expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(proxy(), "switch"),
+        changed,
+        409,
+    )
+    .await;
+    let recover = |revision| {
+        flow_change(
+            revision,
+            json!({"kind":"effect","request":{"kind":"recover","key":"order-7"}}),
+        )
+    };
+    let settle = entry(
+        "invoice",
+        json!({"kind":"settle","reservation":"matching","amount":0}),
+    );
+    if blind || scenario == "settled" {
+        let send = call(&app, M::POST, &root, keyed(proxy(), "submit"), recover(4));
+        let release = call(&app, M::POST, &budget, admin(), settle);
+        let (submitted, closed) = match scenario {
+            "settled" => {
+                let c = release.await;
+                (send.await, c)
+            }
+            "blind" => (send.await, release.await),
+            _ => tokio::join!(send, release),
+        };
+        assert_eq!(submitted.0, 200);
+        let state = expect(&app, M::GET, &root, &admin(), Value::Null, 200).await;
+        let ledger = expect(
+            &app,
+            M::GET,
+            &format!("{budget}?period=202701"),
+            &proxy(),
+            Value::Null,
+            200,
+        )
+        .await;
+        let sent = app
+            .store
+            .durable_collection("orbitSyntheticDeliveries")
+            .count_documents(mongodb::bson::doc! {})
+            .await
+            .unwrap();
+        let intent = &state["workflows"]["effects"][0];
+        if closed.0 == 200 {
+            assert_ne!(scenario, "blind");
+            assert_eq!(sent, 0);
+            assert_eq!(ledger["receipts"][4]["balance"]["held"], 90);
+            assert_eq!(intent["attempts"][0]["armed"], false);
+        } else {
+            assert_ne!(scenario, "settled");
+            assert_eq!(closed.0, 409);
+            assert_eq!(sent, 1);
+            assert_eq!(intent["phase"], "frozen");
+            assert_eq!(ledger["protectedEffects"], json!(["matching"]));
+            assert_eq!(ledger["revision"], 4);
+        }
+        assert_eq!(
+            accepted,
+            expect(
+                &app,
+                M::POST,
+                &root,
+                &keyed(proxy(), "prepare"),
+                prepared,
+                200
+            )
+            .await
+        );
+        println!(
+            "{scenario} settle={} delivered={sent} held={}",
+            closed.0,
+            ledger["receipts"].as_array().unwrap().last().unwrap()["balance"]["held"]
+        );
+        app.store.db.drop().await.unwrap();
+        return;
+    }
+    expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(proxy(), "submit"),
+        recover(4),
+        200,
+    )
+    .await;
+    let first = expect(&app, M::GET, &root, &admin(), Value::Null, 200).await;
+    let original = &first["workflows"]["effects"][0];
+    assert_eq!(original["phase"], "confirmed");
+    assert_eq!(original["funding"]["reservation"], "matching");
+    let compensation = flow_change(
+        7,
+        json!({"kind":"effect","request":{"kind":"compensate","key":"order-7","reason":"cancel"}}),
+    );
+    if scenario == "failed" {
+        app.store.db.run_command(mongodb::bson::doc!{"collMod":"orbitSyntheticDeliveries","validator":{"step":"original"}}).await.unwrap();
+    }
+    expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(admin(), "undo"),
+        compensation,
+        200,
+    )
+    .await;
+    let retry = recover(8);
+    for h in [admin(), proxy()] {
+        expect(
+            &app,
+            M::POST,
+            &root,
+            &keyed(h, "recover"),
+            retry.clone(),
+            200,
+        )
+        .await;
+    }
+    if scenario == "reversed" {
+        let state = expect(&app, M::GET, &root, &admin(), Value::Null, 200).await;
+        let complete = &state["workflows"]["effects"][0];
+        assert_eq!(complete["phase"], "reversed");
+        assert_eq!(
+            complete["proofs"][1]["previous"],
+            original["proofs"][0]["reference"]
+        );
+        let invoice = expect(&app, M::POST, &budget, &proxy(), settle.clone(), 200).await;
+        assert_eq!(invoice["balance"]["held"], 90);
+        assert_eq!(
+            invoice,
+            expect(&app, M::POST, &budget, &admin(), settle, 200).await
+        );
+        assert_eq!(
+            accepted,
+            expect(
+                &app,
+                M::POST,
+                &root,
+                &keyed(proxy(), "prepare"),
+                prepared,
+                200
+            )
+            .await
+        );
+        app.store.db.drop().await.unwrap();
+        return;
+    }
+    for h in [admin(), proxy()] {
+        expect(&app, M::POST, &budget, &h, settle.clone(), 409).await;
+    }
+    let book = expect(
+        &app,
+        M::GET,
+        &format!("{budget}?period=202701"),
+        &proxy(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(book["revision"], 4);
+    assert_eq!(book["receipts"][3]["balance"]["held"], 160);
+    assert_eq!(book["protectedEffects"], json!(["matching"]));
+    let after = expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await;
+    let pending = &after["workflows"]["effects"][0];
+    assert_eq!(pending["phase"], "compensating");
+    assert_eq!(pending["proofs"], original["proofs"]);
+    assert_eq!(pending["attempts"][1]["armed"], true);
+    assert_eq!(
+        accepted,
+        expect(
+            &app,
+            M::POST,
+            &root,
+            &keyed(proxy(), "prepare"),
+            prepared,
+            200
+        )
+        .await
+    );
+    println!(
+        "failed reversal retained hold={} phase={} proofs={}",
+        book["receipts"][3]["balance"]["held"], pending["phase"], pending["proofs"]
+    );
+    app.store.db.drop().await.unwrap();
+}
