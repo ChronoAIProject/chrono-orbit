@@ -220,6 +220,20 @@ async fn company_budget_is_discoverable_from_both_clients() {
         .unwrap();
     for catalog in ["/api/openapi.json", "/api/nyxid/openapi.json"] {
         let spec = expect(&app, M::GET, catalog, &HeaderMap::new(), Value::Null, 200).await;
+        assert!(
+            spec["components"]["schemas"]["CapacitySchedule"]["properties"]["freezeUntil"]
+                .is_object()
+        );
+        assert!(spec["components"]["schemas"]["CapacityBalance"]["properties"]["gap"].is_object());
+        let capacity = &spec["paths"]["/api/v1/companies/{organization}/capacity/{year}"];
+        assert_eq!(
+            capacity["get"]["operationId"], "getCompanyCapacity",
+            "{catalog}"
+        );
+        assert_eq!(
+            capacity["post"]["operationId"], "scheduleCompanyCapacity",
+            "{catalog}"
+        );
         let path = &spec["paths"]["/api/v1/companies/{organization}/budget"];
         assert_eq!(path["get"]["operationId"], "getCompanyBudget", "{catalog}");
         assert_eq!(path["post"]["operationId"], "applyBudgetEntry", "{catalog}");
@@ -293,6 +307,8 @@ async fn nyxid_discovery_describes_proxy_calls() {
             "/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/key/check",
             "post",
         ),
+        ("/api/v1/companies/{organization}/capacity/{year}", "get"),
+        ("/api/v1/companies/{organization}/capacity/{year}", "post"),
         (
             "/api/v1/companies/{organization}/workspaces/{workspace}/staffing",
             "get",

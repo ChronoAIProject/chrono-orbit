@@ -21,7 +21,13 @@ use desk::*;
 #[path = "../../tests/blueprint_desk.rs"]
 mod desk_tests;
 mod dispatch;
+mod sales;
+pub(crate) use sales::Signatories;
+use sales::*;
 mod market;
+#[cfg(test)]
+#[path = "../../tests/blueprint_sales.rs"]
+mod sales_tests;
 use market::*;
 mod effect;
 #[cfg(test)]
@@ -64,6 +70,7 @@ use accounting::*;
 pub(crate) mod accounting_tests;
 mod strategy;
 use strategy::*;
+pub(crate) use strategy::{capacity_basis, CapacityBasis};
 #[cfg(test)]
 #[path = "../../tests/blueprint_strategy.rs"]
 pub(crate) mod strategy_tests;
@@ -147,9 +154,13 @@ impl IntoResponse for Failure {
     }
 }
 
-// verus-boundary 722b7878dca2a6f50176990675a2180597d198aa50246f5ec626e38e5ebfd83c mechanical: mounts the blueprint Axum operations with their request body limit.
+// verus-boundary aee3c44d734ae0fb2cd52c15ec72f84c78c13036514403b55ef46fa79af66248 mechanical: mounts the blueprint Axum operations with their request body limit.
 pub fn routes() -> Router<App> {
     Router::new()
+        .route(
+            "/api/v1/companies/{organization}/blueprint/sales",
+            post(sales_write),
+        )
         .route(
             "/api/v1/companies/{organization}/blueprint",
             get(read).post(commit),
@@ -485,7 +496,7 @@ async fn preview_upgrade(
 }
 
 #[derive(OpenApi)]
-#[openapi(paths(read,improvement_read,improvement_write,improvement_preview,reporting_read,reporting_write,reporting_preview,consolidation,settlement_read,settlement_write,accounting_read,accounting_write, strategy_read,strategy_write,strategy_preview,control_read,control_write,governance_read,governance_write, read_desk, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
+#[openapi(paths(read,sales_write,improvement_read,improvement_write,improvement_preview,reporting_read,reporting_write,reporting_preview,consolidation,settlement_read,settlement_write,accounting_read,accounting_write, strategy_read,strategy_write,strategy_preview,control_read,control_write,governance_read,governance_write, read_desk, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
     TemplateAction,TemplateBook,Origin,Retirement,UpgradePlan,Choice,Disposition,Phase,UpgradeJob,UpgradeReport,Difference,MemberRow,UpgradeProblem,
     Cadence,MetricVerdict,Learning,ImprovementAction,RevenueEvent,SampleWindow,MeasureRule,RevenueGoal,Measure,TrialOrder,TrialOutcome,Experiment,Improvement,TrialStatus,ImprovementView,ImprovementCommand,
     Intercompany,ReportCommand,CashScenario,CashFlow,Stress,Closure,MonthlyReport,Financials,AccountTrace,ReportView,GroupReport,
@@ -495,6 +506,7 @@ async fn preview_upgrade(
     ControlPlan,DutyChoice,DutyRule,DutyGrant,DutyRole,DutyNeed,DutyFacts,BusinessObject,ControlAction,ControlCommand,ControlView,DutyCase,DutyStep,DispositionStage,ControlBook,StopTarget,StopOrder,Emergency,Recovery,Exposure,Obligation,
     Level,Limit,BallotChoice,Holding,Assembly,Procedure,Article,Charter,Governance,Edition,Motion,Elector,ProxyVote,Ballot,Count,Minute,Resolution,ExecutionTask,Proposal,GovernanceAction,GovernanceCommand,GovernanceView,
     DeskRequest,DeskSnapshot,DeskBook,DeskLayout,Panel,Agenda,Assignment,FollowUp,InboxNote,Activity,ActivityStep,
+    SalesCommand,SalesAction,SalesBook,RateCard,ProductRate,ChargeMode,QuoteLine,QuoteTerms,QuoteKind,QuoteRecord,LinePrice,OrderRecord,SignatureProof,
     MarketAction,MarketBook,MarketStamp,Customer,Acquisition,ConsentRecord,LeadStage,LeadStep,Separation,Outreach,Purpose,MessageState,Funnel,CreditShare,
     EffectRequest,EffectFunding,EffectPhase,Provider,EffectStep,EffectIntent,Attempt,EffectProof,
     DecisionTable,DecisionRow,Predicate,FactTest,Verdict,Seat,Delegation,DecisionBinding,DecisionAnswer,DecisionStatus,DecisionRecord,DecisionReply,

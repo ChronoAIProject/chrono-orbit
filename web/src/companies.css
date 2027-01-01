@@ -1,3 +1,8 @@
+.capacity-panel .employee-fields { border: 0; padding: 0; }
+.capacity-panel .employee-fields legend { font-weight: 650; padding: 0; }
+.capacity-balances { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(265px, 100%), 1fr)); gap: 12px; }
+.capacity-result { margin-block: 16px; padding: 14px; border-inline-start: 3px solid var(--text-accent); background: var(--panel); }
+.capacity-gap, .capacity-result [role=alert] { font-weight: 650; color: var(--danger, #bb432c); }
 .skill-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 .skill-panel .staff-summary input[type=file] { max-width: 100%; overflow: hidden; }
 .skill-panel .employee-fields { gap: 14px; }

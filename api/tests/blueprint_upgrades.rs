@@ -374,3 +374,109 @@ fn market_withdrawal_is_allowed_during_a_template_rollout() {
     consent["action"]["evidence"] = json!("optout");
     change(&mut w, consent).unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_prevents_stale_whole_document_writers_and_preserves_prior_receipts() {
+    use crate::store::Store;
+    use mongodb::bson::{self, doc, oid::ObjectId, Document};
+    #[derive(serde::Deserialize, serde::Serialize)]
+    struct Previous {
+        revision: i64,
+        versions: Vec<Version>,
+        instances: Vec<Instance>,
+        operations: Vec<Operation>,
+    }
+    let db = Store::new(&crate::Settings::from([
+        (
+            "MONGODB_URI".into(),
+            std::env::var("TEST_MONGODB_URI").unwrap(),
+        ),
+        (
+            "MONGODB_DATABASE".into(),
+            format!("blueprint_compat_{}", ObjectId::new().to_hex()),
+        ),
+    ]))
+    .await
+    .unwrap();
+    let ledger = Ledger {
+        store: &db,
+        issuer: "https://issuer.example",
+        organization: "org",
+        author: "maker",
+    };
+    let store = db.durable_collection("orbitBlueprints");
+    let id = doc! {"issuer":ledger.issuer,"organization":ledger.organization};
+    let before = Previous {
+        revision: 1,
+        versions: vec![],
+        instances: vec![],
+        operations: vec![Operation {
+            author: "maker".into(),
+            key: "old".into(),
+            fingerprint: "old-input".into(),
+            receipt: Receipt {
+                revision: 1,
+                version: 1,
+                instance: None,
+            },
+        }],
+    };
+    let mut old = bson::serialize_to_document(&before).unwrap();
+    old.insert("_id", id.clone());
+    store.insert_one(old.clone()).await.unwrap();
+    assert_eq!(
+        ledger
+            .load()
+            .await
+            .unwrap()
+            .replay("maker", "old", "old-input")
+            .unwrap()
+            .unwrap()
+            .revision,
+        1
+    );
+    let draft = serde_json::from_value::<Command>(
+        json!({"expectedRevision":1,"change":{"kind":"draft","definition":graph()}}),
+    )
+    .unwrap();
+    let saved = ledger.commit("new", draft.clone()).await.unwrap();
+    let filter = doc! {"_id":id.clone()};
+    let raw = store.find_one(filter.clone()).await.unwrap().unwrap();
+    if let Ok(prev) = bson::deserialize_from_document::<Previous>(raw.clone()) {
+        let unsafe_write = bson::serialize_to_document(&prev).unwrap();
+        db.db.drop().await.unwrap();
+        assert!(
+            unsafe_write.contains_key("market"),
+            "old revision {} was accepted and market would be dropped",
+            prev.revision
+        );
+    }
+    let result = store
+        .replace_one(doc! {"_id":id,"revision":1_i64}, old)
+        .await
+        .unwrap();
+    assert_eq!(result.matched_count, 0);
+    assert_eq!(ledger.commit("new", draft.clone()).await.unwrap(), saved);
+    assert!(ledger
+        .load()
+        .await
+        .unwrap()
+        .operation("maker", "old")
+        .is_some());
+    store
+        .update_one(
+            filter.clone(),
+            doc! {"$set":{"futureModule":{"entries":[1]}}},
+        )
+        .await
+        .unwrap();
+    let future: Document = store.find_one(filter.clone()).await.unwrap().unwrap();
+    assert!(matches!(ledger.load().await, Err(Failure::Unavailable)));
+    assert!(matches!(
+        ledger.commit("future", draft).await,
+        Err(Failure::Unavailable)
+    ));
+    assert_eq!(store.find_one(filter).await.unwrap().unwrap(), future);
+    db.db.drop().await.unwrap();
+}

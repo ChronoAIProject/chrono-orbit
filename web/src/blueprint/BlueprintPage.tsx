@@ -15,6 +15,7 @@ import { Governance } from './Governance'
 import { Desk, DeskEditor } from './Desk'
 import { Upgrade } from './Upgrade'
 import { Market } from './Market'
+import { Sales } from './Sales'
 import { Workflow } from './Workflow'
 import { Planner } from './Planner'
 import type { Change, Field, Instance, Pending, Preview, Problem, Receipt, Version, Workspace } from './client'
@@ -112,7 +113,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   const [problems, setProblems] = useState<Problem[]>([])
   const [receipt, setReceipt] = useState<Receipt>()
   const [pending, setPending] = useState<Pending>()
-  const [tab, setTab] = useState<'model' | 'planner' | 'records' | 'simulate' | 'workflow' | 'desk' | 'upgrades' | 'market'>('model')
+  const [tab, setTab] = useState<'model' | 'planner' | 'records' | 'simulate' | 'workflow' | 'desk' | 'upgrades' | 'market' | 'sales'>('model')
   const [waiting, setWaiting] = useState<number>()
   const [retry, setRetry] = useState(0)
   const pendingKey = 'orbit:blueprint:' + JSON.stringify([subject, org])
@@ -281,8 +282,9 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
         {/^[a-f0-9-]{36}$/.test(org) && <code>sh infra/local/blueprint-plan.sh --job {org} {id}</code>}
         <button disabled={locked || unsaved} onClick={() => void receive(id, false)}>{t.readPlan}</button>
       </section>)}
-      <nav aria-label={t.title} className="bp-tabs">{(['model', 'planner', 'simulate', 'records', 'workflow', 'desk', 'upgrades', 'market'] as const).map(key =>
+      <nav aria-label={t.title} className="bp-tabs">{(['model', 'planner', 'simulate', 'records', 'workflow', 'desk', 'upgrades', 'market', 'sales'] as const).map(key =>
         <button key={key} disabled={!!waiting} aria-pressed={tab === key} onClick={() => setTab(key)}>{t[key]}</button>)}</nav>
+      {tab === 'sales' && <Sales key={data.revision} data={data} locked={locked} t={t} write={write} report={report}/>}
       {tab === 'market' && <Market data={data} locked={locked} t={t} write={write} report={report}/>}
       {tab === 'desk' && <DeskEditor key={data.revision} t={t} book={data.workflows} locked={locked} org={org}
         submit={request=>write({kind:'flow',action:{kind:'desk',request}})} />}

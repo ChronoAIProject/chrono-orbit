@@ -1,3 +1,4 @@
+import { capacityRecovery, readCapacity, scheduleCapacity } from './capacity.ts'
 import { checkSkill, readManifest } from './skills.ts'
 import { employeeBackend, capabilities } from './backends.ts'
 import { getMemory, readMemoryRevision, updateMemory } from './memory.ts'
@@ -630,4 +631,46 @@ test('offline Ornn comparison binds bytes, exact pins and unresolved permissions
   }
   await assert.rejects(checkSkill(employee,1,manifest,files,signal,async () =>
     Response.json({error:'skill_integrity'},{status:422})),/skill_integrity/)
+})
+
+test('capacity binds forecast, edition, period, available quantity, actor and exact replay', async () => {
+  const through = '2027-01-07'
+  const basis = { year: 2027, planVersion: 5, edition: 4, baseline: 5, currency: 'USD', demand: 120 }
+  const input = { issuer, subject, organizationId: a, requestId, expectedRevision: 0, planVersion: 5, edition: 4, staffingRevision: null,
+    publish: true, schedule: { resource: 'press', stock: 20, unit: 'cases', source: 'v1', reason: 'baseline', start: '2027-01-01',
+      freezeUntil: through, service: null, periods: [{ through, forecast: 120, wip: 0, material: 80, late: 0, equipment: 70, outage: 0 }], orders: [] } }
+  const records = new Map<string, string>()
+  const storage = { getItem: (k: string) => records.get(k) ?? null, setItem: (k: string, v: string) => records.set(k, v), removeItem: (k: string) => records.delete(k) }
+  const recover = () => capacityRecovery(data, 2027, storage)
+  recover().save(input)
+  assert.deepEqual(recover().read(), input)
+  assert.equal(capacityRecovery({ ...data, organizationId: b }, 2027, storage).read(), undefined)
+  assert.equal(capacityRecovery(data, 2028, storage).read(), undefined)
+  assert.throws(() => recover().save({ ...input, requestId: a }))
+  recover().clear({ ...input, requestId: b })
+  assert.deepEqual(recover().read(), input)
+  recover().clear(input)
+  assert.equal(recover().read(), undefined)
+  const row = { through, opening: 20, wip: 0, capacity: 70, demand: 120, gap: 30, promised: 0, forecastCover: 90 }
+  const receipt = { basis, input, revision: 1, balances: [row], commitments: [], affected: [], frozen: false }
+  const view = { issuer, subject, organizationId: a, basis, revision: 1, history: [receipt] }
+  const request: typeof fetch = async (url, init) => {
+    assert.equal(url, '/api/v1/companies/' + a + '/capacity/2027')
+    assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'), subject)
+    if (init?.method === 'GET') return Response.json(view)
+    assert.equal(init?.method, 'POST')
+    assert.deepEqual(JSON.parse(String(init?.body)), input)
+    return Response.json(receipt)
+  }
+  assert.deepEqual(await scheduleCapacity(data, 2027, signal, input, request), receipt)
+  assert.deepEqual(await readCapacity(data, 2027, signal, request), view)
+  for (const wrong of [{ issuer: b }, { subject: b }, { organizationId: b }, { requestId: b }, { edition: 2 }]) {
+    await assert.rejects(scheduleCapacity(data, 2027, signal, input, async () => Response.json({ ...receipt, input: { ...input, ...wrong } })))
+  }
+  for (const bad of [{ ...view, revision: 0 }, { ...view, organizationId: b }, { ...view, basis: { ...basis, year: 2028 } },
+    { ...view, history: [{ ...receipt, balances: [{ ...row, gap: 0, forecastCover: 120 }] }] }]) {
+    await assert.rejects(readCapacity(data, 2027, signal, async () => Response.json(bad)))
+  }
+  const abort = new AbortController()
+  await assert.rejects(readCapacity(data, 2027, abort.signal, async () => { abort.abort(); return Response.json(view) }))
 })

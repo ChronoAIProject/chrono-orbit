@@ -577,3 +577,41 @@ verify.company 证明 company_pair。verify.blueprint 证明 internal_origin、g
 | 5 | openchrono:deploy-local、ship-change | 合成浏览器会话与代理发现三操作，拒绝未登录、令牌失效、无权、跨组织、重复改值及伪造工单。同键竞争回执相同。Chrome 回放拒采纳、重开和历史。真实 NyxID、外部 Guild、联合副本重启与生产仍待证 |
 
 verify.blueprint 在实际生产根证明 metric_window、metric_event、metric_known、refund_within、refund_stable、improvement_due、improvement_pass、trial_order、trial_execution、trial_reviewer、trial_revision、trial_decision、trial_clearance、trial_goal、trial_input、trial_dispatch。去掉退款率不恶化条件的变异未通过。时间、授权与工作流记录提取、来源索引、序列化及数据库提交依赖源码摘要和行为测试。
+
+## #81 旧写者和新版业务记录
+
+`openchrono:whythishappened` 用旧结构从 MongoDB 重新读取修订 2 后整行编码，复现遗漏 market。仅比较修订号挡不住这一写法。部署方先排空所有旧写者和定时处理，再切换整组 API，保留可恢复原件。新版首次提交随业务修订一起将内部回执字段 operations 写为 operationsV2。未改动的旧行仍可读取。原键、作者、业务修订与网页和代理返回值不变。没有全库预写。
+
+`openchrono:implement` 与 `openchrono:verify` 在 blueprint_prevents_stale_whole_document_writers_and_preserves_prior_receipts 用真实 MongoDB 验证旧回执可复查、旧程序缺少必需字段不能再读新版文档、在途旧写者匹配零条。新程序仅剥离文档主键和派生索引 wakeAt，遇到未知顶层业务模块返回不可用，原行保持不变。新增嵌套字段仍需各自验证。已转换的租户不能直接回切旧二进制，旧节点会返回 503。恢复时使用能读该格式的版本，核对原始回执与切换后已接受的写入，再放流。此测试不覆盖生产滚动升级。
+
+## #51 目录、签约与修订
+
+销售在蓝图的「报价与合同」发布价格，法务在「流程」配置已发布的手动决策。协议标识、SKU 用小写字母开头。流程输入字段仅 brief，首节点是 action 为 quote 的决策表，后续限决策或结束。risk 等于 normal 时可按规则放行，review 时配置具名独立审批席。即使规则错误允许自动放行，高风险报价仍需独立赞成票。按 #42 启用控制时，另核实同一运行、金额及对象 offer-{报价修订号} 的有效授权。
+
+```text
+销售提交目录版本、数量、折扣、交期和义务
+    +-- 价格低于底线或过期 --> 拒绝
+    +-- 最新目录 --> 逐行算价，冻结报价和 #37 审查输入
+           +-- 超限或修订 --> 启动新审查，原批准不能沿用
+           +-- 审查有效 --> 双方分别签署同一 payload 原文
+                    +-- 过期、错版、缺授权或签名错误 --> 无订单
+                    +-- 生效 --> 保留原单，另增一笔带签名和前序的订单
+                           +-- 显式启动履约 --> #36 待派流程
+                           +-- 变更生效 --> 旧版停止新增派工，保留原回执
+```
+
+网页和 NyxID 的 getOrbitBlueprint 读取 sales。commitOrbitSales 向 POST /api/v1/companies/{organization}/blueprint/sales 提交 expectedRevision 和 action，用原 Idempotency-Key 及 getOrbitBlueprintReceipt 对账。当前组织管理员可操作。publish 一次发布完整目录。propose 带 terms，replaces 指向同协议最后的报价，basis 由服务器指向上份生效订单。初签前修改仍用 initial。暂停、解约不带行，暂停后只能续签或解约。签约前检查报价和目录仍为最新版、期限、决策回执及撤销。execute 传报价修订号 quote 及 seller、buyer 两份标准 Base64 签名。文书是服务器提供的 payload 字符串的 UTF-8 字节，无 BOM 无附加换行，不能重新排版。签署覆盖签发方、组织、作者、修订、出具时点、完整条款、目录、金额与前序订单。签署应在独立受控设备完成，不向 Orbit 提交私钥。
+
+由部署方统一向所有 API 提供 ORBIT_CONTRACT_SIGNERS JSON 数组，每项含 issuer、organization、party、subject、publicKey、start、until。公钥为标准 Base64 编码的 32 字节 Ed25519 公钥。每方在验签时必须各有唯一有效授权，卖方 party 是本组织，买方是指定客户，主体和公钥都必须相异。时间为 UTC 秒，含开始不含截止。空配置拒绝签约。部署方负责核实签署资格、签发与撤回，服务只验证所给授权和精确签名。没有独立可信签署时刻或司法效力结论。capacity 是提交者的交付能力依据，未独立查验排班。
+
+assign 选择有效订单与已发布的手动流程，brief 只带该版义务，金额取已签报价。运行号由服务端创建，每版订单最多一次，须抵达可交接的 Guild 节点。变更生效时记录前版受影响的运行及已核工单。外部已发但未核结果仍需查证。启动流程不会认定客户验收、结算或自动取消既发工作。
+
+| 验收 | 技能 | 复验 |
+| --- | --- | --- |
+| 1 | openchrono:implement | blueprint_sales_requires_exact_current_bilateral_evidence 按数量乘期数乘最小单位单价，折扣与税分别按基点四舍五入，税基是折后净额。101−10+7、606−30+43、175+0 共 892。sales_line_limits_are_exact 覆盖半单位、零费率、底价、溢出 |
+| 2 | openchrono:interrogate | 到期、低于底价、自批及旧签名拒绝。每次改期和超阈值都新开审查。sales_approval_expiry_and_order_handoff 对照生效边界 |
+| 3 | openchrono:verify | 合成独立密钥、真实验签、真实 MongoDB、合成双身份。缺签、签错、旧版签名拒绝。并发同键回执相同，改参拒绝 |
+| 4 | openchrono:implement | 原单履约回执 synthetic-sale，增补关联同一运行与工单。暂停、续签、解约后原单和原文不变。工单使用服务端合成回执 |
+| 5 | frontend-design、app-frameworks、openchrono:verify | 双语表单与代理发现，按原键恢复。真实对手授权、外部履约、故障切换和生产仍待验 |
+
+verify.blueprint 的 rate_terms、price_round、priced_total、offer_chain、order_allowed、signed_order、obligation_live 证明相应判断。序列化、授信配置、签名库、时间、取数和网络仍需行为测试。

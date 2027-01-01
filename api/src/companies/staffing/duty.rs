@@ -83,13 +83,13 @@ pub(super) enum DutyOrder {
 #[derive(Serialize, Deserialize, ToSchema)]
 pub(super) struct DutySlot {
     id: String,
-    appointment: String,
+    pub(super) appointment: String,
     position: String,
-    from: i64,
-    until: i64,
-    leave: bool,
+    pub(super) from: i64,
+    pub(super) until: i64,
+    pub(super) leave: bool,
     delegate: Option<String>,
-    cancelled: bool,
+    pub(super) cancelled: bool,
 }
 #[derive(Serialize, Deserialize, ToSchema)]
 pub(super) struct HandoverItem {
@@ -112,7 +112,7 @@ pub(super) struct Handover {
 #[derive(Default, Serialize, Deserialize, ToSchema)]
 pub(super) struct DutyBook {
     zone: Option<String>,
-    slots: Vec<DutySlot>,
+    pub(super) slots: Vec<DutySlot>,
     suspended: BTreeSet<String>,
     departed: BTreeSet<String>,
     cases: Vec<Handover>,

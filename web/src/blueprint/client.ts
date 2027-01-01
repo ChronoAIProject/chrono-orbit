@@ -105,7 +105,74 @@ export function marketAction(form: FormData): MarketAction {
   throw new BlueprintError('market_conflict', 422)
 }
 
+type ProductRate = {
+  sku: string; unit: string; price: number; floor: number; taxBps: number; discountLimitBps: number
+}
+type Prices = { gross: number; discount: number; net: number; tax: number; total: number }
+type RateCard = { revision: number; actor: string; currency: string; source: string; rates: ProductRate[] }
+type QuoteLine = {
+  sku: string; mode: 'once' | 'recurring' | 'metered'; quantity: number; periods: number; discountBps: number
+}
+type QuoteTerms = {
+  agreement: string; replaces: number | null; kind: 'initial' | 'amend' | 'pause' | 'terminate' | 'renew'
+  catalog: number; policy: number; customer: string; sellerSigner: string; buyerSigner: string
+  scope: string; obligation: string; capacity: string; delivery: number; expires: number; lines: QuoteLine[]
+}
+type Signer = { subject: string; publicKey: string; signature: string; start: number; until: number }
+type QuoteRecord = {
+  revision: number; actor: string; at: number; terms: QuoteTerms; currency: string; amounts: Prices[]; total: number
+  elevated: boolean; basis: number | null; run: string; payload: string
+}
+type SalesBook = {
+  catalogs: RateCard[]; quotes: QuoteRecord[]; work: Record<string,number>
+  orders: { revision: number; quote: number; actor: string; at: number; seller: Signer; buyer: Signer
+    affectedTickets: string[]; affectedRuns: string[] }[]
+}
+export type SalesAction =
+  | ({ kind: 'publish' } & Pick<RateCard,'source'|'currency'|'rates'>)
+  | { kind: 'propose'; terms: QuoteTerms }
+  | { kind: 'execute'; quote: number; seller: string; buyer: string }
+  | { kind: 'assign'; order: number; workflow: number }
+
+export function salesAction(form: FormData): SalesAction {
+  const fail = (): never => { throw new BlueprintError('offer_conflict', 422) }
+  const read = (key: string, i=0) => String(form.getAll(key)[i] ?? '').trim() || fail()
+  function integer(key: string, i=0) {
+    const raw = read(key,i)
+    if(!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) fail()
+    return Number(raw)
+  }
+  function instant(key: string) {
+    const at = Date.parse(read(key)+'Z')/1000
+    if(!Number.isSafeInteger(at) || at < 0) fail()
+    return at
+  }
+  const kind = read('kind')
+  if(kind==='execute') return {kind, quote:integer('quote'), seller:read('seller'), buyer:read('buyer')}
+  if(kind==='assign') return {kind, order:integer('order'), workflow:integer('workflow')}
+  const rows = form.getAll('sku')
+  if(kind==='publish') return {kind, source:read('source'), currency:read('currency'), rates:rows.map((_,i)=>({
+    sku:read('sku',i), unit:read('unit',i), price:integer('price',i), floor:integer('floor',i),
+    taxBps:integer('taxBps',i), discountLimitBps:integer('discountLimitBps',i),
+  }))}
+  if(kind!=='propose') return fail()
+  const type = read('type')
+  if(type!=='initial' && type!=='amend' && type!=='pause' && type!=='renew' && type!=='terminate') return fail()
+  const lines = rows.map((_,i): QuoteLine=>{
+    const mode=read('mode',i)
+    if(mode!=='metered' && mode!=='once' && mode!=='recurring') return fail()
+    return {sku:read('sku',i), mode, quantity:integer('quantity',i), periods:integer('periods',i), discountBps:integer('discountBps',i)}
+  })
+  return {kind,terms:{
+    kind:type, agreement:read('agreement'), replaces:form.get('replaces') ? integer('replaces') : null,
+    catalog:integer('catalog'), policy:integer('policy'), customer:read('customer'), sellerSigner:read('sellerSigner'),
+    buyerSigner:read('buyerSigner'), scope:read('scope'), obligation:read('obligation'), capacity:read('capacity'),
+    delivery:instant('delivery'), expires:instant('expires'), lines,
+  }}
+}
+
 export type Workspace = {
+  sales: SalesBook
   market: MarketBook
   templates: TemplateBook
   workflows: FlowBook
@@ -117,6 +184,7 @@ export type Workspace = {
   views: { key: string; counts: Record<string, number>; rows: { id: string; state: string; values: Record<string, unknown> }[] }[]
 }
 export type Change =
+  | { kind: 'sales'; action: SalesAction }
   | { kind: 'market'; action: MarketAction }
   | { kind: 'flow'; action: FlowAction }
   | { kind: 'template'; action: TemplateAction }
@@ -241,7 +309,9 @@ export function blueprintClient(subject: string, organization: string, signal: A
     },
     govern: (key:string, expectedRevision:number, action:GovernanceAction) =>
       send<Receipt>('/governance',{expectedRevision,action},key),
-    commit: (op: Pending) => send<Receipt>('', op.body, op.key),
+    commit: (op: Pending) => op.body.change.kind === 'sales'
+      ? send<Receipt>('/sales', { expectedRevision: op.body.expectedRevision, action: op.body.change.action }, op.key)
+      : send<Receipt>('', op.body, op.key),
     reconcile: (key: string) => send<Receipt>('/operations/' + encodeURIComponent(key)),
     job: (id: number, wait = false) => send<{ job: { id: number; result: number | null } }>(
       '/plans/' + id + (wait ? '?wait=true' : '')),

@@ -14,6 +14,62 @@ use std::collections::{BTreeMap, BTreeSet};
 use utoipa::ToSchema;
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CapacityBasis {
+    pub year: u32,
+    pub plan_version: i64,
+    pub baseline: i64,
+    pub edition: i64,
+    pub demand: u32,
+    pub currency: String,
+}
+// verus-boundary 6c3c6a07ffcba674ab24f3efd3a0b29e53c94ed4f9527dbada5067649af7f6e5 Read the latest same-company plan after checking the active charter against the actor and exact fiscal year. Never infer physical units from its demand score.
+pub(crate) async fn capacity_basis(
+    a: &App,
+    m: &CompanyMember,
+    year: u32,
+    publish: bool,
+) -> crate::Result<CapacityBasis> {
+    let w = ledger(a, m)
+        .load()
+        .await
+        .map_err(|_| crate::ApiError(crate::StatusCode::SERVICE_UNAVAILABLE, "plan_unconfirmed"))?;
+    let (edition, _) = w
+        .annual_duty(
+            &m.subject,
+            &m.role,
+            AnnualDuty {
+                action: "annual_plan",
+                year,
+                role: publish.then_some(DutyRole::Handle),
+                amount: 0,
+                at: now(),
+            },
+        )
+        .map_err(|e| match e {
+            Failure::Auth(error) => error,
+            _ => crate::DENIED,
+        })?;
+    let plan = w
+        .strategy
+        .into_iter()
+        .rev()
+        .find(|v| v.plan.year == year)
+        .ok_or(crate::ApiError(
+            crate::StatusCode::CONFLICT,
+            "annual_plan_required",
+        ))?;
+    Ok(CapacityBasis {
+        year,
+        plan_version: plan.version,
+        baseline: plan.baseline,
+        edition,
+        demand: plan.plan.demand,
+        currency: plan.plan.currency,
+    })
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AnnualPlan {
     pub year: u32,

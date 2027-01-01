@@ -163,6 +163,16 @@
       ]
     },
     {
+      "id": "orbit/company-capacity",
+      "title": "Plan commitments against limited supply",
+      "behavior": "A company administrator with the annual planning mandate can compare and publish one product or service schedule per year. A plan does not reserve stock or money.",
+      "acceptance": [
+        "getCompanyCapacity resolves the issuer, organization, annual grant and latest published annual plan. scheduleCompanyCapacity binds publication to its edition, plan version, actor, revision and command UUID. Preview writes nothing. Reusing a UUID with different input fails.",
+        "Convert forecasts only within the due period. Use opening stock once, add WIP due, and bound output by both on-time materials and available equipment. Allocate by due date, priority and order ID. Report unfilled demand and the effect of disruptions on full delivery, delay costs and optional outsourcing quotes. Frozen periods cannot be rewritten.",
+        "A personal Guild grant is required to count current workers. Apply job skills, versions, appointment shares, explicit shifts, leave and expiry. Count each worker at most once per segment. Unused minutes expire. Current source checks and schedule publication do not lock external authorities."
+      ]
+    },
+    {
       "id": "orbit/employee-skill-check",
       "title": "Check a pinned Ornn package for one employee",
       "behavior": "checkEmployeeSkill compares a supplied offline manifest and package bytes for the current published profile. Company administrators see the same comparison through either identity path.",
