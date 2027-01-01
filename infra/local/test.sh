@@ -65,6 +65,83 @@ for pair in 201:0 403:0 409:0 503:0 000:28; do
 done
 echo 'Guild request, status, timeout and receipt checks passed.'
 
+# A missing reply is not evidence of fencing. The second delivery uses the
+# first delivery's key and bytes, even though its receipt has a different name.
+(
+    . infra/local/guild-recovery.sh
+    root=workspaces/ws
+    receipts=/mock/recovery
+    jq() {
+        case "$*" in
+            '-er .run.holder.id /mock/recovery/second.json') echo worker ;;
+            '-er .run.fence /mock/recovery/second.json') echo 2 ;;
+            '-er .run.id /mock/recovery/second.json') echo run2 ;;
+            *) return 99 ;;
+        esac
+    }
+    guild_exchange() {
+        case "$*" in
+            'POST orbit-lease-submit-second workspaces/ws/runs/run2/submit -H Acting-As: worker -H Fencing-Token: 2 --data-binary @/mock/recovery/second-result.json')
+                printf %s "$response"; return "$transport" ;;
+            *) return 99 ;;
+        esac
+    }
+    mv() {
+        [ "$1" = /mock/body ] && [ "$2" = "$receipts/$name.json" ] || return 99
+        saved=yes
+    }
+    for name in accepted replay; do
+        transport=0 response=200 saved=no
+        recovery_submit second "$name" 200 >/dev/null
+        [ "$saved" = yes ]
+    done
+    name=denied
+    for pair in 409:0 200:0 503:0 000:28; do
+        response=${pair%:*}
+        transport=${pair#*:}
+        saved=no rc=0
+        recovery_submit second "$name" 409 >/dev/null || rc=$?
+        case $pair in
+            409:0) [ "$rc:$saved" = 0:yes ] ;;
+            000:28) [ "$rc:$saved" = 28:no ] ;;
+            *) [ "$rc:$saved" = 1:yes ] ;;
+        esac
+    done
+    if printf ': keep-alive\n\n' | next_offer; then exit 1; fi
+    [ "$(printf 'id: 5\ndata:one\n\ndata:two\n' | next_offer)" = one ]
+    item=ticket cursor=7 old=worker
+    cat() { [ "$1" = "$receipts/stream.err" ] || exit 99; }
+    jq() {
+        case "$*" in
+            "-e --arg item ticket --arg after 7 --arg old worker "*" /mock/recovery/reoffered.json")
+                return "$validation" ;;
+            *) exit 99 ;;
+        esac
+    }
+    validation=0
+    recovery_offer 0 0
+    recovery_offer 23 0
+    if recovery_offer 23 1 || recovery_offer 28 0 || recovery_offer 0 1; then exit 1; fi
+    validation=1
+    if recovery_offer 23 0; then exit 1; fi
+    echo 'Fenced submit, replay, denial and interrupted stream checks passed.'
+)
+
+# A concurrent attempt may have just reserved this directory. Its progress
+# is unknown. Do not log in, register another worker or issue a new order.
+(
+    . infra/local/guild-recovery.sh
+    clients=/mock
+    jq() { echo ws; }
+    mkdir() { [ "$1" = /mock/recovery ] || exit 99; return 73; }
+    guild_board() { exit 99; }
+    guild_exchange() { exit 99; }
+    rc=0
+    guild_recovery >/dev/null || rc=$?
+    [ "$rc" = 73 ]
+    echo 'Concurrent recovery stops before any Guild request.'
+)
+
 # A failed browser-client lookup must not change the existing Guild settings.
 (
     guild_browser_client() {

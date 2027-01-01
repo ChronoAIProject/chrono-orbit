@@ -162,6 +162,16 @@
       ]
     },
     {
+      "id": "orbit/employee-memory",
+      "title": "Retrieve and hand over internal employee memory",
+      "behavior": "Company administrators select an onboarded employee, appointment and current published profile version. Personal Guild authorization is required for content. No customer access is established.",
+      "acceptance": [
+        "getEmployeeMemoryRevision returns the shared workspace revision without content. updateEmployeeMemory uses a request UUID and that revision. Only withdrawal or revocation can use delegated authorization. Internal project grants bind one employee, appointment and published version until expiry.",
+        "getEmployeeMemoryContext rechecks current eligibility and exact project partition before matching text. Personal records follow the employee, position records require the position, project records require an explicit grant and company records stay inside the company workspace. Replaced, voided and expired text is omitted.",
+        "Export pins transferable non-personal versions. Reload checks current rights again and requires a signed-off knowledge handover to change appointments. Report skipped versions, source, task progress and the absence of a portable private session."
+      ]
+    },
+    {
       "id": "orbit/company-performance",
       "title": "Review performance and plan succession",
       "behavior": "Administrators publish a position period and record attributed manual samples through updateCompanyStaffing. getCompanyStaffing preserves source references, score versions and plans.",

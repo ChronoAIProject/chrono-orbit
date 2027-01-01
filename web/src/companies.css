@@ -1,4 +1,14 @@
 
+.memory-details .memory-identity { margin-block: 2px 16px; }
+.memory-work .memory-fields { margin-top: 0; padding: 0; border: 0; }
+.memory-work .memory-fields > form { grid-template-columns: minmax(0, 1fr) auto auto; align-items: end; }
+.memory-fields .memory-search { padding-inline: 16px; border-radius: 8px; background: var(--text-accent); color: var(--panel); }
+.memory-results article { margin-top: 10px; }
+.memory-results > details { padding-block: 10px; border-top: 1px solid var(--line); }
+@media (max-width: 760px) {
+  .memory-work .memory-fields > form { grid-template-columns: auto 1fr; }
+  .memory-work .memory-fields > form > label { grid-column: 1 / -1; }
+}
 .perf-details { margin-block-end: 12px; }
 .perf-panel .chart-entry { grid-template-columns: repeat(auto-fit, minmax(min(228px, 100%), 1fr)); }
 .perf-panel .perf-conflict { grid-template-columns: auto 1fr; align-items: center; margin-bottom: 12px; }

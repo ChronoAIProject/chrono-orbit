@@ -40,6 +40,23 @@ Protect `.chrono-harness/state/app-dev/$APP_DEV_PORT_BASE`, including any dispos
 
 Template maintainers can interrupt a service under load, inspect the responses and read back writes after a restart, all on one candidate revision. This guide describes the procedure and acceptance criteria. See [roadmap #293](https://github.com/ChronoAIProject/chrono-app-template/issues/293) and the evidence index below for individual run results.
 
+### Check lease expiry, stale submissions and event recovery
+
+Choose a fresh `APP_DEV_PORT_BASE` with seven free ports and the verified Runner above. Use synthetic identities and an empty workspace. The exercise calls the [Guild worker API](https://github.com/ChronoAIProject/chrono-guild/blob/e9af3b3cdb0a13f0f712f9ae825063ab39544f9d/spec/workers.md) directly for two controlled agents. Leave the regular Runner stopped.
+
+```sh
+mise run app-dev identity
+mise run app-dev guild-up
+mise run app-dev guild-connect
+mise run app-dev guild-recovery
+```
+
+1. Save the cursor after the first claim and the UTC time when renewals stop. The script waits once for the next offer for up to 100 seconds. After expiry, reassign at the current item revision. Once the replacement holds fence 2, a submission with fence 1 must return HTTP 409, `stale_fence` and `run_ended=true`.
+2. Submit 42 and immediately repeat with the same `orbit-lease-submit-second` key and body. Compare both replies, the owner's read, the two holders, the single successful submission and its history. Both runs have unknown cost. Read from the saved cursor through expiry, reassignment, claim and submission. Check sequence numbers, times, runs and final revision.
+3. Record the exit status. Keep `heartbeat-cut`, `checkpoint.json`, `refused.json`, `runs.json`, `history.json`, `recovered.json` and `reconciliation.json` in the printed directory. Share only redacted copies because the records contain identities. A subsequent invocation checks service health and saved evidence only. On missing evidence or a timeout, preserve the directory and the unresolved outcome. Investigate by original item and operation key. Never resend with another key.
+
+On the dedicated cluster, follow the steps below through `lab-guild-connect`, then use `mise run app-dev lab-guild-recovery` on the empty workspace. It also compares the final item through both Guild pods. This exercise covers a lapse in renewals and reading from a cursor. Verify process crashes, rebuilding from a snapshot after event retention expires, primary elections, Orbit cross-service actions and billing separately.
+
 ### Exercise company operations on the isolated project
 
 For a compatible web-only change, set a new full `APP_DEV_REVISION` and run `mise run app-dev web-only`. This recreates just Web while preserving API containers, identity and volumes. Record both revisions. A mixed deployment cannot establish single-release acceptance.

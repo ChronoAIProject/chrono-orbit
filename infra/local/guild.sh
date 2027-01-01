@@ -136,6 +136,10 @@ guild_action() {
             guild_health ;;
         guild-check) guild_health ;;
         guild-connect) guild_health; guild_connect ;;
+        guild-recovery)
+            guild_health
+            . infra/local/guild-recovery.sh
+            guild_recovery ;;
         guild-order|guild-result|guild-offline) guild_order "$1" ;;
     esac
 }

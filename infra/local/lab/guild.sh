@@ -141,7 +141,7 @@ guild_cross_read() {
         kubectl exec -i deploy/nyxid -c backend -- curl -q --noproxy '*' -fsS --max-time 8 \
             -H @- -H "Origin: $board_url" -H 'Host: guild.test:28443' "http://$ip:8080/v1/$target" \
             <"$work/header" >"$work/$pod"
-        jq -e --arg pod "$pod" --slurpfile expected "$guild/$order-final.json" \
+        jq -e --arg pod "$pod" --slurpfile expected "$1" \
             'select(.==$expected[0]) | {pod:$pod,key,status,result}' "$work/$pod" >"$evidence/$pod-result"
         cat "$evidence/$pod-result"
     done <"$evidence/replicas"
@@ -216,9 +216,15 @@ lab_guild() {
     if [ "$1" = guild ]; then guild_deploy; fi
     guild_replicas
     guild_network
+    if [ "$1" = guild-recovery ]; then
+        . infra/local/guild-recovery.sh
+        guild_recovery
+        guild_board
+        guild_cross_read "$receipts/final.json"
+    fi
     if [ "$1" = guild-result ]; then
         guild_order guild-result
-        guild_cross_read
+        guild_cross_read "$guild/$order-final.json"
     fi
     lab_curl --resolve guild.test:28443:127.0.0.1 -fsS --max-time 12 "$board_url/readyz" >"$evidence/ingress"
     jq -e '.status=="ready" and .version=="1.0.0"' "$evidence/ingress"

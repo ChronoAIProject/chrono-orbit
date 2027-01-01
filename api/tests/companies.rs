@@ -14,6 +14,8 @@ mod employee_keys;
 mod employee_profiles;
 #[path = "launch.rs"]
 mod launch;
+#[path = "memory.rs"]
+mod memory;
 #[path = "performance.rs"]
 mod performance;
 #[path = "staffing.rs"]

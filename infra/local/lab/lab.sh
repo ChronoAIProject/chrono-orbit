@@ -97,7 +97,7 @@ case "${1-}" in
     storage-check) require_cluster; sh "$lab/storage/check.sh" ;;
     identity) require_cluster; image_names; sh "$lab/identity/up.sh" ;;
     identity-check) require_cluster; image_names; sh "$lab/identity/check.sh" ;;
-    guild|guild-check|guild-connect|guild-runner|guild-order|guild-result|guild-offline)
+    guild|guild-check|guild-connect|guild-runner|guild-order|guild-result|guild-offline|guild-recovery)
         require_cluster
         . infra/local/lab/guild.sh
         lab_guild "$1" ;;
