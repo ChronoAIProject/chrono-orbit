@@ -4,6 +4,55 @@ import { workInputs, workRequest, workFlows, softwareStep, supportAction, regula
 
 import type { Pending, Version, Workspace } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
+import { recordList, compareLists } from './blueprint/client.ts'
+
+function listView() {
+  const fields = ['ref','name','private'].map(key => ({key,label:key,required:true,fieldType:{kind:'text' as const}}))
+  return {key:'recent',version:2,countByState:false,object:{key:'event',label:'Events',initial:'new',states:[],fields,transitions:[]},
+    actions:[],columns:fields.slice(0,2),rows:['a','b','c'].map(id=>({id,state:'new',origin:undefined,
+      values:{ref:id,name:'Name '+id,private:'hidden'}}))}
+}
+
+test('compare list membership and projected values independently of row order or the total', () => {
+  const view = listView()
+  const original = structuredClone(recordList(view, 'company', 'ref', new Set(['a','b'])))!
+  assert.deepEqual(Object.keys(original.rows.get('a')!.values), ['ref','name'])
+  view.rows.reverse()
+  view.rows[2].values.private = 'changed'
+  const same = recordList(view, 'company', 'ref', new Set(['b','a']))!
+  assert.deepEqual(compareLists(original, same)?.map(i=>i.kind), ['same','same'])
+  view.rows[2].id = 'later'
+  assert.equal(compareLists(original,recordList(view,'company','ref')!)?.find(i=>i.key==='a')?.kind,'changed')
+  view.rows[2].values.name = 'revised'
+  view.rows[2].id = 'a'
+  const current = recordList(view, 'company', 'ref', new Set(['c','a']))!
+  const diff = compareLists(original,current)!
+  assert.deepEqual(Object.fromEntries(diff.map(i=>[i.key,i.kind])), {a:'changed',b:'removed',c:'added'})
+  assert.equal(diff.find(i=>i.key==='a')!.before?.values.name, 'Name a')
+  assert.equal(diff.find(i=>i.key==='a')!.after?.values.name, 'revised')
+  assert.equal(compareLists(original,recordList(view,'company','ref',new Set())!)?.filter(i=>i.kind==='removed').length,2)
+})
+
+test('comparison never chooses a different scope, missing reference, duplicate or delivery', () => {
+  const view = listView()
+  const original = recordList(view,'company','ref')!
+  for(const other of [{...view,version:3},{...view,key:'other'},{...view,columns:view.columns.slice(0,1)}]){
+    assert.equal(compareLists(original,recordList(other,'company','ref')!),null)
+  }
+  assert.equal(compareLists(original,recordList(view,'other','ref')!),null)
+  assert.equal(compareLists(original,recordList(view,'company','')!),null)
+  assert.equal(recordList(view,'company','private'),null)
+  assert.equal(recordList(view,'company','ref',new Set(['missing'])),null)
+  const delivery = {...view.rows[0],id:'work',origin:{} as never,values:undefined}
+  assert.equal(recordList({...view,rows:[...view.rows,delivery]},'company','')!.rows.size,3)
+  assert.equal(recordList({...view,rows:[...view.rows,delivery]},'company','',new Set(['work'])),null)
+  view.rows[1].values.ref='a'
+  assert.equal(recordList(view,'company','ref'),null)
+  view.rows[1].values.ref='  '
+  assert.equal(recordList(view,'company','ref'),null)
+  view.rows[1].id='a'
+  assert.equal(recordList(view,'company',''),null)
+})
 
 test('company and account are explicit and ambiguous writes use the original scoped receipt', async () => {
   const paths: string[] = []

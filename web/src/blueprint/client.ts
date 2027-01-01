@@ -416,6 +416,39 @@ export function studioViews(data: Workspace, subject: string) {
 
 export type StudioView = ReturnType<typeof studioViews>[number]
 
+type ListRow = { id: string; values: Record<string, unknown> }
+type RecordList = { scope: string; rows: Map<string, ListRow> }
+
+// Project before taking a copy. A visible label, row position or total is never an identity.
+export function recordList(view: StudioView, owner: string, match: string, selected?: Set<string>): RecordList | null {
+  if (!owner || !view.columns.length || (match && !view.columns.some(f => f.key === match && f.fieldType.kind === 'text'))) return null
+  const rows = new Map<string, ListRow>()
+  const ids = new Set<string>()
+  for (const row of view.rows) {
+    if (!row.id || ids.has(row.id)) return null
+    ids.add(row.id)
+    if (row.origin || (selected && !selected.has(row.id))) continue
+    const source = row.values
+    if (!source) return null
+    const values = Object.fromEntries(view.columns.filter(f => Object.hasOwn(source,f.key)).map(f => [f.key,source[f.key]]))
+    const key = match ? values[match] : row.id
+    if (typeof key !== 'string' || !key.trim() || rows.has(key)) return null
+    rows.set(key,{id:row.id, values})
+  }
+  if (selected && rows.size !== selected.size) return null
+  return {scope:JSON.stringify([owner,view.version,view.key,view.object.key,view.columns.map(f => f.key),match]),rows}
+}
+
+export function compareLists(first: RecordList, second: RecordList) {
+  if (first.scope !== second.scope) return null
+  return [...new Set([...first.rows.keys(), ...second.rows.keys()])].map(key => {
+    const before = first.rows.get(key), after = second.rows.get(key)
+    const kind = !before ? 'added' : !after ? 'removed' :
+      before.id !== after.id || changedPaths(before.values,after.values).length ? 'changed' : 'same'
+    return {key, before, after, kind} as const
+  })
+}
+
 export function studioRequest(view: StudioView, id: string, label: string, key: string): Change | undefined {
   const action = view.actions.find(a => a.spec.label === label)
   const row = view.rows.find(r => r.id === id)

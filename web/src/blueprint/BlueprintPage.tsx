@@ -372,7 +372,8 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
           locked={locked} t={t} write={write} navigate={setTab}
           settings={<>{toolbar}{tabs}</>} changeCompany={pageHref(locale, 'blueprint') + '?studio=1'}
           refresh={() => setRetry(n => n + 1)} refreshing={busy || !!waiting}
-          company={company} queue={queue} accessFailed={accessFailed} initialSection={new URLSearchParams(location.search).get('section')} initialView={new URLSearchParams(location.search).get('view') ?? ''} initialHash={location.hash}
+          company={company} queue={queue} accessFailed={accessFailed} recordsUnavailable={!!problems.length}
+          initialSection={new URLSearchParams(location.search).get('section')} initialView={new URLSearchParams(location.search).get('view') ?? ''} initialHash={location.hash}
           chart={company === null ? null : chart} chartCopy={messages(locale, 'companies')}
           recordForm={key => published && <RecordForm key={key + ':' + data.revision} version={published} only={key}
             data={data} t={t} locked={locked} write={write} />}
