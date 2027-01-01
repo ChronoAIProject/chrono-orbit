@@ -21,7 +21,7 @@ import { EmployeeProfile } from './EmployeeProfilePanel'
 import './companies.css'
 
 type Copy = Record<string, string>
-type Context = { locale: string; subject: string; t: Copy; refresh: () => void }
+type Context = { locale: string; subject: string; t: Copy; recheck: (error: unknown) => void }
 
 function failure(error: unknown) {
   if (error instanceof CompanyError) {
@@ -252,7 +252,7 @@ function Directory({ directory, locale, t, reload }: { directory: CompanyDirecto
 }
 
 function CompanyWorkspace({ company, t, locale, recheck }: {
-  company: CompanyDetail; t: Copy; locale: string; recheck: () => void
+  company: CompanyDetail; t: Copy; locale: string; recheck: (error: unknown) => void
 }) {
   return <section className="company-detail">
     <h1>{company.company.name}</h1>
@@ -321,7 +321,14 @@ function ServiceCheck({ company, t, reload }: { company: CompanyDetail; t: Copy;
   </section>
 }
 
-function CompanyView({ locale, subject, t, id, bind, refresh }: Context & { id: string; bind: boolean }) {
+function CompanyToolbar({ locale, t, id, reload }: { locale: string; t: Copy; id: string; reload: () => void }) {
+  return <header className="company-toolbar">
+    {id && <a className="company-link" href={pageHref(locale, 'companies')}><ArrowLeft size={16} />{t.title}</a>}
+    <button type="button" className="company-link" onClick={reload}><RefreshCw size={15} />{t.refresh}</button>
+  </header>
+}
+
+function CompanyView({ locale, subject, t, id, bind, recheck }: Context & { id: string; bind: boolean }) {
   const [directory, setDirectory] = useState<CompanyDirectory>()
   const [company, setCompany] = useState<CompanyDetail>()
   const [error, setError] = useState('')
@@ -351,15 +358,11 @@ function CompanyView({ locale, subject, t, id, bind, refresh }: Context & { id: 
   }, [subject, id, bind, generation])
 
   const org = directory?.organizations.find(row => row.organizationId === id)
-  const back = pageHref(locale, 'companies')
   return <>
-    <header className="company-toolbar">
-      {id && <a className="company-link" href={back}><ArrowLeft size={16} />{t.title}</a>}
-      <button type="button" className="company-link" onClick={reload}><RefreshCw size={15} />{t.refresh}</button>
-    </header>
+    <CompanyToolbar locale={locale} t={t} id={id} reload={reload} />
     {error ? <Notice code={error} locale={locale} t={t} />
       : company ? <><CompanyWorkspace company={company} t={t} locale={locale}
-          recheck={() => { setCompany(undefined); setError('denied'); refresh() }} />
+          recheck={recheck} />
         {company.role === 'admin' && <EmployeeKeys company={company} t={t} reload={reload}
           renderEmployee={employee => <EmployeeProfile employee={employee} t={t} reload={reload} />} />}
         {company.role === 'admin' && <LaunchPanel company={company} t={t} reload={reload} />}
@@ -385,6 +388,10 @@ export function CompaniesPage({ locale, account }: { locale: string; account: Br
   const subject = account.session?.user?.subject
   const id = location.pathname.split('/')[3] ?? ''
   const bind = new URLSearchParams(location.search).get('bind') === '1'
+  const scope = JSON.stringify([subject, id, bind])
+  // A session refresh unmounts CompanyView. Keep a failed budget read from
+  // triggering another automatic company load when the session returns.
+  const [blocked, setBlocked] = useState<{ scope: string; code: string }>()
   const main = useRef<HTMLElement>(null)
   useEffect(() => { main.current?.focus({ preventScroll: true }) }, [id, bind])
   return <main className="shell companies" ref={main} tabIndex={-1}>
@@ -392,7 +399,11 @@ export function CompaniesPage({ locale, account }: { locale: string; account: Br
       : !account.session || account.checkingSession || account.leaving ? <p role="status">{t.loading}</p>
       : !subject ? <section><h1>{t.title}</h1><p>{t.intro}</p>
         {account.session.enabled ? <a className="primary-button" href={signInHref(locale)}>{t.signIn}</a> : <p>{t.disabled}</p>}</section>
-      : <CompanyView key={JSON.stringify([subject, id, bind])} locale={locale} subject={subject} t={t} id={id} bind={bind}
-          refresh={account.refresh} />}
+      : blocked?.scope === scope ? <>
+        <CompanyToolbar locale={locale} t={t} id={id} reload={() => setBlocked(undefined)} />
+        <Notice code={blocked.code} locale={locale} t={t} />
+      </>
+      : <CompanyView key={scope} locale={locale} subject={subject} t={t} id={id} bind={bind}
+          recheck={error => { setBlocked({ scope, code: failure(error) }); void account.refresh() }} />}
   </main>
 }

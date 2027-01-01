@@ -7,7 +7,7 @@ import type { CompanyDetail } from './companies'
 import { messages } from './messages'
 import './budget.css'
 
-type Props = { company: CompanyDetail; locale: string; recheck: () => void }
+type Props = { company: CompanyDetail; locale: string; recheck: (error: unknown) => void }
 const dimensions = ['department', 'project', 'employee', 'root']
 const actions = ['reserve', 'quote', 'usage', 'settle', 'revalue', 'refund'] as const
 
@@ -37,7 +37,7 @@ export function BudgetPanel({ company, locale, recheck }: Props) {
 }
 
 function Ledger({ company, period, t, recheck }: {
-  company: CompanyDetail; period: number; t: Record<string, string>; recheck: () => void
+  company: CompanyDetail; period: number; t: Record<string, string>; recheck: (error: unknown) => void
 }) {
   const [book, setBook] = useState<Book>()
   const [mode, setMode] = useState<Command['kind']>('reserve')
@@ -82,7 +82,7 @@ function Ledger({ company, period, t, recheck }: {
         setBook(undefined)
         setPending(null)
         setNotice('denied')
-        recheck()
+        recheck(error)
       } else if (error instanceof CompanyError && [400, 409, 422].includes(status)) {
         setNotice(t[error.message] ? error.message : 'invalid_budget')
         if (error instanceof EntryRejected) finish()
