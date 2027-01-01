@@ -4,7 +4,28 @@ import { workInputs, workRequest, workFlows, softwareStep, supportAction, regula
 
 import type { Pending, Version, Workspace } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
-import { recordList, compareLists, linkedLists, studioViews, studioRecords } from './blueprint/client.ts'
+import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers } from './blueprint/client.ts'
+
+test('a transition needs all projected fields and an allowed choice, never a caption or hidden value', () => {
+  const columns = [
+    {key:'summary',label:'Note',required:false,fieldType:{kind:'text' as const}},
+    {key:'code',label:'Priority',required:false,fieldType:{kind:'choice' as const,options:['a','b','c']}},
+  ]
+  const note = {kind:'fieldPresent' as const,field:'summary'}
+  const choice = {kind:'choiceIn' as const,field:'code',options:['a','c']}
+  const both = {kind:'allOf' as const,rules:[note,choice]}
+  for (const code of ['a','c']) assert.deepEqual(transitionBlockers(both,columns,{summary:'OK',code}),[])
+  for (const code of ['A','b',undefined,['c'],1]) {
+    assert.deepEqual(transitionBlockers(both,columns,{summary:'OK',code}),[choice])
+  }
+  assert.deepEqual(transitionBlockers(both,columns,{}),[note,choice])
+  assert.equal(transitionBlockers(both,columns.slice(0,1),{summary:'OK',code:'c'}),null)
+  assert.equal(transitionBlockers({...both,rules:[]},columns,{}),null)
+  assert.equal(transitionBlockers({...both,rules:[note,note]},columns,{summary:'OK'}),null)
+  assert.equal(transitionBlockers({...both,rules:[{...choice,options:['unknown']}]},columns,{code:'unknown'}),null)
+  assert.deepEqual(transitionBlockers({kind:'always'},[],{}),[])
+  assert.deepEqual(transitionBlockers(note,columns,{summary:'OK'}),[])
+})
 
 function listView() {
   const fields = ['ref','name','private'].map(key => ({key,label:key,required:true,fieldType:{kind:'text' as const}}))

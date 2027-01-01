@@ -9,7 +9,7 @@ import { dispatches } from '../dispatch'
 import type { Queue } from '../dispatch'
 import { organizationChart } from '../chart'
 import type { ChartView } from '../chart'
-import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, portableWork, previewWork, recordInput, emptyDefinition, viewPresentation } from './client'
+import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, portableWork, previewWork, recordInput, emptyDefinition, viewPresentation, transitionBlockers } from './client'
 import { Lifecycle } from './Lifecycle'
 import { Controls } from './Controls'
 import { Governance } from './Governance'
@@ -624,7 +624,9 @@ function Records({ version, data, locked, write, t }: {
           {item.history.map(step => <p key={step.revision}>#{step.revision} {step.author} · {step.transition} → {step.state}</p>)}
           {data.templates.paused.includes(item.id) && <p>{t.held}</p>}
           {model?.transitions.filter(step => step.from === item.state).map(step =>
-            <button key={step.key} disabled={locked || data.templates.paused.includes(item.id)} onClick={() => write({ kind: 'advance', id: item.id, transition: step.key })}>
+            <button key={step.key} disabled={locked || data.templates.paused.includes(item.id) ||
+              transitionBlockers(step.when,model.fields,item.record.values)?.length!==0}
+              onClick={() => write({ kind: 'advance', id: item.id, transition: step.key })}>
               {step.key} → {step.to}</button>)}
         </details>
       })}

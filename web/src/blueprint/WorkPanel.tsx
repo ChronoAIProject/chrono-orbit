@@ -14,7 +14,7 @@ import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal, Undo2, ClipboardCheck, CircleX, Play, Timer, Hourglass,
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
-import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput } from './client'
+import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field } from './client'
 
 type Props = {
@@ -1867,17 +1867,21 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
             {paused && <p role="status">{t.held}</p>}
             {!!steps.length && <div className="desk-actions" role="group" aria-label={t.recordNext}>
               {steps.map(step=>{
-                const when = step.when
-                const required = when.kind==='fieldPresent' ? view.columns.find(f=>f.key===when.field) : undefined
-                const ready = when.kind==='always' || !!required && !!row.values && Object.hasOwn(row.values,required.key)
-                const disabled = locked || paused || refreshing || !ready
+                const blockers = transitionBlockers(step.when,view.columns,row.values)
+                const disabled = locked || paused || refreshing || blockers?.length!==0
                 return <div key={step.key}>
                   <button type="button" data-transition={step.key} disabled={disabled} onClick={()=>{
                     if (disabled) return
                     setStateFilter('')
                     write({kind:'advance',id:row.id,transition:step.key})
                   }}>{actionName(step.key)} <ArrowRight size={14}/><span>{stateName(step.to)}</span></button>
-                  {!ready && <small>{t.recordRequires} {required?.label ?? t.recordUnavailable}</small>}
+                  {!blockers && <small>{t.recordRequires} {t.recordUnavailable}</small>}
+                  {blockers?.map(rule=>{
+                    const field = view.columns.find(f=>f.key===rule.field)!
+                    return <small key={rule.field}>{t.recordRequires} {field.label}
+                      {rule.kind==='choiceIn' && ' · '+rule.options.map(v=>displayValue(view,field,v)).join(' / ')}
+                    </small>
+                  })}
                 </div>
               })}
             </div>}

@@ -178,11 +178,26 @@ pub struct BlueprintRow {
     values: BTreeMap<String, Value>,
 }
 
-// verus-boundary 8a8d4655f1e266c3e8ffdbe168c958a17ce04a52e13889e1edc7c1bf05034156 Extracts the state and condition facts of a stored record for policy::can_advance.
+// verus-boundary 6550eaa9add50ceae690dc1703ca6d7831dac05af455fca7ec8a452955905079 Extract state, field presence and exact JSON string matches from the stored record for policy::all_conditions and policy::can_advance.
 pub fn enabled(step: &Transition, item: &Instance) -> bool {
     let condition_met = match &step.when {
         Condition::Always {} => true,
         Condition::FieldPresent { field } => item.record.values.contains_key(field),
+        Condition::AllOf { rules } => {
+            let matched = rules
+                .iter()
+                .filter(|rule| match rule {
+                    FieldRule::FieldPresent { field } => item.record.values.contains_key(field),
+                    FieldRule::ChoiceIn { field, options } => item
+                        .record
+                        .values
+                        .get(field)
+                        .and_then(Value::as_str)
+                        .is_some_and(|value| options.iter().any(|v| v == value)),
+                })
+                .count();
+            policy::all_conditions(rules.len(), matched)
+        }
     };
     policy::can_advance(step.from == item.state, condition_met)
 }

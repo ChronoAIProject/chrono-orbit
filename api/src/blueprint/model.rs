@@ -105,6 +105,14 @@ pub struct Transition {
 pub enum Condition {
     Always {},
     FieldPresent { field: String },
+    AllOf { rules: Vec<FieldRule> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum FieldRule {
+    FieldPresent { field: String },
+    ChoiceIn { field: String, options: Vec<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
@@ -237,7 +245,7 @@ fn field_rule(field: &FieldType, objects: &BTreeSet<&str>) -> bool {
     }
 }
 
-// verus-boundary 9e08d80ba5ddbc3b9f5d035b1ea2930776062034a7dc19520fae51b6b7400cc1 Indexes graph fields, states and terminal paths and locates violations of policy::object_limits and policy::valid_transition.
+// verus-boundary a80b61b5de52e034e59550d6682be1881bcdb2707f439f73b5ea4d2eb04c7203 Resolve field and choice names against this object and index terminal paths for policy::option_set, policy::object_limits and policy::valid_transition.
 fn validate_object(
     object: &BlueprintObject,
     at: &str,
@@ -298,6 +306,24 @@ fn validate_object(
         let condition = match &step.when {
             Condition::Always {} => true,
             Condition::FieldPresent { field } => fields.contains(field.as_str()),
+            Condition::AllOf { rules } => {
+                let mut used = BTreeSet::new();
+                let valid = rules.iter().all(|rule| match rule {
+                    FieldRule::FieldPresent { field } => {
+                        used.insert(field) && fields.contains(field.as_str())
+                    }
+                    FieldRule::ChoiceIn { field, options } => {
+                        used.insert(field)
+                            && object.fields.iter().any(|f| {
+                                f.key == *field
+                                    && matches!(&f.field_type,
+                                FieldType::Choice { options: declared } if unique_options(options,
+                                    |key| declared.iter().any(|v| v == key)))
+                            })
+                    }
+                });
+                policy::option_set(rules.len(), used.len(), valid)
+            }
         };
         if policy::valid_transition(from, to, terminal, condition) {
             valid.push(step);

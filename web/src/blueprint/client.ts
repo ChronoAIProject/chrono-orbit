@@ -7,13 +7,41 @@ export type FieldType =
   | { kind: 'attachment'; media: string[]; maxBytes: number }
 
 export type Field = { key: string; label: string; required: boolean; fieldType: FieldType }
+type Presence = {kind:'fieldPresent';field:string}
+type FieldRule = Presence | {kind:'choiceIn';field:string;options:string[]}
+type Condition = {kind:'always'} | Presence | {kind:'allOf';rules:FieldRule[]}
+
+// A null result means we cannot explain this action from the current projection.
+// Never infer eligibility from another view or from a localized caption.
+export function transitionBlockers(when: Condition, columns: Field[], values?: Record<string, unknown>): FieldRule[] | null {
+  if (when.kind==='always') return []
+  const rules = when.kind==='fieldPresent' ? [when] : when.kind==='allOf' ? when.rules : undefined
+  if (!rules?.length || rules.length>32 || new Set(rules.map(r=>r.field)).size!==rules.length) return null
+  const missing: FieldRule[] = []
+  for (const rule of rules) {
+    const field = columns.find(c=>c.key===rule.field)
+    if (!field) return null
+    const present = !!values && Object.hasOwn(values,field.key)
+    if (rule.kind==='fieldPresent') {
+      if (!present) missing.push(rule)
+    } else if (rule.kind==='choiceIn') {
+      const type = field.fieldType
+      if (type.kind!=='choice' || !rule.options?.length || rule.options.length>32 ||
+          new Set(rule.options).size!==rule.options.length || !rule.options.every(o=>type.options.includes(o))) return null
+      const value = values?.[field.key]
+      if (!present || typeof value!=='string' || !rule.options.includes(value)) missing.push(rule)
+    } else return null
+  }
+  return missing
+}
+
 export type ObjectType = {
   key: string
   label: string
   fields: Field[]
   initial: string
   states: { key: string; terminal: boolean }[]
-  transitions: { key: string; from: string; to: string; when: { kind: 'always' } | { kind: 'fieldPresent'; field: string } }[]
+  transitions: { key: string; from: string; to: string; when: Condition }[]
 }
 export type Handoff = {
   label: string; workflow: string; role: string; view: string; fields: string[]

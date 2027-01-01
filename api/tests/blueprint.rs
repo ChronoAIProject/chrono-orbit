@@ -51,6 +51,100 @@ fn entry(expected: i64, version: i64, title: &str) -> Command {
 }
 
 #[test]
+fn typed_transition_rules_require_every_field_on_the_original_publication() {
+    let mut definition = graph();
+    definition["objects"][0]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "key":"stage","label":"Stage","required":false,
+            "fieldType":{"kind":"choice","options":["green","amber","red"]}
+        }));
+    definition["objects"][0]["fields"][0]["required"] = json!(false);
+    let rule = json!({"kind":"choiceIn","field":"stage","options":["green","amber"]});
+    let present = json!({"kind":"fieldPresent","field":"title"});
+    let path = "/objects/0/transitions/0/when";
+    *definition.pointer_mut(path).unwrap() = json!({"kind":"allOf","rules":[present,rule]});
+    let mut w = Workspace::default();
+    for bad in [
+        json!([]),
+        json!([rule, rule]),
+        json!([{"kind":"fieldPresent","field":"other"}]),
+        json!([{"kind":"choiceIn","field":"title","options":["green"]}]),
+        json!([{"kind":"choiceIn","field":"stage","options":[]}]),
+        json!([{"kind":"choiceIn","field":"stage","options":["red","red"]}]),
+        json!([{"kind":"choiceIn","field":"stage","options":["unknown"]}]),
+    ] {
+        let mut broken = definition.clone();
+        broken.pointer_mut(path).unwrap()["rules"] = bad;
+        let Err(Failure::Invalid(errors)) = w.apply("a", draft(0, broken)) else {
+            panic!()
+        };
+        assert!(errors.contains(&issue(path, "invalid_transition")));
+        assert_eq!(w.revision, 0);
+    }
+    for bad in [
+        json!({"kind":"always"}),
+        json!({"kind":"allOf","rules":[present]}),
+        json!({"kind":"fieldPresent","field":"title","code":"true"}),
+        json!({"kind":"choiceIn","field":"stage","options":[true]}),
+    ] {
+        let mut broken = definition.clone();
+        broken.pointer_mut(path).unwrap()["rules"] = json!([bad]);
+        assert!(serde_json::from_value::<Definition>(broken).is_err());
+    }
+    w.apply("a", draft(0, definition.clone())).unwrap();
+    w.apply("a", publish(1)).unwrap();
+    let mut pending = Vec::new();
+    for (values, allowed) in [
+        (json!({"stage":"green","title":"A"}), true),
+        (json!({"stage":"amber","title":"B"}), true),
+        (json!({"stage":"red","title":"C"}), false),
+        (json!({"stage":"green"}), false),
+        (json!({"title":"D"}), false),
+    ] {
+        let record = json!({"object":"brief","values":values});
+        let pre: Scenario = serde_json::from_value(json!({"definition":definition,"sample":record,
+            "budgetMinor":1,"estimatedMinor":1,"stepLimit":2}))
+        .unwrap();
+        let result = preview::simulate(pre).unwrap();
+        assert_eq!(
+            result.status,
+            if allowed { "completed" } else { "rejected" }
+        );
+        let cmd: Command = serde_json::from_value(json!({"expectedRevision":w.revision,
+            "change":{"kind":"create","version":2,"record":record}}))
+        .unwrap();
+        pending.push((w.apply("a", cmd).unwrap().instance.unwrap(), allowed));
+    }
+    definition.pointer_mut(path).unwrap()["rules"][1]["options"] = json!(["red"]);
+    w.apply("a", draft(w.revision, definition)).unwrap();
+    w.apply("a", publish(w.revision)).unwrap();
+    let mut w: Workspace =
+        mongodb::bson::deserialize_from_document(mongodb::bson::serialize_to_document(&w).unwrap())
+            .unwrap();
+    for (id, allowed) in pending {
+        let before = snapshot(&w);
+        let result = w.apply(
+            "a",
+            Command {
+                expected_revision: w.revision,
+                change: Change::Advance {
+                    id,
+                    transition: "review".into(),
+                },
+            },
+        );
+        if allowed {
+            assert_eq!(result.unwrap().version, 2);
+        } else {
+            assert!(matches!(result, Err(Failure::Invalid(_))));
+            assert_eq!(snapshot(&w), before);
+        }
+    }
+}
+
+#[test]
 fn invalid_graphs_report_the_offending_positions_before_any_publication() {
     let mut model = graph();
     model["objects"] = json!([]);

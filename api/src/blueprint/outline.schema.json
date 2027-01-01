@@ -258,6 +258,40 @@
                             "field"
                           ],
                           "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {"type": "string", "enum": ["allOf"]},
+                            "rules": {
+                              "type": "array",
+                              "items": {
+                                "anyOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {"type": "string", "enum": ["fieldPresent"]},
+                                      "field": {"type": "string"}
+                                    },
+                                    "required": ["kind", "field"],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {"type": "string", "enum": ["choiceIn"]},
+                                      "field": {"type": "string"},
+                                      "options": {"type": "array", "items": {"type": "string"}}
+                                    },
+                                    "required": ["kind", "field", "options"],
+                                    "additionalProperties": false
+                                  }
+                                ]
+                              }
+                            }
+                          },
+                          "required": ["kind", "rules"],
+                          "additionalProperties": false
                         }
                       ]
                     }

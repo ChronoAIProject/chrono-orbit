@@ -58,6 +58,11 @@ pub fn can_advance(from_current: bool, condition_met: bool) -> bool {
     from_current && condition_met
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (0 < count <= 32 && matched == count)))]
+pub fn all_conditions(count: usize, matched: usize) -> bool {
+    (1..=32).contains(&count) && matched == count
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures valid == (draft && latest)))]
 pub fn can_publish(draft: bool, latest: bool) -> bool {
     draft && latest
