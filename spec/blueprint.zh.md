@@ -837,3 +837,225 @@ interrogate、implement、verify 对应 blueprint_budget_first_pause_conflicts_w
 柜内决议与治理版本受事务保护。其他服务须在受理新动作前调用 admit_new 并独立维护原键回查。外部发送与最后读数之间仍有并发窗口。未知外部撤权与申报保留未决，人工清单不能证明所有外部事实。没有实际迁移资料、解散法人、删除资源或验证生产退出。
 
 联合验证补充（openchrono:implement、openchrono:verify）。暂停曾允许新开工并返回 r2。operations_paused_keeps_receipts_but_cannot_issue_or_reserve 复验同键仍返回原回执，新开批、预留和新采购批准均拒绝。采购申请与匹配、设备预约、移库、发运、复机也在受理前检查。blueprint_subscription_signed_daily_cycle_reconciles_across_clients 复验暂停后原签单回读仍为 r5，新派工、履约启动和新增用量返回 409 company_paused，期末退订仍可办理。新报价、签单和预约同样受限，暂停或终止合同的签署只根据该次条件写所读的原报价判定。上述入口不保证跨集合并发停业时的原子性。
+
+## 编辑部手册与值班交接 · #60
+
+在公司蓝图选择「编辑部」。管理员从单人或双品牌手册开始，按栏目、语言、受众、核验源、技能、竞品和时区偏移配置。一个渠道的时段为当地午夜起算的分钟，含起不含止。固定 UTC 偏移不自动切换夏令时。账号只填合成标识，身份只填本公司管理员主体，不填凭据。独立审核要求作者、核验者与编辑互异。合岗也不会绕过实时的公司权限。
+
+浏览器与 NyxID 分别在 `/editorial` 发现和调用 `getOrbitEditorial` 与 `commitOrbitEditorial`。写入带原键和 `{expectedRevision,action}`。直接复用 #16 的账本与回执，#17 草案、#20 组织图、#34 流程和 #39 驾驶台各自仍按原版运行。班表只分配编辑任务，不授予组织权限，不创建 Guild 员工。没有独立外部写入义务，故无需再建订单或常驻调度器。新版本开始使用前要排空旧写者，不可让旧程序替换新文档。
+
+| 栏 | 技能 | 复验 |
+| --- | --- | --- |
+| 1 | implement | 同一安装在两家公司分别选双品牌与单人。对照 editorial_two_brands_solo_and_portability 的不同语言、时区、岗位及复核约束。 |
+| 2 | architect | handover 追加带修订、依据、责任人、截止时间与下一动作的交接，按手册版本和渠道读取最新一笔，历史可复查。 |
+| 3 | implement | 新增渠道和栏目，连接器只识别 sandbox。ready 只说明可模拟的值班前提。缺岗、缺绑定、排班到期、未知连接器均只可草拟。 |
+| 4 | interrogate | 只导出 portable，install 拒绝未定义字段，产生新手册版本，旧账号、班表和历史不随之生效。 |
+| 5 | verify | verify.blueprint 验证 editorial_channel、editorial_manual、editorial_ready 和 next_revision。用隔离 TEST_MONGODB_URI 运行 editorial_tenant_journal_and_review_are_shared_between_clients。实际 MongoDB、测试身份提供方，覆盖发现、双端原键、冲突、失权、失效与跨组织。实际生产和完整 #1 条件仍需独立原件。 |
+
+## 研究、核实和选题 · #61
+
+在编辑部的研究与选题页手工记录已准许的合成样本。来源、位置、互动号由采集者提供，服务器记录时间、主体与手册版本。系统没有抓取权限，也不能鉴别伪造的不同位置或内容。核验依据由人填写。原话与推断分列，不能把个人意见直接作为产品事项。来源当前按位置去重，位置是整家公司内稳定且唯一的标识。
+
+| 栏 | 技能 | 复验 |
+| --- | --- | --- |
+| 1 | verify | observe 追加原帖和三个不同位置的转述。editorial_research_deduplicates_originals_and_filters_peers 核对独立完整原帖 1、账号 3、不同原话 4、互动 3。旧互动重复保留，但证据不足。 |
+| 2 | verify | peers 只指向本版手册同窗同类的其他账号，至少一方在竞品名单。原话缺失、日期缺失或越界、截断及不可用都排除。 |
+| 3 | implement | pitch 仅使用已核实原帖，reply、feature 以不同用途各登记一次。父帖位置、风险、预期行为和受众可回查。 |
+| 4 | interrogate | product 未核前拒绝。verifySource 在独立制度下拒绝采集者本人，逐项保留依据。 |
+| 5 | verify | verify.blueprint 覆盖 sample_complete、peer_pair、source_use、source_check。沿用 #60 入口和真实 MongoDB 复验同一采集、同人核验 422、原键回读及公司边界。真实来源和生产待验。 |
+
+## 稿件修订与排期 · #62
+
+手册限定栏目与时区，班表限定合成账号和操作者。draft 从经过核实的简报生成不可变稿件，replaces 只能指向同一简报尚无后继的版本。账号从当班记录取得，不能由请求覆盖。缺少作者时由交班负责人草拟，缺岗不能确认。UTC 秒使用半开时段，同一班次和同一当地日内完成。editorial_read 的 queue 是读取时的排期候选，执行前要重新检查。值班到期后刷新页面查看。
+
+| 栏 | 技能 | 复验 |
+| --- | --- | --- |
+| 1 | interrogate | 事实核验只接受原文中出现的数值串、与原址相同的 HTTPS 链接和核实来源时明确许可的附件编号。正文限纯文本，链接另填。程序不抓网页，不判语义、单位和法律许可，核验者需给依据。表达另审。 |
+| 2 | interrogate | note 必须二选一，只指账号或只指一个版本。对照 copyChanges 和历史审核。hold、return、revoke 任一项生效都使确认失效。再次批准后仍须重新确认。 |
+| 3 | interrogate | editorial_two_checks_notes_revisions_and_calendar 逐项变更正文、附件、起止或班表账号，旧版本移出队列。以修订和审批范围判断，旧意见保留。 |
+| 4 | implement | tentative 释放占位，column、experiment 和 confirmed 保留同账号时间，时段相交拒绝。只有 confirmed 需要两项批准，无外部调用。 |
+| 5 | verify | verify.blueprint 覆盖 editorial_version、copy_evidence、review_allowed、copy_live、copy_overlap、copy_slot 和 copy_annotation。真实 MongoDB 与合成身份复验原件，真实人员审批和外发待验。 |
+
+## 合成渠道的单次许可、执行与查回 · #63
+
+这里只有内置 sandbox。实际渠道没有接入、凭据或授权，不会联网、发帖或代签。#28 员工 Key 不因获得岗位而生效。实际执行仍需独立的服务及本人授权、远端对账和 #1 验收。模拟记录由同一 MongoDB 条件写入保存，能演练回包丢失，不能模拟真实服务与本库之间的崩溃窗口。
+
+| 栏 | 技能 | 复验 |
+| --- | --- | --- |
+| 1 | deploy-local | 编辑以 authorizePost 绑定版本和排期，另一个发布人用 simulatePost。正文和素材从原稿读取。原创无父帖，回复采用 reply 简报，引用采用 feature，二者都核对原文位置。独立的是模拟执行人与授权人。 |
+| 2 | interrogate | editorial_sandbox_zero_sends_out_of_scope_and_uncertain_recovery 覆盖无许可、换账号、撤许可、到期和修改，另测执行人不符与撤批。服务只接受活动班次中的同一确认版本。 |
+| 3 | deploy-local | loseResponse 令本地渠道已有记录但 confirmed 为空。原执行人 lookupPost 按原尝试号查回。重放同一键得同一回执。另键不能复用许可，未知期间同版不可另行发送。reject 没有渠道效果。 |
+| 4 | implement | editorial_parent_correction_and_withdrawal_keep_history 要求单独授权并指向目标记录及其模拟编号。更正使用重审批的直接后继稿，撤回沿用被撤版本与当前原班次。原记录、影响对象、理由和回读均保留。 |
+| 5 | verify | verify.blueprint 的 post_range、post_parent、post_live、post_readback 复用 #38 的 effect_compensate、effect_proof 判断。真实隔离 MongoDB 两端同键并发、失联、原件查回，模拟效果恰一份。实际授权测试渠道、生产、外部故障恢复保持未知。 |
+
+## 观察、互动和复盘 · #64
+
+模拟发布保留实际接收秒数，非预定起点。观察相对这个时刻计算。刷新工作台时读取服务端时间和首版发布所在的手册，不启动采集器。点击记录才保存当下的合成读数。自然触达、其中达标数、付费触达分别填写，空白表示未知。异常与节假日须主动标注，不自动判断日历或真实投放。
+
+| 栏 | 技能 | 复验 |
+| --- | --- | --- |
+| 1 | verify | editorial_paired_readings_keep_nulls_and_never_promote_incomparable_samples。两个窗口均从指定秒数开始，允许取样时长为 60 秒和窗口间隔中的较小值。半开区间。保留提前、迟到、重复记录。期满没有准时样本即显示漏采。空值不填零。 |
+| 2 | verify | pair 在两次发布时间前固定同班、同账号、同稿同素材、同长度的两个不同时间段。两次都须按同一动作和目标执行。两个窗口都检查最低自然触达、达标数、口径、付费和异常。未满、失联、撤回、变更、缺项均保留排除原因。以末窗达标率交叉相乘比较，同值不选高者。差异不证明因果。 |
+| 3 | implement | respond 的互动号在组织内唯一。回复、引用和续问都要写理由，续问须指向同一模拟帖的前次互动。安排回答不自动联系读者。 |
+| 4 | verify | editorial_linked_interactions_and_single_variable 追踪同一互动号到来源核验和产品事项。learn 固定配对号、读数、结论和旧版。改版只更新编辑原则，生成新手册，老样本可依原版重算。 |
+| 5 | verify | verify.blueprint 验证 paired_slots、sample_current、sample_consistent、organic_higher、touch_once 和 lesson_ready。时间边界由 Rust 直接给定服务器时钟，双端在隔离 MongoDB 验证真实当前时间下提前取样与未知值。真实跨窗观测、授权投放及生产保持未知。 |
+
+沿用编辑部的 getOrbitEditorial 和 commitOrbitEditorial。演练顺序如下。
+
+```text
+管理员 → 安装手册与交班 → 采集原文 → 核验来源 → 登记简报
+作者 → 两个时段各起一稿 → 核验者与编辑分别复核 → 编辑确认两次排期
+编辑 → 先登记配对 → 逐版授予模拟许可 → 另一名发布人在各自时段执行
+  ├─ 未确认 → 原执行人查回尝试号 → 只追加对账记录
+  └─ 已确认 → 两窗各采一次 → 有排除项时保留原数，不作判断
+                               └─ 条件齐备 → 记录提案 → 改版时产生新手册
+```
+
+### 编辑部的跨项复验
+
+同一进程内的两份 Application 使用各自 MongoDB 客户端、同一隔离数据库和模拟身份提供方。以本仓登记的 test.api 及测试过滤词 editorial、参数 `--include-ignored --nocapture` 运行，TEST_MONGODB_URI 只能指向本次专属 MongoDB。editorial_tenant_journal_and_review_are_shared_between_clients 用同一主体和同一原键分别写两家绑定公司的手册，第一家 r13 有一个模拟结果和一份提前读数，第二家 r2 为不同品牌和单人班表，无稿、无许可、无指标，查第一家的操作键为 404。第一家公司在原键并发时只受理一次，两端原参数重放一致、改参 409。模拟查回前 reference 为空。该测试的程序输出保留两家合成记录，单元测试另打印来源链、纠错历史及配对读数。禁止使用真实账号导出。
+
+verify.blueprint 另覆盖 editorial_interval、editorial_handover、editorial_slot_fits、post_unused、post_candidate。UTC 时间须落入浏览器可表示范围。计时、HTTP、序列化、MongoDB 条件写、字符串分词、集合关联和身份提供方不在纯函数证明内。独立进程失效、真实授权渠道、实际定时执行、原始生产工单和账务未验。现阶段由当班人按时执行，仅可在各自授权窗内发起模拟，单人模板不能兼任授权人和发布执行人。
+
+联合复验（#63、#75，openchrono:interrogate、openchrono:verify）。已批准的模拟稿件在公司暂停时曾返回 200 r11。新增发送前检查后，同一请求被拒绝且不消费键。营业时网页和代理同时提交该键，只产生一个模拟效果。再次暂停后，原键仍返回 r11，原单可以查证，确认后才显示模拟编号。仅限内置模拟接收方，未连接真实渠道。
+
+## #68 专业服务演练
+
+同一预约已由 Guild 评审通过，但专业人的资格在签收前被撤销。业务必须停在未签收。公司蓝图的「专业服务与保留事项」与 getOrbitRegulated、commitOrbitRegulated 共用年度 regulated 个人授权。仅限合成服务，**不证明法律合规、职业资格、现实签署或申报**。沿用 #71 的独立年度事务存储 orbitRegulated。关联 #43 的 sign 交接原件与 #36 服务端回执都只读。
+
+```text
+独立 Review --> 按地区发布规则，登记专人、资格、合成公钥和截止秒
+本人 Handle --> 同意、申请，绑定编号和地区版本
+  +-- 达阈值 --> Review 先复核升级
+  +-- 允许 --> #35 人工触发 --> #37 决策表 --> #42 运行授权 --> #36 预约工单
+          +-- 工单服务端完成且 #43 sign 已交接 --> 专业人 Approve 读取签名原文
+          |     +-- 合成签收通过 --> 投诉、申诉、纠正、续期提醒、退出
+          |     +-- 未签、失效、错区、撤销或停止 --> 不产生签收
+          +-- 同意撤回 --> 取消新受理，停止待发，按地区期限保留后清理引用
+```
+
+- 由当前章程指定 regulated 个人权限。申请、登记和签收由不同主体担任。另需章程中适格判断条款 sign（qualified、signature）及运行的预约授权。申请人只填代号，演练中由具备运行权限的申请人启动流程。不得填写真实案情或私钥。
+- 先发布流程，入口使用决策表，同意分支连到唯一的 Guild 预约节点，其余节点为出口。只允许 service_case 一个字段。用年度、英文冒号、随机 UUID 拼成预约编号。手工启动的业务键、service_case、对应的决策表对象与 sign 交接对象用同一编号，金额零，无额外事实。原规则必须列明授权对象。流程、交接与工单沿用各自原入口。
+- 独立登记人按资格来源录入合成 Ed25519 公钥。受理人用合成签署端对 challenge 字符串的 UTF-8 原字节签署。公钥与签名均为无填充 base64url。原文固定域、租户、年度、章程、预约、主体、同意期、级别、材料引用摘要、地区规则、资格版本、交接和工单回执。服务端重建原文，用锁定的 ring 验签。系统不保存私钥。回执不能写回 #40、#43 为已核实的法定签名。
+- 同意失效即不再返回材料引用。期限从受理开始计算。复核人在期限已满且处理停止后执行 dispose，保留证据代号、历史责任和必要回执。续期为按期可见的内部提醒与经办登记，无外部消息。纠正仅登记整改依据，不改签收原件。尚有资料保留时 #75 只显示类别，不给出内容。
+
+| 原项 | 技能、严格 verify.blueprint 和验收 |
+| --- | --- |
+| 1 | prd-development、architect、app-frameworks 用 regional_rule、license_current、case_open 校验同一核心的两套合成规则。north 资格 cert_a，3 级升级，保留 1 秒；south 资格 cert_b，4 级升级，保留 86400 秒。地区版本冻结，未知和错区拒绝 |
+| 2 | interrogate、implement 用 case_job、service_live、can_examine、case_visible。派工字段只有编号。按角色和同意过滤视图，撤回后在待派列表与发送前分别拒绝，资格撤销后不再展示未签材料。通用蓝图不含材料和资格 |
+| 3 | implement、verify 用 service_proof、professional_sign。先验交接再验签，错文、空签、过期、撤销、委托主体错配均被拒。同一人两端同键签收只得 r7，重复签收不推进。删除验签条件的隔离变异由 Verus 拒绝 |
+| 4 | verify、interrogate 用 follow_step、renew_service、service_release 验证申诉次序、纠正分工、一次提醒、退出清理与提前清理拒绝，按账号查阅，见 service_expiry_and_release_boundaries |
+| 5 | deploy-local、ship-change 见 blueprint_regulated_requires_signed_qualified_handoff_and_consent。真实 MongoDB 副本集、合成身份和 #36 服务端记录入口、双端原键、失效、异租户及 Chrome 回放。API 首测代理返回 403，夹具原来只区分两人，补第三人的准确委托映射并验证混用仍被拒 |
+
+合成登记来源由有权人员提供，未对接外部专业机构、监管系统或真实资格撤销服务。#36 在本项测试由服务器入口写入合成回执，独立派工测试验证 Guild 协议。没有实际外发。保留仅覆盖本地材料引用，机构留存、法律保全、外部副本、发送前后并发撤回及故障切主仍需实证。严格证明覆盖上述生产判断，HTTP、MongoDB、时钟、编码、验签库与跨系统编排另以行为测试核对。
+
+## 客户支持与解决确认（#54）
+
+客服在蓝图的「客户支持」页按签约订单登记渠道原件。比如同一问题通过邮件、电话和在线对话反馈三次，客户应看到三条沟通。即使技术调查的工单已经完成，未获本轮买方确认时仍显示处理中。
+
+```text
+当前组织管理员 ── 签约订单 + 事件标识 + 首条原件 ──> 案例与固定日历
+  ├── 续记收发 ──> 首次回复停首响钟，待客户补充时暂停解决钟
+  │                    └── 到期 ──> MongoDB 同一轮、同一目标只登记一次升级
+  ├── 技术调查 ──> #36 已核结果 ──> 修复原文 ──> 买方独立签名
+  │                                             ├── 最新且有效 ──> 解决
+  │                                             └── 缺失或失效 ──> 保持开放
+  ├── 复发 ──> 引用上一轮根因并重新计时 ──> #49 独立复测 ──> 负责人核实
+  └── 赔付 ──> 只读 #47 申请、原审批、出款和过账 ──> 模拟、退回或缺证均未实付
+```
+
+管理端以 getOrbitBlueprint 读取 support。向 commitOrbitSupport 提交 expectedRevision、order、incident 和 action。order 是签约订单修订号，incident 是同订单内的小写标识。使用原 Idempotency-Key，结果不明先用 getOrbitBlueprintReceipt 查证。沿用 Summer Store 和蓝图 Ledger 的多数持久条件写，业务变更、到期索引和操作回执同次提交。时钟使用已有变更流和可重建的 wakeAt。一次操作的回执只证明该操作。
+
+- open 固定严重程度、日历和首条 contact。receive 和 reply 收录后续原件。同一案例内 channel 与 reference 组合唯一，text 最多 8192 字节。渠道归并由客服核对事件标识。系统不主动投递消息，也不把代录内容当作验收凭据。
+- 以服务器收录时间计，UTC 周一至周五单班，open 和 close 是午夜起分钟数，收班不晚于 1440，班次至少一小时。holidays 停班，duty 指定日期优先，合计至多 366 项。first 和 solve 都是从本轮开始算起的值班分钟，1 ≤ first ≤ solve ≤ 43200。到期时仍未完成就记录一次升级，保留负责人、应到时间和实记时间。reply 的 wait 为真时暂停解决计时。下一条来信接续未用完的值班秒数。reopen 仅用于已解决的案例，另开两只时钟，保留历史。
+- investigate 选择已发布的手动流程，必须抵达 Guild 节点。brief 只带轮次编号和严重程度。发起和待派发时重核现行签约订单及服务时段。订阅订单须通过 #53 当前权益的服务端复算，只有试用、宽限或有效期内可启动调查。#75 暂停时可收反馈和核对原件，新调查被拒。repair 要求已回复和同一调查运行的 #36 结果，登记受控根因并生成 payload。买方在独立设备签署 UTF-8 原文。confirm 沿用 #51 的信任来源，要求现行有效的签署人和订单原公钥。新增沟通、换轮或新修复后旧签名失效。
+- 买方在蓝图公司选择页打开「订单服务记录」。getOrbitSupport 仅向该组织当前个人成员返回指定订单的沟通和解决状态。部署方可在已有买方 ORBIT_CONTRACT_SIGNERS 授权里填写 supportReader，值为同一签发方下独立核实的 NyxID 个人主体。未指定、授权冲突、到期、公钥变化或主体不符都不返回订单数据。签署人名称本身不授予查阅权。
+- refund 只关联现有赔付凭据。核对 #47 同客户、同协议、同币种、金额不超签约额、单据编号 support-轮次修订号的费用记录与收款账户。关联和查看对账状态都要有该年的 settlement 权限。仅申请、已批准、已发送、退票、原出款退回及一切模拟均不能证明实付。当前 #47 未提供真实付款通道。
+- 重开或同一订单下另一宗已确认相同根因的投诉生成改进建议。将 proposal 填入 #49 试验的 cause。learn 只接受该轮后启动、独立复测通过且已采纳的试验，由有当年 improve 权限的目标负责人核实。知识只投影预定义类别，网页按类别展示通用检查提示，不提取客户原文、会议内容或付款信息。
+
+| 验收项 | 使用的技能 | 本树证据 |
+|---|---|---|
+| 1 | prd-development、SERVICE、app-frameworks | support_channels_buyers_recurrence_and_verified_dispatches 验三渠道与两组独立买方 |
+| 2 | openchrono:architect、implement | support_holiday_extra_shift_wait_and_once_per_deadline 与 support_two_restarted_clock_clients_persist_both_breaches_once 验停复计与两个连接争用 |
+| 3 | openchrono:interrogate、implement | support_refuses_a_ticket_or_invented_customer_as_evidence 及双轮签名反例，support_matches_only_the_same_claim_approval_and_outgoing_posting 验 #47 退回 |
+| 4 | GOOGLE、PDSA、openchrono:implement | support_knowledge_requires_the_bound_study_and_actual_owner 验 #49 的授权、独立复测和分类 |
+| 5 | frontend-design、openchrono:verify、ship-change | 目录与路由、两端身份夹具、原键恢复、隔离 MongoDB 和网页测试。真实渠道及买方、现场 Guild、真实银行与生产故障演练仍待验证 |
+
+verify.blueprint 对 service_window、on_duty、duty_left、service_late、service_contact、support_start、repair_ready、support_resolved、claim_matches、customer_paid、repeat_incident、support_learning、support_reader 的生产判断执行严格证明。UTC 转换、来源记录提取、验签、授权、MongoDB 与 HTTP 倚赖外部合同、源码摘要及行为测试。
+
+## #65 咨询项目
+
+两名顾问各接一个竞争客户。要决定顾问能读取哪些材料、合伙人能批准多少工时、财务何时可以开票。只在结案核工时会太晚。最小反例是一个小时的加班未批准，签收后直接提交销售凭证，原候选返回 200 和凭证 43。修改后同一请求返回 409，审批后才产生该凭证。
+
+```text
+发布 consulting 模板 + #51 签约订单
+       | 订单号、定价与签约上限
+       v
+合伙人按 #42 consulting 当年 Approve 核冲突、保密协议、保留期限与指派
+       |---- 历史顾问曾服务不同客户 ----> 拒绝，不披露对方项目
+       v
+指定顾问 Handle 写客户事实、附件与会话引用
+       |---- 调岗或到期 ----> 原顾问不能读写，原键也无权恢复
+       |---- 计时 ----> 整小时、时间互斥、签约 SKU、额外批准、原费率复算
+       v
+#52 各交付项独立核验、买方签收和交接
+       |---- 计时未批足、金额或客户不符 ----> 禁止开票或关闭
+       v
+#46 确认履约和收款 + #47 实际入账的合成对账单
+       |---- 仍有欠款或只有导入记录 ----> 继续待核
+       v
+核销后仅分享方法类别。到期清除资料，保全例外禁止处置
+```
+
+咨询模板使用已发布的 consulting 对象，当前状态 active。order 是本公司签约单号的十进制文本，plan 为 milestone 或 hourly，price 为合同币种和最小单位上限。普通模板数据仅存这三个业务字段，客户事实留在 orbitConsulting。公司下所有年度共用一份冲突登记，跨年不能绕过历史指派。保守假设是不同客户彼此竞争。合伙人仅取得自己所开项目的去正文摘要及计费信息。顾问须持有当年个人授权且仍在原单服务期内。无跨公司检索，通用方法只给出访谈提纲、根因分析、同行复核三种枚举。保密例外不扩展操作权限。
+
+网页咨询项目入口和 GET / POST /api/v1/companies/{organization}/blueprint/consulting 对应 getOrbitConsulting、commitOrbitConsulting。GET 提供 year。POST 提供 Idempotency-Key、year、edition、expectedRevision、order、action。按原主体与原请求恢复。私有记录在核对章程及蓝图版本的事务中提交。暂停时拒绝新工作，保留查证、结案和到期处置。项目未结或材料未清时阻止公司退出。
+
+| 验收项 | 使用技能 | 可复验的结果 |
+|---|---|---|
+| 1 | prd-development、openchrono:architect、openchrono:implement | blueprint_consulting_two_signed_clients 以同一模板处理两个不同买方。先授权报价与派工，再验客户签名，里程碑 100、小时 80 均逐笔核销。 |
+| 2 | openchrono:interrogate、openchrono:verify | consulting_hourly_independence_and_windows 和前述双端测试核重复、重叠、未批加班、错 SKU 及直接开票。计时限单一无折扣无税 hour 行，每单 1 到 24 个整小时，按批准额达到签约量后一次开票。销售凭证使用 price、未预收、义务名 consulting-订单号。 |
+| 3 | app-frameworks、openchrono:interrogate | 双端读取、交接后旧主体重放、查错组织、通用蓝图及派工字段均检查。附件和会话仅保存受限引用，未核外部存储的访问权限。 |
+| 4 | openchrono:interrogate、openchrono:implement | 结案只分享类别。到期处置后直接读库确认正文消失，另一个依法保全项目保留。保密协议与额外工时批准编号为合伙人声明，未接外部核验。 |
+| 5 | frontend-design、openchrono:verify、openchrono:deploy-local | 隔离 MongoDB 副本集，身份和 Guild 回执使用合成夹具，计时、结案及到期用测试时钟。未验实机身份、并发切主、银行实付、跨服务撤权和生产。 |
+
+verify.blueprint 对 consulting_visible、consulting_open、consulting_time、consulting_bill、consulting_close、consulting_free、consulting_separate、consulting_invoice、consulting_charge 核心判断执行严格验证。数据库、序列化、身份、签署、原始材料及实际收款均有独立外部前提。网页不会自动收回已下载到外部设备的资料。
+
+## 软件研发与订阅公司（#66）
+
+产品经理在蓝图的「软件发布」里选择签约订阅订单的客服反馈。管理员可按发布记录回查工单和灰度依据，买方在「订单服务记录」里单独查本单当前版本。产品实验和客户确认各自保留原始记录。
+
+```text
+#54 订单与反馈轮次 + 已发布手动流程 + 发布前失败数和请求总数
+    | 管理员提交假设、风险、套餐、候选摘要、订单组、最低样本量和上限
+    v
+#36 验收工单 -> 原运行、派工键、结果摘要、成功轨迹 -> 独立测试登记
+    | 未通过或凭据不齐 -> 不开放，流程终结后可终止实验
+    v
+灰度订单逐笔观测 -> 达标且通过独立复核 -> 同套餐开放 -> #53 按时点核权益
+    | 单次失败率超限
+    v
+撤回指派并登记事故 -> 回退版本健康样本 -> 恢复秒数
+    +-> #54 各受影响订单回复 -> 独立复盘
+    +-> #46 对应服务义务的部分退回 -> 冲销后撤下该凭证
+```
+
+- 公司管理端通过 getOrbitBlueprint 读取 software。commitOrbitSoftware 接收 expectedRevision、step 和原 Idempotency-Key。网络结果未知时查同一主体的原操作。getOrbitSoftware 只按当前成员与 #54 的买方查阅授权返回一个订单的版本、套餐与续签关系。内部观察、沟通和账务明细不随买方响应返回。
+- propose 固定同一公司中的反馈轮次、订单、SKU、候选摘要和已发布流程版本。流程须可手动触发并抵达 Guild 节点，brief 只含验收动作、套餐和摘要。实验基线和观测来自管理员登记，事件标识不得重复。每组最多 100 个订单，包含来源订单。最低请求数 1 至 10000，基线须达到该数量，失败率上限为 0 至 9999 个基点。
+- inspect 由另一名管理员登记测试报告编号，核对原流程、工单、授权、摘要及每笔灰度权益。observe 只记当前可见该版本的订单。decide 采纳时再核授权、每单观测、独立复测、最低总数和合计失败率不高于基线。终止须原流程已结束。试用取首个套餐，宽限和有效按签约日期取当前套餐，其余状态不分配。服务可用和客户确认分开核验。
+- 单次观测越限时同一写入撤下版本并记录受影响订单。recover 要求故障订单已回到上一个采纳版本，新的健康样本达到最低量。按两条记录的服务器秒数相减。没有上一个版本或权益失效时保留未核恢复。followUp 逐单核对故障之后的客服回复，渠道原件编号取 outage-{故障修订号}-{订单号}。review 要求全部回复、恢复凭据和独立于恢复登记人的整改复盘。
+- 补偿仅向有当年账本权限的管理员显示。#46 的退回凭证使用同一事故编号，关联首计费日所在月的唯一销售、同币种、同订阅义务和已核收款。冲销后不再展示。实际支付仍须 #47 的原件。#53 按单个签约周期计量。期满续签走 #51 的新报价、独立审核和双方签名，新一期不继承收款。退订关停续费同意，保留本期权益。不跨期自动扣款，不处理未签署的中途改价。
+
+| 验收项 | 使用的技能与方法 | 本树复验 |
+|---|---|---|
+| 1 | prd-development、PDSA、openchrono:interrogate | same_workflow_promote_stop_rollback_notify_recover_and_reconcile 验同一配置采纳及终止，拒绝缺证、少样本、重复事件、撤权和仅发起人自测 |
+| 2 | app-frameworks、openchrono:architect、implement | 上述用例从反馈追至验收、灰度及版本分配。software_buyer_scope_and_one_experiment_across_clients 验订单授权和反查范围 |
+| 3 | DORA、GOOGLE、openchrono:whythishappened | 故障样本 2/100 超过 1% 上限，回退及回复独立核对，恢复时刻与故障相差 40 秒 |
+| 4 | IFRS、SERVICE、openchrono:verify | signed_renewal_has_a_distinct_cycle_and_no_inherited_payment 验到期续签，另核 450 收款、10 退回、440 余额和反冲 |
+| 5 | frontend-design、openchrono:verify、ship-change | 双端并发原键、跨组织、匿名和过期拒绝、MongoDB 回读及 Chrome 离线回放。现场与生产证据待补 |
+
+verify.blueprint 验证生产代码中的 software_entitled、software_plan、build_evidence、version_visible、healthy_sample、release_comparison、promote_build、recovery_seconds 和 service_credit。数据提取、时钟、授权、MongoDB 与 HTTP 由边界摘要和行为用例覆盖。当前只在租户内分配版本。外部构建物、真实部署和监控、现场 Guild、真实客户送达和银行付款仍待独立验证。
+
+联合复验（#66、#75，openchrono:interrogate、openchrono:implement、openchrono:verify）。software_buyer_scope_and_one_experiment_across_clients 在暂停状态下曾新建实验 r9。现在新建、进入灰度和采纳前核对营业状态，暂停时均返回 409 company_paused。恢复营业后网页和代理使用同一实验键并发时只增加一条记录。再次暂停后仍能按原键读取 r9，故障观测、终止、恢复及复盘保持可用。此处为进入操作前核对，未证明跨集合并发切换或实际部署的原子性。
+
+咨询模板适用范围复验（#16、#65，openchrono:interrogate、openchrono:verify）。旧模板也可以把其他业务对象命名为 consulting。仅凭对象名判断曾导致无关凭证报 consulting_pending。现按原发布版本和实例核对 order、plan、price，再从实例取订单号。consulting_name_does_not_take_over_an_unrelated_template 保护同名旧业务。指派时只按章程核对拟任资格，能否实际读写须在本人请求时重新验证当前组织身份。

@@ -14,7 +14,7 @@ pub(super) struct ProcessRoute {
     revision: i64,
     pub(super) product: String,
     material: String,
-    steps: Vec<String>,
+    pub(super) steps: Vec<String>,
     critical: Vec<String>,
 }
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -33,17 +33,17 @@ pub(super) struct Batch {
     pub(super) route: i64,
     material: String,
     lot: String,
-    quantity: u32,
+    pub(super) quantity: u32,
     pub(super) line: String,
     substitute: Option<String>,
-    steps: Vec<StepEvidence>,
+    pub(super) steps: Vec<StepEvidence>,
     pub(super) inspection: Option<LotInspection>,
 }
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct StepEvidence {
     step: String,
-    operator: String,
+    pub(super) operator: String,
     record: String,
     work: Option<VerifiedWork>,
     witness: Option<String>,
@@ -61,8 +61,8 @@ pub(super) struct VerifiedWork {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct LotInspection {
     pub(super) accepted: u32,
-    rework: u32,
-    scrap: u32,
+    pub(super) rework: u32,
+    pub(super) scrap: u32,
     inspector: String,
     record: String,
 }

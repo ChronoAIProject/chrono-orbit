@@ -179,7 +179,7 @@ async fn decision(
     flow(app,reviewer,old+3,json!({"kind":"signal","run":id,"activation":1,"key":"approved","signal":{"kind":"decide","reply":{"binding":binding,"seat":0,"approved":true}}})).await;
     id.clone()
 }
-async fn prepare(app: &App, h: &HeaderMap, other: &HeaderMap) -> (String, Value) {
+pub(super) async fn prepare(app: &App, h: &HeaderMap, other: &HeaderMap) -> (String, Value) {
     chart::setup(app, h, A).await;
     let path = format!("{DIRECTORY}/{A}/procurement");
     let budget = format!("{DIRECTORY}/{A}/budget");

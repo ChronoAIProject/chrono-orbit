@@ -71,7 +71,7 @@ pub(crate) fn study_cmd(key: &str, rev: i64, start: u64, refund: u64, decision: 
 pub(crate) fn control_cmd(revision: i64, key: &str, run: &str) -> Value {
     json!({"edition":4,"expectedRevision":revision,"need":{"scope":"correct"},"action":{"kind":"process","action":"correct","grant":"maker","entries":[{"object":format!("meeting-{key}"),"amountMinor":0,"run":run}]}})
 }
-fn configured() -> Workspace {
+pub(in crate::blueprint) fn configured() -> Workspace {
     let mut w = founded(mandates());
     w.freeze_plan(
         OWNER,
@@ -95,7 +95,12 @@ fn configured() -> Workspace {
     }
     w
 }
-fn act(w: &mut Workspace, input: Value, actor: &str, at: u64) -> Outcome<Receipt> {
+pub(in crate::blueprint) fn act(
+    w: &mut Workspace,
+    input: Value,
+    actor: &str,
+    at: u64,
+) -> Outcome<Receipt> {
     w.improve(
         actor,
         if actor == OWNER { "admin" } else { "member" },
@@ -173,7 +178,7 @@ fn no_order_on_partial_stale_or_duplicate_metrics() {
     );
 }
 
-fn deliver(w: &mut Workspace, state: DispatchState) {
+pub(in crate::blueprint) fn deliver(w: &mut Workspace, state: DispatchState) {
     let r = w.workflows.runs.last().unwrap();
     assert!(!w.send_allowed(r, 201));
     let input = control_cmd(w.revision, "fix_one", &r.id);

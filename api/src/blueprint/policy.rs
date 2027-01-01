@@ -2571,3 +2571,708 @@ pub fn skip_slot(stopped: bool, selected: bool, due: u64, now: u64) -> bool {
 pub fn departure_pending(departed: bool, assigned: bool, waiting: bool) -> bool {
     !departed || assigned || waiting
 }
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures
+    ok == (start < end && end <= 1440 && -720 <= offset && offset <= 840 && unique && complete)
+))]
+pub fn editorial_channel(start: u16, end: u16, offset: i16, unique: bool, complete: bool) -> bool {
+    start < end && end <= 1440 && (-720..=840).contains(&offset) && unique && complete
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures
+    ok == (lists && channels && short > 0 && short < long && minimum > 0)
+))]
+pub fn editorial_manual(lists: bool, channels: bool, short: u32, long: u32, minimum: u32) -> bool {
+    lists && channels && short > 0 && short < long && minimum > 0
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures
+    ok == (supported && bound && staffed && (!independent || separate) && shift.0 <= now && now < shift.1)
+))]
+pub fn editorial_ready(
+    supported: bool,
+    bound: bool,
+    staffed: bool,
+    independent: bool,
+    separate: bool,
+    shift: (u64, u64),
+    now: u64,
+) -> bool {
+    supported && bound && staffed && (!independent || separate) && shift.0 <= now && now < shift.1
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (available && dated && full && original && unique)))]
+pub fn sample_complete(
+    available: bool,
+    dated: bool,
+    full: bool,
+    original: bool,
+    unique: bool,
+) -> bool {
+    available && dated && full && original && unique
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (complete && same_window && same_class && distinct && tracked)))]
+pub fn peer_pair(
+    complete: bool,
+    same_window: bool,
+    same_class: bool,
+    distinct: bool,
+    tracked: bool,
+) -> bool {
+    complete && same_window && same_class && distinct && tracked
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (original && checked && !duplicate)))]
+pub fn source_use(original: bool, checked: bool, duplicate: bool) -> bool {
+    original && checked && !duplicate
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (complete && (!independent || different) && reason)))]
+pub fn source_check(complete: bool, independent: bool, different: bool, reason: bool) -> bool {
+    complete && (!independent || different) && reason
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (available && writer && valid_source && predecessor && start < end && end <= 8640000000000)))]
+pub fn editorial_version(
+    available: bool,
+    writer: bool,
+    valid_source: bool,
+    predecessor: bool,
+    start: u64,
+    end: u64,
+) -> bool {
+    available && writer && valid_source && predecessor && editorial_interval(start, end)
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (numbers && link && material && inline_safe)))]
+pub fn copy_evidence(numbers: bool, link: bool, material: bool, inline_safe: bool) -> bool {
+    numbers && link && material && inline_safe
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (current && assigned && (!positive || (complete && (!facts || proven))))))]
+pub fn review_allowed(
+    current: bool,
+    assigned: bool,
+    complete: bool,
+    positive: bool,
+    facts: bool,
+    proven: bool,
+) -> bool {
+    current && assigned && (!positive || (complete && (!facts || proven)))
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (same && active && latest && facts && expression && now < end)))]
+pub fn copy_live(
+    same: bool,
+    active: bool,
+    latest: bool,
+    facts: bool,
+    expression: bool,
+    now: u64,
+    end: u64,
+) -> bool {
+    same && active && latest && facts && expression && now < end
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == ((!reserved || (!overlap && fits)) && (!confirm || reviewed))))]
+pub fn copy_slot(reserved: bool, overlap: bool, confirm: bool, reviewed: bool, fits: bool) -> bool {
+    (!reserved || (!overlap && fits)) && (!confirm || reviewed)
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (same && from < end && other < until)))]
+pub fn copy_overlap(same: bool, from: u64, until: u64, other: u64, end: u64) -> bool {
+    same && from < end && other < until
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (text && (account != draft))))]
+pub fn copy_annotation(account: bool, draft: bool, text: bool) -> bool {
+    text && (account != draft)
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (same && independent && eligible && slot.0 <= start && start < end && end <= slot.1 && now < end)))]
+pub fn post_range(
+    same: bool,
+    independent: bool,
+    eligible: bool,
+    slot: (u64, u64),
+    start: u64,
+    end: u64,
+    now: u64,
+) -> bool {
+    same && independent && eligible && slot.0 <= start && start < end && end <= slot.1 && now < end
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == ((needs_parent == has_parent) && (!needs_parent || exact))))]
+pub fn post_parent(needs_parent: bool, exact: bool, has_parent: bool) -> bool {
+    (needs_parent == has_parent) && (!needs_parent || exact)
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (valid && unchanged && executor && start <= now && now < end)))]
+pub fn post_live(
+    valid: bool,
+    unchanged: bool,
+    executor: bool,
+    start: u64,
+    now: u64,
+    end: u64,
+) -> bool {
+    valid && unchanged && executor && start <= now && now < end
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (accepted && (known || found))))]
+pub fn post_readback(accepted: bool, known: bool, found: bool) -> bool {
+    accepted && (known || found)
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (preregistered && same && unique && now < first && first < second)))]
+pub fn paired_slots(
+    preregistered: bool,
+    same: bool,
+    unique: bool,
+    now: u64,
+    first: u64,
+    second: u64,
+) -> bool {
+    preregistered && same && unique && now < first && first < second
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (due <= at && at - due < grace)))]
+pub fn sample_current(at: u64, due: u64, grace: u64) -> bool {
+    due <= at && at - due < grace
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (known && unpaid && normal && minimum > 0 && organic >= minimum && events <= organic)))]
+pub fn sample_consistent(
+    organic: u32,
+    events: u32,
+    minimum: u32,
+    known: bool,
+    unpaid: bool,
+    normal: bool,
+) -> bool {
+    known && unpaid && normal && minimum > 0 && organic >= minimum && events <= organic
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (distinct && source && reason && (secondary == chained))))]
+pub fn touch_once(
+    distinct: bool,
+    source: bool,
+    reason: bool,
+    secondary: bool,
+    chained: bool,
+) -> bool {
+    distinct && source && reason && (secondary == chained)
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (sufficient && unique && current && (revision == text))))]
+pub fn lesson_ready(
+    sufficient: bool,
+    unique: bool,
+    current: bool,
+    revision: bool,
+    text: bool,
+) -> bool {
+    sufficient && unique && current && (revision == text)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (hits as int * other_total as int > other_hits as int * total as int)))]
+pub fn organic_higher(hits: u32, total: u32, other_hits: u32, other_total: u32) -> bool {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(hits as int * other_total as int <= u64::MAX as int) by(nonlinear_arith)
+            requires hits<=u32::MAX,other_total<=u32::MAX;
+        assert(other_hits as int * total as int <= u64::MAX as int) by(nonlinear_arith)
+            requires other_hits<=u32::MAX,total<=u32::MAX;
+    }
+    (hits as u64) * (other_total as u64) > (other_hits as u64) * (total as u64)
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (start < end && end <= 8640000000000)))]
+pub fn editorial_interval(start: u64, end: u64) -> bool {
+    start < end && end <= 8640000000000
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (within_shift && now < end && minute as int * 60 <= local && local + duration <= until as int * 60)))]
+pub fn editorial_slot_fits(
+    within_shift: bool,
+    now: u64,
+    end: u64,
+    minute: u16,
+    until: u16,
+    local: u64,
+    duration: u64,
+) -> bool {
+    let last = until as u64 * 60;
+    within_shift
+        && now < end
+        && minute as u64 * 60 <= local
+        && local <= last
+        && duration <= last - local
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (known && interval && details && seats)))]
+pub fn editorial_handover(known: bool, interval: bool, details: bool, seats: bool) -> bool {
+    known && interval && details && seats
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (same && !attempted && !revoked)))]
+pub fn post_unused(same: bool, attempted: bool, revoked: bool) -> bool {
+    same && !attempted && !revoked
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (eligible && !sent)))]
+pub fn post_candidate(eligible: bool, sent: bool) -> bool {
+    eligible && !sent
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (known && single && source && level>=1 && level<=5 && retain>0 && retain<=315360000 && renew>0 && renew<=31536000)))]
+pub fn regional_rule(
+    known: bool,
+    single: bool,
+    source: bool,
+    level: u8,
+    retain: u64,
+    renew: u64,
+) -> bool {
+    known
+        && single
+        && source
+        && (1..=5).contains(&level)
+        && retain > 0
+        && retain <= 315360000
+        && renew > 0
+        && renew <= 31536000
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (matched && distinct && !revoked && from<=at && at<until && until<=253402300799)))]
+pub fn license_current(
+    matched: bool,
+    distinct: bool,
+    revoked: bool,
+    from: u64,
+    at: u64,
+    until: u64,
+) -> bool {
+    matched && distinct && !revoked && from <= at && at < until && until <= 253402300799
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (current && same && unique && separate && consent && 1<=level && level<=5)))]
+pub fn case_open(
+    current: bool,
+    same: bool,
+    unique: bool,
+    separate: bool,
+    consent: bool,
+    level: u8,
+) -> bool {
+    current && same && unique && separate && consent && (1..=5).contains(&level)
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (!stopped && !closed && (level<threshold || reviewed) && at<until)))]
+pub fn service_live(
+    stopped: bool,
+    closed: bool,
+    level: u8,
+    threshold: u8,
+    reviewed: bool,
+    until: u64,
+    at: u64,
+) -> bool {
+    !stopped && !closed && (level < threshold || reviewed) && at < until
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (owner && version && manual && single && matches_key && authorized)))]
+pub fn case_job(
+    owner: bool,
+    version: bool,
+    manual: bool,
+    single: bool,
+    matches_key: bool,
+    authorized: bool,
+) -> bool {
+    owner && version && manual && single && matches_key && authorized
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (live && handoff && qualified && one && completed && permitted)))]
+pub fn service_proof(
+    live: bool,
+    handoff: bool,
+    qualified: bool,
+    one: bool,
+    completed: bool,
+    permitted: bool,
+) -> bool {
+    live && handoff && qualified && one && completed && permitted
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (assigned && unsigned && matched && verified)))]
+pub fn professional_sign(assigned: bool, unsigned: bool, matched: bool, verified: bool) -> bool {
+    assigned && unsigned && matched && verified
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (stopped && exists && at>=keep)))]
+pub fn service_release(stopped: bool, exists: bool, at: u64, keep: u64) -> bool {
+    stopped && exists && at >= keep
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (live && issued && distinct && required==progress)))]
+pub fn follow_step(live: bool, issued: bool, distinct: bool, required: u8, progress: u8) -> bool {
+    live && issued && distinct && required == progress
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (allowed && issued && !already && at>=due)))]
+pub fn renew_service(allowed: bool, issued: bool, already: bool, due: u64, at: u64) -> bool {
+    allowed && issued && !already && at >= due
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (consent && (owner || signer && assigned))))]
+pub fn can_examine(owner: bool, signer: bool, consent: bool, assigned: bool) -> bool {
+    consent && (owner || signer && assigned)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (owner || reviewer || (assigned && (challenge || signed)))))]
+pub fn case_visible(
+    owner: bool,
+    reviewer: bool,
+    assigned: bool,
+    challenge: bool,
+    signed: bool,
+) -> bool {
+    owner || reviewer || (assigned && (challenge || signed))
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (open as int + 60 <= close as int && close <= 1440 && first > 0 && first <= solve && solve <= 43200 && exceptions <= 366)))]
+pub fn service_window(open: u32, close: u32, first: u32, solve: u32, exceptions: usize) -> bool {
+    close.saturating_sub(open) >= 60
+        && close <= 1440
+        && first > 0
+        && first <= solve
+        && solve <= 43200
+        && exceptions <= 366
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (extra || (weekday && !holiday))))]
+pub fn on_duty(weekday: bool, holiday: bool, extra: bool) -> bool {
+    extra || (weekday && !holiday)
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(s=>ensures
+ s == if start >= close || open >= close {0int} else if start > open {close as int-start as int} else {close as int-open as int}))]
+pub fn duty_left(start: u64, open: u64, close: u64) -> u64 {
+    close.saturating_sub(start.max(open))
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (now>=due && !done && !paused && !sent)))]
+pub fn service_late(now: u64, due: u64, done: bool, paused: bool, sent: bool) -> bool {
+    now >= due && !done && !paused && !sent
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (live && !closed && !waiting && (!started || failed))))]
+pub fn support_start(live: bool, closed: bool, waiting: bool, started: bool, failed: bool) -> bool {
+    live && !closed && !waiting && (!started || failed)
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (passed && completed && traced && digest && responded && !waiting && !closed)))]
+pub fn repair_ready(
+    passed: bool,
+    completed: bool,
+    traced: bool,
+    digest: bool,
+    responded: bool,
+    waiting: bool,
+    closed: bool,
+) -> bool {
+    passed && completed && traced && digest && responded && !waiting && !closed
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (verified && same_key && current && !closed && !waiting)))]
+pub fn support_resolved(
+    verified: bool,
+    same_key: bool,
+    current: bool,
+    closed: bool,
+    waiting: bool,
+) -> bool {
+    verified && same_key && current && !closed && !waiting
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (matched && approved && confirmed && posted && !reversed && !synthetic)))]
+pub fn customer_paid(
+    matched: bool,
+    approved: bool,
+    confirmed: bool,
+    posted: bool,
+    reversed: bool,
+    synthetic: bool,
+) -> bool {
+    matched && approved && confirmed && posted && !reversed && !synthetic
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (multiple && exact && owner && independent && passed && adopted && resolved)))]
+pub fn support_learning(
+    multiple: bool,
+    exact: bool,
+    owner: bool,
+    independent: bool,
+    passed: bool,
+    adopted: bool,
+    resolved: bool,
+) -> bool {
+    multiple && exact && owner && independent && passed && adopted && resolved
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (tenant && party && key && reader && start<=at && at<until)))]
+pub fn support_reader(
+    tenant: bool,
+    party: bool,
+    key: bool,
+    reader: bool,
+    start: u64,
+    until: u64,
+    at: u64,
+) -> bool {
+    tenant && party && key && reader && start <= at && at < until
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (reference && !duplicate && nonempty && bytes <= 8192 && monotone && (if exists {flags.1 == flags.2 && !flags.0} else {flags.0 && !flags.1}))))]
+pub fn service_contact(
+    reference: bool,
+    duplicate: bool,
+    nonempty: bool,
+    bytes: usize,
+    monotone: bool,
+    exists: bool,
+    flags: (bool, bool, bool),
+) -> bool {
+    let (initial, reopen, closed) = flags;
+    reference
+        && !duplicate
+        && nonempty
+        && bytes <= 8192
+        && monotone
+        && if exists {
+            reopen == closed && !initial
+        } else {
+            initial && !reopen
+        }
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (outgoing && exact && matching && currency && amount>0 && amount<=ceiling && later)))]
+pub fn claim_matches(
+    outgoing: bool,
+    exact: bool,
+    matching: bool,
+    currency: bool,
+    amount: u64,
+    ceiling: u64,
+    later: bool,
+) -> bool {
+    outgoing && exact && matching && currency && amount > 0 && amount <= ceiling && later
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (same_order && distinct && earlier && resolved && same_cause)))]
+pub fn repeat_incident(
+    same_order: bool,
+    distinct: bool,
+    earlier: bool,
+    resolved: bool,
+    same_cause: bool,
+) -> bool {
+    same_order && distinct && earlier && resolved && same_cause
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (active && assigned && authorized && at < keep_until)))]
+pub fn consulting_visible(
+    active: bool,
+    assigned: bool,
+    authorized: bool,
+    at: u64,
+    keep_until: u64,
+) -> bool {
+    active && assigned && authorized && at < keep_until
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (independent && known && unused && separated && valid && within)))]
+pub fn consulting_open(
+    independent: bool,
+    known: bool,
+    unused: bool,
+    separated: bool,
+    valid: bool,
+    within: bool,
+) -> bool {
+    independent && known && unused && separated && valid && within
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (hourly && scoped && fresh && free && window.0 < window.1 && window.1 <= now && window.1 - window.0 <= 86400 && (window.1 - window.0) % 3600 == 0)))]
+pub fn consulting_time(
+    hourly: bool,
+    scoped: bool,
+    fresh: bool,
+    free: bool,
+    window: (u64, u64),
+    now: u64,
+) -> bool {
+    hourly
+        && scoped
+        && fresh
+        && free
+        && window.0 < window.1
+        && window.1 <= now
+        && window.1 - window.0 <= 86400
+        && (window.1 - window.0) / 3600 * 3600 == window.1 - window.0
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (separate && current && (!extra || signed_extra) && amount > 0 && amount <= remaining)))]
+pub fn consulting_bill(
+    separate: bool,
+    current: bool,
+    extra: bool,
+    signed_extra: bool,
+    amount: u64,
+    remaining: u64,
+) -> bool {
+    separate && current && (!extra || signed_extra) && amount > 0 && amount <= remaining
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (handover && unique && posted && paid && eligible>0 && eligible == total && total == cash)))]
+pub fn consulting_close(
+    handover: bool,
+    unique: bool,
+    posted: bool,
+    paid: bool,
+    eligible: u64,
+    total: u64,
+    cash: u64,
+) -> bool {
+    handover && unique && posted && paid && eligible > 0 && eligible == total && total == cash
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (previous.1 <= next.0 || next.1 <= previous.0)))]
+pub fn consulting_free(previous: (u64, u64), next: (u64, u64)) -> bool {
+    previous.1 <= next.0 || next.1 <= previous.0
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (same_customer || (!touched && !assigned))))]
+pub fn consulting_separate(same_customer: bool, touched: bool, assigned: bool) -> bool {
+    same_customer || (!touched && !assigned)
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (accepted && exact && first && approved > 0 && approved == billed)))]
+pub fn consulting_invoice(
+    accepted: bool,
+    exact: bool,
+    first: bool,
+    approved: u64,
+    billed: u64,
+) -> bool {
+    accepted && exact && first && approved > 0 && approved == billed
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(v=>ensures
+    v.is_some() == (hours>0 && hours<=24 && rate>0),
+    v.is_some() ==> v.unwrap() as int == hours as int * rate as int
+))]
+pub fn consulting_charge(hours: u64, rate: u32) -> Option<u64> {
+    if hours == 0 || hours > 24 || rate == 0 {
+        None
+    } else {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(hours as int * rate as int <= u64::MAX as int) by(nonlinear_arith)
+                requires 0 < hours as int <= 24, 0 < rate as int <= 4294967295;
+        }
+        Some(hours * rate as u64)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (trial || grace || active)))]
+pub fn software_entitled(trial: bool, grace: bool, active: bool) -> bool {
+    trial || grace || active
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (feedback && digest && scope && minimum>0 && minimum<=10000 && limit<10000 && fresh && coherent)))]
+pub fn software_plan(
+    feedback: bool,
+    digest: bool,
+    scope: bool,
+    minimum: u32,
+    limit: u32,
+    fresh: bool,
+    coherent: bool,
+) -> bool {
+    feedback
+        && digest
+        && scope
+        && minimum > 0
+        && minimum <= 10000
+        && limit < 10000
+        && fresh
+        && coherent
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (reviewer && independent && run && completed && trace && binding && test)))]
+pub fn build_evidence(
+    reviewer: bool,
+    independent: bool,
+    run: bool,
+    completed: bool,
+    trace: bool,
+    binding: bool,
+    test: bool,
+) -> bool {
+    reviewer && independent && run && completed && trace && binding && test
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (eligible && (general || (canary && cohort)))))]
+pub fn version_visible(eligible: bool, general: bool, canary: bool, cohort: bool) -> bool {
+    eligible && (general || (canary && cohort))
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (requests>0 && failures<=requests && limit<10000 && failures as int * 10000 <= requests as int * limit as int)))]
+pub fn healthy_sample(requests: u32, failures: u32, limit: u32) -> bool {
+    requests > 0
+        && failures <= requests
+        && limit < 10000
+        && voting_threshold(requests, failures, 10000, limit)
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (canary && independent && eligible && observed>=minimum && minimum>0 && complete && stable)))]
+pub fn promote_build(
+    canary: bool,
+    independent: bool,
+    eligible: bool,
+    observed: u64,
+    minimum: u32,
+    complete: bool,
+    stable: bool,
+) -> bool {
+    canary
+        && independent
+        && eligible
+        && observed >= u64::from(minimum)
+        && minimum > 0
+        && complete
+        && stable
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(dt=>ensures dt.is_some()==(at>=fault && healthy && rollback && fresh), dt.is_some() ==> dt.unwrap() as int==at as int-fault as int))]
+pub fn recovery_seconds(
+    fault: u64,
+    at: u64,
+    healthy: bool,
+    rollback: bool,
+    fresh: bool,
+) -> Option<u64> {
+    if at >= fault && healthy && rollback && fresh {
+        Some(at - fault)
+    } else {
+        None
+    }
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (matching && posted && live && amount>0 && amount<=returned && unused && later)))]
+pub fn service_credit(
+    matching: bool,
+    posted: bool,
+    live: bool,
+    amount: u64,
+    returned: u64,
+    unused: bool,
+    later: bool,
+) -> bool {
+    matching && posted && live && amount > 0 && amount <= returned && unused && later
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (retested && before>0 && failed<=before && after>0 && errors<=after && errors as int * before as int <= failed as int * after as int)))]
+pub fn release_comparison(
+    before: u32,
+    failed: u32,
+    after: u64,
+    errors: u64,
+    retested: bool,
+) -> bool {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(errors as int * before as int <= u128::MAX as int) by(nonlinear_arith)
+            requires errors <= u64::MAX, before <= u32::MAX;
+        assert(failed as int * after as int <= u128::MAX as int) by(nonlinear_arith)
+            requires failed <= u32::MAX, after <= u64::MAX;
+    }
+    retested
+        && before > 0
+        && failed <= before
+        && after > 0
+        && errors <= after
+        && (errors as u128) * (before as u128) <= (failed as u128) * (after as u128)
+}

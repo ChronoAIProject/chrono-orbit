@@ -23,7 +23,7 @@ pub(crate) struct CapacityBasis {
     pub demand: u32,
     pub currency: String,
 }
-// verus-boundary 6c3c6a07ffcba674ab24f3efd3a0b29e53c94ed4f9527dbada5067649af7f6e5 Read the latest same-company plan after checking the active charter against the actor and exact fiscal year. Never infer physical units from its demand score.
+// verus-boundary 4b97e269b3474212654463a9cc6447d756e5fab41b6ee549fb67e0dee95c3411 Read the latest same-company plan after checking the active charter against the actor and exact fiscal year. Never infer physical units from its demand score.
 pub(crate) async fn capacity_basis(
     a: &App,
     m: &CompanyMember,
@@ -34,6 +34,15 @@ pub(crate) async fn capacity_basis(
         .load()
         .await
         .map_err(|_| crate::ApiError(crate::StatusCode::SERVICE_UNAVAILABLE, "plan_unconfirmed"))?;
+    basis_for(&w, m, year, publish)
+}
+// verus-boundary 5888550ab762d8fc30b331a86191f8b40bfc1ca0ca1b09ce25346ba5fd68b421 Use the exact same charter, annual authority and plan for scheduling and order reconciliation.
+pub(super) fn basis_for(
+    w: &Workspace,
+    m: &CompanyMember,
+    year: u32,
+    publish: bool,
+) -> crate::Result<CapacityBasis> {
     let (edition, _) = w
         .annual_duty(
             &m.subject,
@@ -52,7 +61,7 @@ pub(crate) async fn capacity_basis(
         })?;
     let plan = w
         .strategy
-        .into_iter()
+        .iter()
         .rev()
         .find(|v| v.plan.year == year)
         .ok_or(crate::ApiError(
@@ -65,7 +74,7 @@ pub(crate) async fn capacity_basis(
         baseline: plan.baseline,
         edition,
         demand: plan.plan.demand,
-        currency: plan.plan.currency,
+        currency: plan.plan.currency.clone(),
     })
 }
 

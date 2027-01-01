@@ -640,7 +640,7 @@ async fn load(app: &App, m: &CompanyMember) -> Result<PurchaseBook> {
         .await?
         .unwrap_or_default())
 }
-// verus-boundary c3954c16c9f5409a51f2fa639742619550d6a987c9639408ff6e1a647ab5efec Guard the authoritative decision version with a real transactional write conflict. Use the same session for all financial changes, original evidence and receipt.
+// verus-boundary f547930c88330dcdda75d658030403e877fff66dd9f7b60b64fa6a5fdcf67e15 Guard the authoritative decision version with a real transactional write conflict. Use the same session for all financial changes, original evidence and receipt.
 async fn commit(
     app: &App,
     m: &CompanyMember,
@@ -657,6 +657,17 @@ async fn commit(
     session.start_transaction().write_concern(concern).await?;
     if let Some(version) = r.blueprint_revision {
         blueprint::guard_revision(app, m, &mut session, version).await?
+    }
+    if let PurchaseAction::Return { order, .. } = &r.input.change {
+        let o = b.orders.iter().find(|v| v.need.id == *order).ok_or(STALE)?;
+        operations::check_return(
+            app,
+            m,
+            &mut session,
+            order,
+            o.qualified.checked_sub(o.returned).ok_or(STALE)?,
+        )
+        .await?;
     }
     b.fund(app, m, &mut r, &mut session).await?;
     let id = tenant(&m.issuer, &m.organization_id);
@@ -815,6 +826,59 @@ async fn update(
     }
 }
 
+pub(super) struct Material {
+    pub revision: i64,
+    pub item: String,
+    pub supplier: String,
+    pub currency: String,
+    pub period: u32,
+    pub rate: u32,
+    pub net: u32,
+    pub returned: u32,
+    pub lots: std::collections::BTreeMap<String, u32>,
+    pub matched: u32,
+    pub payable: i64,
+    pub held: i64,
+}
+// verus-boundary 59099e175afa786504ca78dfc3a6bfb1ead6076b33cd1316e28553284734677a Bind the issued order's winning delivered price and independent receipts to one tenant purchase. A return without lot attribution cannot be silently assigned to a different physical lot.
+pub(super) async fn material(app: &App, m: &CompanyMember, id: &str) -> Result<Material> {
+    let book = load(app, m).await?;
+    let p = book
+        .orders
+        .iter()
+        .find(|p| {
+            p.need.id == id && p.run.is_some() && p.signer.as_ref().is_some_and(|s| *s != p.buyer)
+        })
+        .ok_or(STALE)?;
+    let q = p.need.quotes.first().ok_or(STALE)?;
+    let lots = book
+        .history
+        .iter()
+        .filter_map(|r| match &r.input.change {
+            PurchaseAction::Receive {
+                order,
+                reference,
+                accepted,
+                ..
+            } if order == id && r.input.subject != p.buyer => Some((reference.clone(), *accepted)),
+            _ => None,
+        })
+        .collect();
+    Ok(Material {
+        revision: book.revision,
+        item: p.need.item.clone(),
+        supplier: q.supplier.clone(),
+        currency: p.need.currency.clone(),
+        period: p.need.period,
+        rate: u32::try_from(q.landed()).map_err(|_| STALE)?,
+        returned: p.returned,
+        net: p.qualified.checked_sub(p.returned).ok_or(STALE)?,
+        lots,
+        matched: p.matched,
+        payable: p.payable_minor,
+        held: p.held_minor,
+    })
+}
 #[cfg(test)]
 tokio::task_local! {
     pub(crate) static BEFORE_PURCHASE: std::sync::Arc<(tokio::sync::Notify, tokio::sync::Notify)>;

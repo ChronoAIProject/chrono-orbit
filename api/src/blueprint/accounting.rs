@@ -1026,7 +1026,7 @@ pub(super) async fn accounting_read(
 #[utoipa::path(post,path="/api/v1/companies/{organization}/blueprint/accounting",operation_id="commitOrbitAccounting",
  params(("organization"=String,Path),("Idempotency-Key"=String,Header)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),request_body=JournalCommand,
  responses((status=200,body=Receipt),(status=401,description="Sign in"),(status=403,description="No mandate"),(status=404,description="Unknown origin"),(status=409,description="Source, role, period or balance conflict"),(status=422,description="Invalid journal command"),(status=503,description="Unconfirmed")))]
-// verus-boundary b88c41c0acd7b38fd5c84cde0f236b4b1ec87bb665052120e9e70ced2fe91d34 Authenticates and decodes one personal journal operation for a MongoDB revision CAS.
+// verus-boundary 2ff8b0308110f225f5539b6b396ed5399dbd4d90548b6e3df3809e032d7764da Authenticates and decodes one personal journal operation for a MongoDB revision CAS.
 pub(super) async fn accounting_write(
     State(a): State<App>,
     Path(org): Path<String>,
@@ -1036,10 +1036,65 @@ pub(super) async fn accounting_write(
     let m = annual_member(&a, &h, &Method::POST, &org).await?;
     let cmd = parse::<JournalCommand>(&h, &b)?;
     let data = serde_json::to_vec(&cmd).map_err(|_| Failure::Unavailable)?;
+    let basis = super::consulting_amount(&a, &m, &cmd).await?;
+    let year = cmd.year;
+    let validation = match &cmd.action {
+        JournalAction::Prepare { input }
+            if input.object == "consulting" && matches!(input.entry, Sale { .. }) =>
+        {
+            Some(true)
+        }
+        JournalAction::Decide { accept: true, .. } => Some(false),
+        _ => None,
+    };
     ledger(&a, &m)
         .transact(request_key(&h)?, &data, |w| {
-            w.adjust_journal(&m.subject, &m.role, cmd, now())
+            let result = w.adjust_journal(&m.subject, &m.role, cmd, now())?;
+            if let Some(preparing) = validation {
+                super::check_consulting(w, year, result.version, preparing, basis)?;
+            }
+            Ok(result)
         })
         .await
         .map(Json)
+}
+
+impl super::FacilityRecords {
+    // verus-boundary 34877ab8231929266dc52dc473c814b06e8ff2bc462c5e08070bc31662f6094f A production read cannot confer journal authority. Report only this instance's posted, non-reversed obligation, never a bank confirmation.
+    pub(crate) fn order_posting(
+        &self,
+        m: &crate::companies::CompanyMember,
+        year: u32,
+        instance: &str,
+    ) -> crate::Result<Option<Deferral>> {
+        let w = &self.0;
+        if w.annual_duty(
+            &m.subject,
+            &m.role,
+            AnnualDuty {
+                action: "journal",
+                year,
+                role: None,
+                amount: 0,
+                at: now(),
+            },
+        )
+        .is_err()
+        {
+            return Ok(None);
+        }
+        let Some(j) = w.journals.iter().find(|j| j.year == year) else {
+            return Ok(None);
+        };
+        let Some(v) = j.active_entries().find(|v| {
+            v.input.instance == instance
+                && v.input.object == "fulfillment"
+                && matches!(&v.input.entry, Sale {field,discount:0,..} if field=="order_total")
+        }) else {
+            return Ok(None);
+        };
+        j.schedule(v.id())
+            .map(Some)
+            .map_err(|_| crate::ApiError(crate::StatusCode::CONFLICT, "journal_conflict"))
+    }
 }

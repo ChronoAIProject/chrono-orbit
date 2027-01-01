@@ -741,7 +741,7 @@ struct ExitUnit {
     owner: Option<String>,
     evidence: Option<String>,
 }
-// verus-boundary 0b769e9d631e375567c83115d461fd97a11c07c7ee5ff90aab13d6b6651db38a Reads only the #23 appointment and handoff projection, unresolved work, restricted holds and #45 reservations in the same tenant. An external revocation never follows from local acceptance alone.
+// verus-boundary 06ea74dbb0cdf4856163937c2f7ca6e02ba2501119dff0eda34da89f0f801286 Reads only the #23 appointment and handoff projection, unresolved work, restricted holds and #45 reservations in the same tenant. An external revocation never follows from local acceptance alone.
 async fn remaining(app: &App, m: &CompanyMember, at: u64) -> Outcome<Vec<ExitBlocker>> {
     let common = doc! {"_id.issuer":&m.issuer,"_id.organizationId":&m.organization_id};
     let mut out = vec![];
@@ -815,6 +815,14 @@ async fn remaining(app: &App, m: &CompanyMember, at: u64) -> Outcome<Vec<ExitBlo
         (
             "orbitIncident",
             doc! {"records.cases":{"$elemMatch":{"closed":false}}},
+        ),
+        (
+            "orbitConsulting",
+            doc! {"records.projects":{"$elemMatch":{"$or":[{"proof":null},{"disposed":false}]}}},
+        ),
+        (
+            "orbitRegulated",
+            doc! {"records.cases":{"$elemMatch":{"material":{"$ne":null}}}},
         ),
     ] {
         let mut filter = doc! {"_id.issuer":&m.issuer,"_id.organization":&m.organization_id};

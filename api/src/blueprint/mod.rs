@@ -21,9 +21,16 @@ use desk::*;
 #[path = "../../tests/blueprint_desk.rs"]
 mod desk_tests;
 mod dispatch;
+mod editorial;
 mod sales;
+use editorial::*;
 pub(crate) use sales::Signatories;
 use sales::*;
+#[cfg(test)]
+#[path = "../../tests/blueprint_consulting.rs"]
+pub(crate) mod consulting_tests;
+#[cfg(test)]
+pub(crate) use sales::PROJECT_TEST_TIME as ENGAGEMENT_AT;
 mod market;
 #[cfg(test)]
 #[path = "../../tests/blueprint_sales.rs"]
@@ -65,6 +72,7 @@ use settlement::*;
 #[cfg(test)]
 #[path = "../../tests/blueprint_settlement.rs"]
 pub(crate) mod settlement_tests;
+pub(crate) use accounting::Deferral;
 use accounting::*;
 #[cfg(test)]
 #[path = "../../tests/blueprint_accounting.rs"]
@@ -155,6 +163,12 @@ mod integrity;
 mod lifecycle;
 mod privacy;
 mod private;
+mod regulated;
+pub(crate) use regulated::service_job;
+use regulated::*;
+#[cfg(test)]
+#[path = "../../tests/blueprint_regulated.rs"]
+pub(crate) mod regulated_tests;
 use lifecycle::*;
 pub(crate) use lifecycle::{admit_new, guard_operating};
 pub(crate) use policy::revision_guard;
@@ -227,9 +241,29 @@ impl IntoResponse for Failure {
     }
 }
 
-// verus-boundary 5635210a1add734d82152d0e1c64c779428faf4d6e116a2977174ebfe1f9574a mechanical: mounts the blueprint Axum operations with their request body limit.
+// verus-boundary e92785f16b03ae92a068623ea63b4ed247ef10607b7575d724fd04a50386b5d1 mechanical: mounts the blueprint Axum operations with their request body limit.
 pub fn routes() -> Router<App> {
     Router::new()
+        .route(
+            "/api/v1/companies/{organization}/blueprint/editorial",
+            get(editorial_read).post(editorial_write),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/software",
+            post(software_write),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/software/{order}",
+            get(software_read),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/support",
+            post(support_write),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/support/{order}",
+            get(customer_read),
+        )
         .route(
             "/api/v1/companies/{organization}/blueprint/sales",
             post(sales_write),
@@ -265,6 +299,14 @@ pub fn routes() -> Router<App> {
         .route(
             "/api/v1/companies/{organization}/blueprint/lifecycle/relationship",
             get(relationship),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/consulting",
+            get(consulting_read).post(consulting_write),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/regulated",
+            get(regulated_read).post(regulated_write),
         )
         .route(
             "/api/v1/companies/{organization}/blueprint/integrity",
@@ -593,12 +635,14 @@ async fn preview_upgrade(
 }
 
 #[derive(OpenApi)]
-#[openapi(paths(read,sales_write,relationship,lifecycle_read,lifecycle_write,incident_read,incident_write,quality_read,quality_write,privacy_read,privacy_write,integrity_read,integrity_write,improvement_read,improvement_write,improvement_preview,reporting_read,reporting_write,reporting_preview,consolidation,settlement_read,settlement_write,accounting_read,accounting_write, strategy_read,strategy_write,strategy_preview,control_read,control_write,governance_read,governance_write, read_desk, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
+#[openapi(paths(read,editorial_read,editorial_write,sales_write,software_read,software_write,support_write,customer_read,regulated_read,regulated_write,consulting_read,consulting_write,relationship,lifecycle_read,lifecycle_write,incident_read,incident_write,quality_read,quality_write,privacy_read,privacy_write,integrity_read,integrity_write,improvement_read,improvement_write,improvement_preview,reporting_read,reporting_write,reporting_preview,consolidation,settlement_read,settlement_write,accounting_read,accounting_write, strategy_read,strategy_write,strategy_preview,control_read,control_write,governance_read,governance_write, read_desk, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
     TemplateAction,TemplateBook,Origin,Retirement,UpgradePlan,Choice,Disposition,Phase,UpgradeJob,UpgradeReport,Difference,MemberRow,UpgradeProblem,
     PrivacyCommand,PrivacyView,PrivacyAction,DataClass,Location,DataInput,CopyImage,UseLicense,PrivacyEvent,DataAccess,
     QualityCommand,QualityView,QualityAction,QualityTarget,TestPlan,Probe,Measured,Comparison,TrialCharge,QualityRun,Scoring,QualityPin,QualityClass,
     IncidentCommand,IncidentView,IncidentAction,Damage,IncidentLine,IncidentRow,IncidentPlan,ResponseEvent,
     LifecycleCommand,LifecycleView,LifecycleAction,OperatingMode,CompanyDirective,Succession,ExitItem,ExitClass,StateRecord,Inheritance,ExitBlocker,
+    ConsultingCommand,ConsultingView,ConsultingStep,ConsultingProject,ConsultingNote,ConsultingTime,ConsultingPlan,ConsultingException,ConsultingMethod,ConsultingTransfer,ConsultingProof,
+    RegulatedCommand,RegulatedView,RegulatedAction,RegionalRule,Professional,Accreditation,RegionalEdition,ServiceCase,RegulatedEvent,RegulatedStep,ServiceRecord,ServiceReceipt,RegulatedRequest,
     IntegrityCommand,IntegrityView,IntegrityAction,ConfidentialConcern,ConcernFinding,ControlRisk,RiskRow,RiskDecision,RiskAssessment,AuditResult,AuditSample,RiskNote,ObligationInput,ConcernKind,RiskTreatment,RiskState,
     Cadence,MetricVerdict,Learning,ImprovementAction,RevenueEvent,SampleWindow,MeasureRule,RevenueGoal,Measure,TrialOrder,TrialOutcome,Experiment,Improvement,TrialStatus,ImprovementView,ImprovementCommand,
     Intercompany,ReportCommand,CashScenario,CashFlow,Stress,Closure,MonthlyReport,Financials,AccountTrace,ReportView,GroupReport,
@@ -608,8 +652,15 @@ async fn preview_upgrade(
     ControlPlan,DutyChoice,DutyRule,DutyGrant,DutyRole,DutyNeed,DutyFacts,BusinessObject,ControlAction,ControlCommand,ControlView,DutyCase,DutyStep,DispositionStage,ControlBook,StopTarget,StopOrder,Emergency,Recovery,Exposure,Obligation,
     Level,Limit,BallotChoice,Holding,Assembly,Procedure,Article,Charter,Governance,Edition,Motion,Elector,ProxyVote,Ballot,Count,Minute,Resolution,ExecutionTask,Proposal,GovernanceAction,GovernanceCommand,GovernanceView,
     DeskRequest,DeskSnapshot,DeskBook,DeskLayout,Panel,Agenda,Assignment,FollowUp,InboxNote,Activity,ActivityStep,
+    SoftwareView,SoftwareChange,SoftwareStep,Rollout,BuildPlan,ReleaseBaseline,BuildCheck,ReleaseMark,ReleaseIncident,HealthSample,RolloutPhase,AvailableBuild,ServiceCredit,ReleaseNotice,
     ServiceStatus,ServiceStep,ServicePeriod,ServiceEvent,CycleTerms,AccessState,
     DeliveryBook,DeliveryStep,MilestoneItem,Booking,QualityCheck,CustomerResponse,Handover,
+    SourceEntry,Finding,EvidenceCheck,PitchKind,Pitch,EditorialBrief,SourceCounts,
+    EditorialCopy,Manuscript,CopyReview,CopyVerdict,SlotRecord,SlotKind,EditorialNote,
+    PostKind,PostScope,PostPermit,PostRevocation,SandboxResponse,SandboxPost,PostLookup,
+    TimingTest,SlotPair,AudienceSample,WindowRead,SampleTiming,ReaderTouch,TouchInput,TouchKind,TouchAction,EditorialLesson,LessonCourse,WindowDue,PairResult,
+    EditorialCommand,EditorialAction,EditorialView,EditorialBook,Channel,Stamp,Guide,Shift,Roster,Manual,
+    SupportCommand,SupportAction,SupportCase,SupportView,CustomerThread,CustomerMessage,SupportRound,Remedy,Confirmation,Escalation,Lesson,Conversation,Priority,RootCause,DutyCalendar,SupportChannel,Contact,RefundCheck,
     SalesCommand,SalesAction,SalesBook,RateCard,ProductRate,ChargeMode,QuoteLine,QuoteTerms,QuoteKind,QuoteRecord,LinePrice,OrderRecord,SignatureProof,
     MarketAction,MarketBook,MarketStamp,Customer,Acquisition,ConsentRecord,LeadStage,LeadStep,Separation,Outreach,Purpose,MessageState,Funnel,CreditShare,
     EffectRequest,EffectFunding,EffectPhase,Provider,EffectStep,EffectIntent,Attempt,EffectProof,
@@ -653,6 +704,17 @@ pub(crate) async fn facility_records(
         .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "facility_unconfirmed"))
 }
 impl FacilityRecords {
+    // verus-boundary 910de390486714b2d4187143d8fbadf9e2bc1314a4251b8900bc5a699facc275 Read the authorized year and its revision from the same snapshot as the template and journal.
+    pub(crate) fn order_basis(
+        &self,
+        m: &CompanyMember,
+        year: u32,
+    ) -> crate::Result<(i64, CapacityBasis)> {
+        Ok((
+            self.0.revision,
+            strategy::basis_for(&self.0, m, year, false)?,
+        ))
+    }
     // verus-boundary 7e360c91d034810b17e1ddd47a14e7580ae4cc40e41bbb3913bbfae694d76d68 Require a live published instance and its last explicit activation before extracting any safety or qualification fields.
     pub(crate) fn active(&self, id: &str) -> crate::Result<FacilityRecord> {
         let w = &self.0;

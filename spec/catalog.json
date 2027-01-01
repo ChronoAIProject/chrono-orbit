@@ -210,6 +210,40 @@
       ]
     },
     {
+      "id": "orbit/company-fulfillment",
+      "title": "Reconcile an exercise order from receipts through collection",
+      "behavior": "Company administrators with current annual planning authority can use startLot in updateCompanyOperations for a published, active fulfillment instance. The template supplies order, customer, product, material, supplier, year, line, route, processing_minor, unit_price and order_total. Set mode to make or outside and evidence to exercise. Prices use the same currency and minor units.",
+      "acceptance": [
+        "Each order uses a dedicated purchase. The transaction checks the blueprint, published schedule and independent receipt reference. Existing stock and work in progress cover commitments before new production, in published priority order. Supplier returns cannot reduce net receipts below issued units. An unattributed return blocks new issues against the affected purchase.",
+        "Outside work requires outsideProof from an independent administrator before inspection. A recalled serial cannot be sold or signed for. Use exchange once against a returned waybill for the same order, then check the replacement waybill independently.",
+        "getOrderFulfillment shows batch genealogy, returns, recall exposure and net signed units. Exercise margin deducts all issued material and processing, including isolated units. Delay estimates remain separate. With journal authority, a posted sale on order_total allows the report to compare recognized revenue with net delivery value. Missing postings remain unknown. Exercises cannot verify external work, signatures or bank receipts."
+      ]
+    },
+    {
+      "id": "orbit/customer-support",
+      "title": "Customer support and verified resolution",
+      "behavior": "Keep a single case per signed order and incident. Retain communications, duty time, technical findings, buyer confirmation, financial checks and improvement evidence across rounds.",
+      "acceptance": [
+        "A currently authorized buyer reader sees only that buyer’s order. Managers retain separate source references across email, chat and phone.",
+        "Calculate first response and resolution deadlines on the agreed shifts. Preserve remaining resolution time across customer waits and trigger each overdue escalation once per round.",
+        "Require a completed, attributable Guild result and a fresh signature from the contracted buyer. A recurrence starts another round. Only an approved, confirmed, posted and unreversed real customer payment may show as paid.",
+        "Connect repeated complaints to an independent improvement study verified by the goal owner. Knowledge contains only controlled categories.",
+        "Use the same company authorization and original receipts through the browser and NyxID. Keep production, external delivery and real bank evidence pending until observed."
+      ]
+    },
+    {
+      "id": "orbit/software-company",
+      "title": "Product experiments and subscription releases",
+      "behavior": "A company manager can start an acceptance workflow from a customer support round. The signed SKU and current subscription determine which build an authorized buyer can see.",
+      "acceptance": [
+        "Run adoption and termination against one published workflow. Require a completed Guild result, independent test reference, baseline, canary coverage and a retest before promotion.",
+        "Link source order, case, workflow, ticket, candidate digest, observations and assigned version. A release cannot confirm a customer resolution.",
+        "Withdraw an unhealthy assignment with its incident. Verify recovery against the previous build, link each support reply and record an independent review.",
+        "Recompute visibility after a tier change, renewal or cancellation. Reconcile a posted credit against its exact service obligation and remove it after reversal.",
+        "Use the same company ledger and original operation keys for web sessions and NyxID proxy requests. Deployment, delivery, monitoring and bank settlement need their own evidence."
+      ]
+    },
+    {
       "id": "orbit/employee-skill-check",
       "title": "Check a pinned Ornn package for one employee",
       "behavior": "checkEmployeeSkill compares a supplied offline manifest and package bytes for the current published profile. Company administrators see the same comparison through either identity path.",

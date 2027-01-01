@@ -6,6 +6,9 @@ type Identity = Pick<CompanyDetail, 'issuer' | 'subject' | 'organizationId'>
 export const actions = {
   route: 'product material steps critical',
   substitute: 'route material until record',
+  startLot: 'instance purchase schedule batch lot quantity record',
+  outsideProof: 'batch supplier record',
+  exchange: 'waybill serial replacement record',
   begin: 'batch route material lot quantity line record',
   perform: 'batch step work record',
   witness: 'batch step record',
@@ -67,14 +70,14 @@ export type PlantView = Identity & {
     units: { serial: string; batch: string; warehouse: string; state: { kind: string; order?: string; customer?: string; destination?: string }; until: number }[]
     waybills: { waybill: string; batch: string; serial: string; customer: string; order: string; owner: string
       carrier: string | null; signed: string | null; refused: string | null; returned: string | null }[]
-    recalls: { batch: string; customers: string[]; reason: string; record: string }[]
+    recalls: { batch: string; affectedOrders: string[]; customers: string[]; reason: string; record: string }[]
     counts: { warehouse: string; observed: number; book: number; record: string }[]
   }
   history: { revision: number; input: PlantCommand; at: number }[]
 }
 
 export function fieldType(name: string) {
-  if (['route', 'quantity', 'accepted', 'rework', 'scrap', 'observed', 'costMinor', 'residualMinor'].includes(name)) return 'number'
+  if (['route', 'schedule', 'quantity', 'accepted', 'rework', 'scrap', 'observed', 'costMinor', 'residualMinor'].includes(name)) return 'number'
   if (['until', 'start', 'end'].includes(name)) return 'datetime-local'
   if (name === 'passed') return 'checkbox'
   return 'text'
@@ -145,4 +148,72 @@ export async function operations(company: CompanyDetail, signal: AbortSignal, in
     throw new CompanyError(503, 'unconfirmed')
   }
   return book
+}
+
+export type Fulfillment = Identity & {
+  revision: number
+  blueprintRevision: number
+  purchaseRevision: number
+  exercise: boolean
+  externalConfirmed: boolean
+  terms: { instance: string; order: string; version: number; currency: string; supplier: string; product: string
+    material: string; customer: string; outsourced: boolean; unitMinor: number; processingMinor: number; totalMinor: number }
+  plan: { revision: number; requested: number; resource: string; currency: string; due: string
+    completeBy: string | null; allocated: number; productionLimit: number; onTime: number; delayMinor: number }
+  purchase: string
+  heldMinor: number
+  matched: number
+  payableMinor: number
+  rawLots: { lot: string; accepted: number; issued: number; remaining: number | null }[]
+  supplierReturned: number
+  rawReceived: number
+  rawRemaining: number
+  lots: { lot: string; batch: string; quantity: number; accepted: number; scrap: number; rework: number; uninspected: number
+    stocked: number; delivered: number; returned: number; recalled: boolean; isolated: number; outstandingRecall: number
+    awaitingOutsideProof: boolean; schedule: number; purchaseRevision: number; costMinor: number; waybills: string[]
+    replacements: Record<string, string> }[]
+  issued: number
+  delivered: number
+  open: number
+  costMinor: number
+  deliveryValueMinor: number
+  marginMinor: number
+  recognizedDeltaMinor: number | null
+  posting: null | { sale: number; instance: string; currency: string; net: number; recognized: number; cash: number
+    receivable: number; badDebt: number; tax: number; remaining: number; returned: number }
+}
+
+export async function fulfillment(company: CompanyDetail, instance: string, revision: number, signal: AbortSignal, request = fetch): Promise<Fulfillment> {
+  const { issuer, organizationId, subject } = company
+  const path = companyPath(organizationId) + '/operations/fulfillment/' + encodeURIComponent(instance)
+  const f: Fulfillment = await companyCall(path, subject, signal, request)
+  const uncertain = new CompanyError(503, 'unconfirmed')
+  if (!f || f.issuer !== issuer || f.organizationId !== organizationId || f.subject !== subject ||
+      f.terms?.instance !== instance || f.revision !== revision || f.exercise !== true || f.externalConfirmed !== false ||
+      f.plan?.currency !== f.terms.currency || f.plan?.resource !== f.terms.product || !Array.isArray(f.lots) || !f.lots.length) throw uncertain
+  const total = (field: 'quantity' | 'delivered' | 'costMinor') => f.lots.reduce((n, lot) => n + lot[field], 0)
+  const valid = (n: number) => Number.isSafeInteger(n) && n >= 0
+  if (![f.supplierReturned, f.rawReceived, f.rawRemaining, f.issued, f.delivered, f.open, f.costMinor, f.deliveryValueMinor,
+        f.plan.requested, f.plan.allocated, f.plan.productionLimit, f.heldMinor, f.payableMinor, f.matched, f.terms.unitMinor, f.terms.totalMinor].every(valid) ||
+      f.plan.productionLimit > f.plan.allocated || f.plan.allocated > f.plan.requested || f.rawReceived !== f.rawRemaining + f.issued || f.plan.requested !== f.delivered + f.open ||
+      f.terms.totalMinor !== f.plan.requested * f.terms.unitMinor || f.deliveryValueMinor !== f.delivered * f.terms.unitMinor ||
+      f.marginMinor !== f.deliveryValueMinor - f.costMinor || total('costMinor') !== f.costMinor ||
+      f.issued !== total('quantity') || f.delivered !== total('delivered') || new Set(f.lots.map(l => l.batch)).size !== f.lots.length ||
+      !f.lots.every(l => l.quantity === l.accepted + l.rework + l.scrap + l.uninspected &&
+        l.stocked <= l.accepted && l.delivered + l.returned <= l.stocked && (!l.recalled || !l.delivered) &&
+        Array.isArray(l.waybills) && l.replacements && typeof l.replacements === 'object' &&
+        [l.quantity, l.accepted, l.rework, l.scrap, l.uninspected, l.stocked, l.delivered, l.returned, l.costMinor, l.outstandingRecall, l.isolated].every(valid))) throw uncertain
+  const raw = new Map<string, number>()
+  for (const l of f.lots) raw.set(l.lot, (raw.get(l.lot) ?? 0) + l.quantity)
+  if (!Array.isArray(f.rawLots) || new Set(f.rawLots.map(v => v.lot)).size !== f.rawLots.length ||
+      f.rawLots.reduce((n, v) => n + v.accepted, 0) !== f.rawReceived + f.supplierReturned ||
+      f.rawLots.reduce((n, v) => n + v.issued, 0) !== f.issued ||
+      f.rawLots.some(v => !valid(v.accepted) || !valid(v.issued) || v.accepted < v.issued || (raw.get(v.lot) ?? 0) !== v.issued ||
+        v.remaining !== (f.supplierReturned ? null : v.accepted - v.issued))) throw uncertain
+  const p = f.posting
+  if (p === null ? f.recognizedDeltaMinor !== null : !p || p.instance !== instance || p.currency !== f.terms.currency ||
+      p.net !== f.terms.totalMinor || f.recognizedDeltaMinor !== f.deliveryValueMinor - p.recognized ||
+      ![p.cash, p.receivable, p.badDebt, p.tax, p.recognized, p.returned, p.remaining].every(valid) ||
+      p.net !== p.recognized + p.remaining + p.returned || p.net + p.tax !== p.cash + p.receivable + p.returned + p.badDebt) throw uncertain
+  return f
 }

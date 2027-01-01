@@ -1,6 +1,9 @@
 //! One signed cycle per order. Only explicitly linked journal postings affect access.
 //! Meter batches never charge a payment instrument or change a sealed statement.
 use super::*;
+#[path = "software.rs"]
+mod software;
+pub(in crate::blueprint) use software::*;
 
 const DAY: u64 = 86_400;
 const BLOCK: Failure = Failure::Conflict("subscription_conflict");
@@ -63,7 +66,7 @@ pub struct ServicePeriod {
 pub struct ServiceStatus {
     order: i64,
     periods: Vec<ServicePeriod>,
-    status: AccessState,
+    pub(super) status: AccessState,
     current_sku: Option<String>,
     trial_end: u64,
     grace_end: u64,

@@ -14,6 +14,8 @@ import { Privacy } from './Privacy'
 import { Quality } from './Quality'
 import { Incident } from './Incident'
 import { Lifecycle } from './Lifecycle'
+import { Consulting } from './Consulting'
+import { Regulated } from './Regulated'
 import { Improvement } from './Improvement'
 import { Controls } from './Controls'
 import { Governance } from './Governance'
@@ -21,6 +23,9 @@ import { Desk, DeskEditor } from './Desk'
 import { Upgrade } from './Upgrade'
 import { Market } from './Market'
 import { Sales } from './Sales'
+import { Editorial } from './Editorial'
+import { Software } from './Software'
+import { Support, CustomerSupport } from './Support'
 import { Workflow } from './Workflow'
 import { Planner } from './Planner'
 import type { Change, Field, Instance, Pending, Preview, Problem, Receipt, Version, Workspace } from './client'
@@ -34,6 +39,9 @@ export function BlueprintPage({ locale, subject, hosted }: Props) {
   const organization = new URLSearchParams(location.search).get('organization')
   if (!subject) return <main className="shell blueprint"><h1>{t.title}</h1>
     <a className="primary-button" href={pageHref(locale, 'account')}>{t.signIn}</a></main>
+  if (organization && new URLSearchParams(location.search).get('support') === '1') {
+    return <CustomerSupport key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
+  }
   if (organization && new URLSearchParams(location.search).get('strategy') === '1') {
     return <Strategy key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
   }
@@ -60,6 +68,12 @@ export function BlueprintPage({ locale, subject, hosted }: Props) {
   }
   if (organization && new URLSearchParams(location.search).get('lifecycle') === '1') {
     return <Lifecycle key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
+  }
+  if (organization && new URLSearchParams(location.search).get('consulting') === '1') {
+    return <Consulting key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
+  }
+  if (organization && new URLSearchParams(location.search).get('regulated') === '1') {
+    return <Regulated key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
   }
   if (organization && new URLSearchParams(location.search).get('improvement') === '1') {
     return <Improvement key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
@@ -96,6 +110,7 @@ function ChooseCompany({ subject, locale, t }: { subject: string; locale: string
     <ul>{companies?.map(org => <li key={org.organizationId}>
       <strong>{org.company?.name}</strong> · <code>{org.organizationId}</code>
       <div className="company-actions">
+        <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&support=1'}>{t.csCustomer}</a>
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&desk=1'}>{t.desk}</a>
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&governance=1'}>{t.governance}</a>
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&controls=1'}>{t.controls}</a>
@@ -108,6 +123,8 @@ function ChooseCompany({ subject, locale, t }: { subject: string; locale: string
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&quality=1'}>{t.quality}</a>
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&incident=1'}>{t.incident}</a>
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&lifecycle=1'}>{t.lifecycle}</a>
+        <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&consulting=1'}>{t.consulting}</a>
+        <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&regulated=1'}>{t.regulated}</a>
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&improvement=1'}>{t.improvement}</a>
         {org.role === 'admin' && <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId)}>{t.open}</a>}
       </div>
@@ -138,7 +155,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   const [problems, setProblems] = useState<Problem[]>([])
   const [receipt, setReceipt] = useState<Receipt>()
   const [pending, setPending] = useState<Pending>()
-  const [tab, setTab] = useState<'model' | 'planner' | 'records' | 'simulate' | 'workflow' | 'desk' | 'upgrades' | 'market' | 'sales'>('model')
+  const [tab, setTab] = useState<'model' | 'planner' | 'records' | 'simulate' | 'workflow' | 'desk' | 'upgrades' | 'market' | 'sales' | 'editorial' | 'support' | 'software'>('model')
   const [waiting, setWaiting] = useState<number>()
   const [retry, setRetry] = useState(0)
   const pendingKey = 'orbit:blueprint:' + JSON.stringify([subject, org])
@@ -291,6 +308,8 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       <a href={'?organization='+encodeURIComponent(org)+'&quality=1'}>{t.quality}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&incident=1'}>{t.incident}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&lifecycle=1'}>{t.lifecycle}</a>
+      <a href={'?organization='+encodeURIComponent(org)+'&consulting=1'}>{t.consulting}</a>
+      <a href={'?organization='+encodeURIComponent(org)+'&regulated=1'}>{t.regulated}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&improvement=1'}>{t.improvement}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&controls=1'}>{t.controls}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&governance=1'}>{t.governance}</a>
@@ -312,9 +331,13 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
         {/^[a-f0-9-]{36}$/.test(org) && <code>sh infra/local/blueprint-plan.sh --job {org} {id}</code>}
         <button disabled={locked || unsaved} onClick={() => void receive(id, false)}>{t.readPlan}</button>
       </section>)}
-      <nav aria-label={t.title} className="bp-tabs">{(['model', 'planner', 'simulate', 'records', 'workflow', 'desk', 'upgrades', 'market', 'sales'] as const).map(key =>
-        <button key={key} disabled={!!waiting} aria-pressed={tab === key} onClick={() => setTab(key)}>{t[key]}</button>)}</nav>
+      <nav aria-label={t.title} className="bp-tabs">{(['model', 'planner', 'simulate', 'records', 'workflow', 'desk', 'upgrades', 'market', 'sales', 'editorial', 'support', 'software'] as const).map(key =>
+        <button key={key} disabled={!!waiting} aria-pressed={tab === key} onClick={() => setTab(key)}>{key==='editorial' ? (locale==='zh'?'编辑部':'Newsroom') : t[key]}</button>)}</nav>
+      {tab === 'software' && <Software data={data} locked={locked} t={t} write={write} report={report}/>}
+      {tab === 'support' && <Support data={data} locked={locked} t={t} write={write} report={report}/>}
       {tab === 'sales' && <Sales key={data.revision} data={data} locked={locked} t={t} write={write} report={report}/>}
+      {tab === 'editorial' && client.current && <Editorial key={data.revision} api={client.current} revision={data.revision}
+        zh={locale==='zh'} locked={locked} write={write} report={report} />}
       {tab === 'market' && <Market data={data} locked={locked} t={t} write={write} report={report}/>}
       {tab === 'desk' && <DeskEditor key={data.revision} t={t} book={data.workflows} locked={locked} org={org}
         submit={request=>write({kind:'flow',action:{kind:'desk',request}})} />}

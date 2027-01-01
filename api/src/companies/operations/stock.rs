@@ -6,16 +6,16 @@ use std::collections::BTreeMap;
 #[derive(Default, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Stock {
-    units: Vec<StockUnit>,
-    waybills: Vec<Waybill>,
-    recalls: Vec<RecallNotice>,
+    pub(super) units: Vec<StockUnit>,
+    pub(super) waybills: Vec<Waybill>,
+    pub(super) recalls: Vec<RecallNotice>,
     counts: Vec<StockCount>,
 }
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct StockUnit {
-    batch: String,
-    serial: String,
+    pub(super) batch: String,
+    pub(super) serial: String,
     until: u64,
     warehouse: String,
     state: UnitState,
@@ -40,25 +40,27 @@ pub(super) enum UnitState {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Waybill {
-    waybill: String,
-    batch: String,
+    pub(super) waybill: String,
+    pub(super) batch: String,
     serial: String,
     warehouse: String,
-    order: String,
-    customer: String,
+    pub(super) order: String,
+    pub(super) customer: String,
     owner: String,
     carrier: Option<String>,
-    signed: Option<String>,
+    pub(super) signed: Option<String>,
     refused: Option<String>,
-    returned: Option<String>,
+    pub(super) returned: Option<String>,
 }
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct RecallNotice {
-    batch: String,
+    pub(super) batch: String,
     reason: String,
     record: String,
     customers: BTreeSet<String>,
+    #[serde(default)]
+    affected_orders: BTreeSet<String>,
     owner: String,
 }
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -210,7 +212,7 @@ impl Stock {
         };
         Ok(())
     }
-    // verus-boundary f3428ec6196e496a5cb55daad54cd64ade0bc38a3e80eba88fd01208af757d24 An independent person's check records the original receipt only. #38 binds the original key, object and phase. It never treats a synthetic order as a real carrier.
+    // verus-boundary 635bae3add31bdd491b7fa48a5b96f42440204be744423ba7b61152568b43c65 An independent person's check records the original receipt only. #38 binds the original key, object and phase. It never treats a synthetic order as a real carrier.
     fn reconcile(&mut self, c: &PlantCommand, waybill: &str, record: &str) -> Result<()> {
         let w = self
             .waybills
@@ -244,7 +246,9 @@ impl Stock {
                     waybill: waybill.to_owned(),
                 };
             }
-            PlantAction::Sign { .. } if pending => {
+            PlantAction::Sign { .. }
+                if pending && !self.recalls.iter().any(|r| r.batch == w.batch) =>
+            {
                 w.signed = Some(record.to_owned());
                 u.state = UnitState::Delivered;
             }
@@ -321,7 +325,7 @@ impl Stock {
         };
         Ok(())
     }
-    // verus-boundary 25add9ae4bb55eaf23df377155f0ee49fa50a61fe6a49934aee017df1eaae507 Attach all affected customers to the original batch and keep counts distinct from stock adjustments.
+    // verus-boundary 9b855ca3c051abe8acecaab425295b8c3809d0f233777d29e3b656611f83a8d6 Attach all affected customers to the original batch and keep counts distinct from stock adjustments.
     pub(super) fn apply(
         &mut self,
         p: &Production,
@@ -371,18 +375,34 @@ impl Stock {
                 record,
             } => {
                 if !named(reason)
-                    || !self.units.iter().any(|u| u.batch == *batch)
+                    || !p
+                        .batches
+                        .iter()
+                        .any(|b| b.batch == *batch && b.inspection.is_some())
                     || self.recalls.iter().any(|r| r.batch == *batch)
                 {
                     return Err(CONFLICT);
                 }
-                let customers = self
+                let mut customers: BTreeSet<_> = self
                     .waybills
                     .iter()
                     .filter(|w| w.batch == *batch)
                     .map(|w| w.customer.clone())
                     .collect();
+                let mut affected_orders: BTreeSet<_> = self
+                    .waybills
+                    .iter()
+                    .filter(|w| w.batch == *batch)
+                    .map(|w| w.order.clone())
+                    .collect();
+                for u in self.units.iter().filter(|u| u.batch == *batch) {
+                    if let UnitState::Reserved { order, customer } = &u.state {
+                        affected_orders.insert(order.clone());
+                        customers.insert(customer.clone());
+                    }
+                }
                 self.recalls.push(RecallNotice {
+                    affected_orders,
                     batch: batch.clone(),
                     reason: reason.clone(),
                     customers,

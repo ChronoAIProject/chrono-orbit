@@ -25,14 +25,13 @@ fn half_open_subscription_and_event_boundaries() {
     assert!(!policy::usage_event(40, 45, 20, 40, 1, false));
 }
 
-#[test]
-fn subscription_posts_only_exact_daily_terms_and_late_adjustments() {
+pub(super) fn priced(rules: Value) -> (Workspace, String, u64) {
     use crate::blueprint::{
         accounting_tests as acc,
         controls_tests::OWNER,
         governance_tests::{founded, R},
     };
-    let mut w = founded(acc::rules());
+    let mut w = founded(rules);
     for change in acc::source("USD", 450) {
         w.apply(
             OWNER,
@@ -88,6 +87,12 @@ fn subscription_posts_only_exact_daily_terms_and_late_adjustments() {
         affected_runs: vec![],
         affected_tickets: vec![],
     });
+    (w, id, start)
+}
+#[test]
+fn subscription_posts_only_exact_daily_terms_and_late_adjustments() {
+    use crate::blueprint::{accounting_tests as acc, controls_tests::OWNER, governance_tests::R};
+    let (mut w, id, start) = priced(acc::rules());
     let status = |w: &Workspace, day: u64| w.service_status(3, start + day * DAY).unwrap();
     let v = status(&w, 0);
     assert_eq!(
@@ -99,6 +104,11 @@ fn subscription_posts_only_exact_daily_terms_and_late_adjustments() {
     assert!(!v.renewal_consent);
     assert_eq!(status(&w, 1).status, AccessState::Grace);
     assert_eq!(status(&w, 3).status, AccessState::Suspended);
+    assert!(!w.support_live(3, start - 1));
+    assert!(w.support_live(3, start));
+    assert!(w.support_live(3, start + DAY));
+    assert!(!w.support_live(3, start + 3 * DAY));
+    assert!(!w.support_live(3, start + 31 * DAY));
     let mut sale = acc::sale();
     sale["gross"] = json!(450);
     sale["periods"] = json!(1);
@@ -129,6 +139,8 @@ fn subscription_posts_only_exact_daily_terms_and_late_adjustments() {
         ),
     );
     assert_eq!(status(&reversed, 5).status, AccessState::Suspended);
+    assert!(w.support_live(3, start + 5 * DAY));
+    assert!(!reversed.support_live(3, start + 5 * DAY));
     acc::post(
         &mut w,
         acc::prepare(

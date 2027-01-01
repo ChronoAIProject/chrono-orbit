@@ -123,3 +123,39 @@ pub fn total_cost(old: i64, charge: i64) -> Option<i64> {
         Some(old + charge)
     }
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok==(quantity>0 && lot as int+quantity as int<=accepted as int && used as int+quantity as int<=net as int && used as int+quantity as int<=allocated as int)))]
+pub fn issue(quantity: u32, lot: u32, accepted: u32, used: u32, net: u32, allocated: u32) -> bool {
+    quantity > 0
+        && lot as u64 + quantity as u64 <= accepted as u64
+        && used as u64 + quantity as u64 <= net as u64
+        && used as u64 + quantity as u64 <= allocated as u64
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok==(issued==picked && released as int+isolated as int==issued as int && stocked<=released && delivered as int+returned as int<=stocked as int)))]
+pub fn reconcile_lot(
+    picked: u32,
+    issued: u32,
+    released: u32,
+    isolated: u32,
+    stocked: u32,
+    delivered: u32,
+    returned: u32,
+) -> bool {
+    issued == picked
+        && released as u64 + isolated as u64 == issued as u64
+        && stocked <= released
+        && delivered as u64 + returned as u64 <= stocked as u64
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(v=>ensures v.is_some()==(units<=1000000 && rate<=1000000),v matches Some(z) ==> z as int==units as int*rate as int))]
+pub fn extended(units: u32, rate: u32) -> Option<i64> {
+    if units > 1_000_000 || rate > 1_000_000 {
+        None
+    } else {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(0 <= units as int * rate as int <= i64::MAX as int) by(nonlinear_arith)
+                requires units <= 1_000_000, rate <= 1_000_000;
+        }
+        Some(units as i64 * rate as i64)
+    }
+}

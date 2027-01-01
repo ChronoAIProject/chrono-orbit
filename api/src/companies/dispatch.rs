@@ -521,7 +521,7 @@ async fn target(
 #[utoipa::path(put,path="/api/v1/companies/{organization}/dispatches",operation_id="syncCompanyDispatch",
     security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String, Path)),request_body=DispatchCommand,
     responses((status=200,body=DispatchTicket),(status=400,description="Invalid request"),(status=401,description="Sign in"),(status=403,description="Personal administrator required"),(status=404,description="Unavailable"),(status=409,description="The step or assignment changed"),(status=503,description="Unconfirmed. Read the original ticket.")))]
-// verus-boundary 2b7255318160d659b732a4b354a0461eab062e57aa02e628299c2ac1bc60e338 Authenticate once per request. Use the immutable creation bytes and seven-day replay bound. Terminal transitions derive only from Guild readback.
+// verus-boundary 301d3b2f052c0eba3176851b463124cce9036db3c428e361b6dbc81276d31ef3 Authenticate once per request. Use the immutable creation bytes and seven-day replay bound. Terminal transitions derive only from Guild readback.
 pub(super) async fn sync(
     State(app): State<App>,
     headers: HeaderMap,
@@ -593,6 +593,9 @@ pub(super) async fn sync(
             return Err(UNKNOWN);
         }
         blueprint::admit_new(&app, &member.issuer, &org, None).await?;
+        if !blueprint::service_job(&app, &member, &row.job).await? {
+            return Err(CHANGED);
+        }
         let response = guild
             .send_json(Method::POST, &items, &row.tag, row.body.as_bytes(), None)
             .await?;
@@ -623,6 +626,9 @@ pub(super) async fn sync(
                 return Err(CHANGED);
             }
             blueprint::admit_new(&app, &member.issuer, &org, None).await?;
+            if !blueprint::service_job(&app, &member, &row.job).await? {
+                return Err(CHANGED);
+            }
             guild
                 .send_json(
                     Method::POST,

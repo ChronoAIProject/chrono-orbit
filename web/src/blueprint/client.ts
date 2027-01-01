@@ -239,7 +239,129 @@ export function salesAction(form: FormData): SalesAction {
   }}
 }
 
+type Contact = {channel:string; reference:string; text:string}
+type DutyCalendar = {open:number; close:number; first:number; solve:number; holidays:string[]; duty:string[]}
+type SupportRound = {
+  revision:number; opened:number; firstDue:number; solveDue:number; first:number|null; waiting:number|null
+  contacts:{revision:number; contact:Contact; at:number; actor:string; reply:boolean; wait:boolean}[]
+  runs:string[]; remedies:{cause:string; payload:string; ticket:string; contactRevision:number}[]
+  escalations:{first:boolean; at:number; due:number; owner:string}[]
+  confirmation:{at:number}|null; proposal:string|null; related:number|null; claim:number|null
+  lesson:{trial:string; owner:string; reviewer:string; assessment:number; ticket:string}|null
+}
+type SupportView = {
+  cases:{order:number; incident:string; owner:string; priority:string; calendar:DutyCalendar; rounds:SupportRound[]}[]
+  knowledge:string[]
+  refunds:{payment:number; round:number; approved:boolean; confirmed:boolean; posted:boolean; reversed:boolean; synthetic:boolean; paid:boolean}[]
+}
+export type CustomerThread = {incident:string; resolved:boolean; messages:{channel:string; text:string; at:number; reply:boolean}[]}
+type SupportAction =
+  | {kind:'open'; priority:string; calendar:DutyCalendar; contact:Contact}
+  | {kind:'receive'|'reopen'; contact:Contact}
+  | {kind:'reply'; contact:Contact; wait:boolean}
+  | {kind:'investigate'; workflow:number}
+  | {kind:'repair'; cause:string}
+  | {kind:'confirm'; signature:string}
+  | {kind:'refund'; payment:number}
+  | {kind:'learn'; trial:string}
+
+export function supportAction(form: FormData): SupportAction {
+  const value = (key:string) => String(form.get(key) ?? '').trim()
+  const list = (key:string) => value(key).split(/[\s,]+/).filter(Boolean)
+  const minute = (key:string) => {
+    const [h,m] = value(key).split(':').map(Number)
+    if(!Number.isInteger(h) || !Number.isInteger(m) || h>23 || m>59 || h<0 || m<0) throw new BlueprintError('support_conflict',409)
+    return h * 60 + m
+  }
+  const contact = { channel:value('channel'), reference:value('reference'), text:String(form.get('text') ?? '') }
+  const kind = value('kind')
+  switch(kind) {
+    case 'open':
+      return {kind, contact, priority:value('priority'), calendar:{
+        open:minute('open'), close:value('close')==='00:00'?1440:minute('close'),
+        first:Number(value('first')), solve:Number(value('solve')), holidays:list('holidays'), duty:list('duty'),
+      }}
+    case 'reply': return {kind,contact,wait:form.has('wait')}
+    case 'receive': case 'reopen': return {kind,contact}
+    case 'investigate': return {kind,workflow:Number(value('workflow'))}
+    case 'repair': return {kind,cause:value('cause')}
+    case 'confirm': return {kind,signature:value('signature')}
+    case 'refund': return {kind,payment:Number(value('payment'))}
+    case 'learn': return {kind,trial:value('trial')}
+    default: throw new BlueprintError('support_conflict',409)
+  }
+}
+
+type ReleaseMark = {revision:number; actor:string; at:number}
+type HealthSample = {mark:ReleaseMark; order:number; event:string; requests:number; failures:number}
+type BuildPlan = {
+  baseline:{event:string;requests:number;failures:number}
+  order:number; feedback:number; workflow:number; sku:string; hypothesis:string; risk:string
+  candidate:string; cohort:number[]; minimum:number; maxErrorBps:number
+}
+export type AvailableBuild = {
+  order:number; prior:number|null; renewed:boolean; sku:string|null; entitled:boolean; release:number|null; candidate:string|null
+}
+export type Rollout = {
+  opened:ReleaseMark; plan:BuildPlan; run:string; dispatch:string
+  phase:'proposed'|'canary'|'adopted'|'stopped'|'rolledBack'
+  check:{mark:ReleaseMark; report:FlowRun['reports'][number]; test:string}|null
+  observations:HealthSample[]; decision:ReleaseMark|null; reason:string|null
+  incident:{fault:HealthSample; rollback:string|null; notices:{order:number; contact:number|null}[]
+    recovery:HealthSample|null; seconds:number|null; review:ReleaseMark|null; correction:string|null}|null
+}
+type SoftwareStep =
+  | {kind:'propose'; plan:BuildPlan}
+  | {kind:'inspect'; release:number; test:string}
+  | {kind:'observe'; release:number; order:number; event:string; requests:number; failures:number}
+  | {kind:'decide'; release:number; adopt:boolean; reason:string}
+  | {kind:'followUp'; release:number; order:number; contact:number}
+  | {kind:'recover'; release:number; event:string; requests:number; failures:number}
+  | {kind:'review'; release:number; correction:string}
+
+export function softwareStep(form:FormData):SoftwareStep {
+  const fail=():never=>{throw new BlueprintError('release_blocked',409)}
+  const text=(key:string)=>String(form.get(key)??'').trim() || fail()
+  const positive=(v:string,min=1)=>/^\d+$/.test(v) && Number.isSafeInteger(Number(v)) && Number(v)>=min ? Number(v) : fail()
+  const number=(key:string,min=1)=>positive(text(key),min)
+  const kind=text('kind')
+  if(kind==='propose'){
+    const order=number('order')
+    const cohort=text('cohort').split(/[\s,]+/).map(x=>positive(x))
+    const candidate=text('candidate')
+    const minimum=number('minimum')
+    const maxErrorBps=number('maxErrorBps',0)
+    if(!cohort.includes(order)||new Set(cohort).size!==cohort.length||cohort.length>100||
+      !/^[a-f0-9]{64}$/.test(candidate)||minimum>10000||maxErrorBps>=10000) return fail()
+    const baseline={event:text('baseline'),requests:number('before'),failures:number('errors',0)}
+    if(baseline.requests<minimum||baseline.failures>baseline.requests||baseline.requests>4294967295) return fail()
+    return {kind,plan:{order,candidate,cohort,minimum,maxErrorBps,baseline,feedback:number('feedback'),workflow:number('workflow'),
+      sku:text('sku'),hypothesis:text('hypothesis'),risk:text('risk')}}
+  }
+  const release=number('release')
+  switch(kind){
+    case 'inspect':return {kind,release,test:text('test')}
+    case 'decide': {
+      const choice=text('choice')
+      if(choice!=='adopt' && choice!=='stop') return fail()
+      return {kind,release,adopt:choice==='adopt',reason:text('reason')}
+    }
+    case 'observe': case 'recover': {
+      const requests=number('requests')
+      const failures=number('failures',0)
+      if(failures>requests || requests>4294967295) return fail()
+      const sample={release,event:text('event'),requests,failures}
+      return kind==='observe'?{kind,order:number('order'),...sample}:{kind,...sample}
+    }
+    case 'followUp':return {kind,release,order:number('order'),contact:number('contact')}
+    case 'review':return {kind,release,correction:text('correction')}
+    default:return fail()
+  }
+}
+
 export type Workspace = {
+  software:{releases:Rollout[]; assignments:AvailableBuild[]; credits:{fault:number; order:number; voucher:number; amount:number; currency:string}[]}
+  support: SupportView
   sales: SalesBook
   delivery: DeliveryBook
   subscriptions: ServiceStatus[] | null
@@ -255,6 +377,9 @@ export type Workspace = {
   views: { key: string; counts: Record<string, number>; rows: { id: string; state: string; values: Record<string, unknown> }[] }[]
 }
 export type Change =
+  | { kind: 'editorial'; action: Record<string, unknown> }
+  | { kind:'software'; step:SoftwareStep }
+  | { kind: 'support'; order:number; incident:string; action:SupportAction }
   | { kind: 'sales'; action: SalesAction }
   | { kind: 'market'; action: MarketAction }
   | { kind: 'flow'; action: FlowAction }
@@ -359,6 +484,10 @@ export function blueprintClient(subject: string, organization: string, signal: A
     },
     lifecycle:(year:number)=>annual<LifecycleView>('/lifecycle',year),
     commitLifecycle:(key:string,cmd:LifecycleCommand)=>send<Receipt>('/lifecycle',cmd,key),
+    consulting:(year:number)=>annual<ConsultingView>('/consulting',year),
+    commitConsulting:(key:string,cmd:ConsultingCommand)=>send<Receipt>('/consulting',cmd,key),
+    regulated:(year:number)=>annual<RegulatedView>('/regulated',year),
+    commitRegulated:(key:string,cmd:RegulatedCommand)=>send<Receipt>('/regulated',cmd,key),
     integrity:(year:number)=>annual<IntegrityView>('/integrity',year),
     commitIntegrity:(key:string,cmd:IntegrityCommand)=>send<Receipt>('/integrity',cmd,key),
     improvement:(year:number)=>annual<ImprovementView>('/improvement',year),
@@ -382,6 +511,12 @@ export function blueprintClient(subject: string, organization: string, signal: A
     previewStrategy:(cmd:PlanSubmission)=>send<PlanEvaluation>('/strategy/preview',cmd),
     freeze:(key:string,cmd:PlanSubmission)=>send<Receipt>('/strategy',cmd,key),
     load: () => send<Workspace>(''),
+    editorial: async () => {
+      const view = await send<EditorialView>('/editorial')
+      if (!view.issuer || view.organizationId !== organization || view.subject !== subject)
+        throw new BlueprintError('account_changed',409)
+      return view
+    },
     desk,
     controls: async (need?:DutyNeed) => {
       const view=await send<ControlView>('/controls'+(need?'?need='+encodeURIComponent(JSON.stringify(need)):''))
@@ -397,8 +532,18 @@ export function blueprintClient(subject: string, organization: string, signal: A
     },
     govern: (key:string, expectedRevision:number, action:GovernanceAction) =>
       send<Receipt>('/governance',{expectedRevision,action},key),
-    commit: (op: Pending) => op.body.change.kind === 'sales'
-      ? send<Receipt>('/sales', { expectedRevision: op.body.expectedRevision, action: op.body.change.action }, op.key)
+    customer: (order:number) => send<CustomerThread[]>('/support/' + order),
+    software: async (order:number) => {
+      const result=await send<AvailableBuild>('/software/'+order)
+      if(result.order!==order) throw new BlueprintError('account_changed',409)
+      return result
+    },
+    commit: (op: Pending) => op.body.change.kind === 'software'
+      ? send<Receipt>('/software', {expectedRevision:op.body.expectedRevision,step:op.body.change.step},op.key)
+      : op.body.change.kind === 'support'
+      ? send<Receipt>('/support', { expectedRevision: op.body.expectedRevision, order:op.body.change.order, incident:op.body.change.incident, action:op.body.change.action },op.key)
+      : op.body.change.kind === 'sales' || op.body.change.kind === 'editorial'
+      ? send<Receipt>('/' + op.body.change.kind, { expectedRevision: op.body.expectedRevision, action: op.body.change.action }, op.key)
       : send<Receipt>('', op.body, op.key),
     reconcile: (key: string) => send<Receipt>('/operations/' + encodeURIComponent(key)),
     job: (id: number, wait = false) => send<{ job: { id: number; result: number | null } }>(
@@ -1056,4 +1201,128 @@ export function lifecycleMotion(year:number,revision:number,f:FormData){
  const t=a.terms
  const suffix=t?[t.peer,t.source,t.destination,t.permit,t.until||'…']:[]
  return [year,revision,a.directive.charAt(0).toUpperCase()+a.directive.slice(1),...suffix].join(' ')
+}
+export type EditionStamp = { revision:number; actor:string; at:number }
+export type EditorialChannel = { key:string; brand:string; language:string; audience:string; connector:string; offsetMinutes:number; from:number; until:number }
+export type Manual = {
+  principles:string; columns:string[]; skills:string[]; competitors:string[]; sources:string[]
+  independent:boolean; channels:EditorialChannel[]; windows:number[]; minimum:number
+}
+export type Roster = {
+  channel:string; account:string|null; owner:string; writer:string|null; checker:string|null; editor:string|null
+  publisher:string|null; start:number; due:number; reason:string; next:string
+}
+export type EditorialCopy = {replaces:number|null;brief:number;channel:string;column:string;body:string;link:string|null;asset:string|null;start:number;end:number}
+export function copyChanges(previous:EditorialCopy,current:EditorialCopy){
+  return (['body','link','asset','channel','column','start','end'] as const).filter(k=>previous[k]!==current[k])
+}
+export type PostScope = {draft:number;account:string;channel:string;operation:string;parent:string|null;target:number|null;start:number;end:number;reason:string}
+export function postStatus(post:{stamp:EditionStamp;response:string},confirmed:number[]){
+ return confirmed.includes(post.stamp.revision)?'confirmed':post.response==='reject'?'rejected':'unknown'
+}
+export type PairResult = {pair:number;excluded:string[];higher:number|null;reads:number[]}
+export function audienceCount(input:FormData,key:string){
+  const s=String(input.get(key)??'').trim()
+  if(!s)return null
+  if(!/^\d+$/.test(s)||Number(s)>4294967295)throw new BlueprintError('invalid_sample',422)
+  return Number(s)
+}
+export type EditorialBook = {
+  samples:{stamp:EditionStamp;timing:string;sample:{post:number;window:number;metric:string;organic:number|null;paid:number|null;hits:number|null;abnormal:string|null}}[]
+  pairs:{stamp:EditionStamp;guide:number;plan:{first:number;second:number;hypothesis:string;metric:string;exclusions:string}}[]
+  touches:{stamp:EditionStamp;touch:{post:number;event:string;kind:string;previous:number|null;choice:string;reason:string;finding:number|null}}[]
+  lessons:{stamp:EditionStamp;result:PairResult;course:string;reason:string;guide:number}[]
+  permits:{stamp:EditionStamp;scope:PostScope;reservation:number;executor:string}[]
+  revocations:{stamp:EditionStamp;permit:number;reason:string}[]
+  sandbox:{stamp:EditionStamp;permit:number;scope:PostScope;reference:string|null;response:string;body:string;link:string|null;asset:string|null}[]
+  lookups:{stamp:EditionStamp;post:number;reference:string}[]
+  drafts:{stamp:EditionStamp;shift:number;account:string|null;copy:EditorialCopy;supported:boolean}[]
+  reviews:{stamp:EditionStamp;draft:number;facts:boolean;verdict:string;reason:string}[]
+  calendar:{stamp:EditionStamp;draft:number;slot:string}[]
+  notes:{stamp:EditionStamp;account:string|null;draft:number|null;text:string}[]
+  findings:{stamp:EditionStamp;guide:number;entry:{source:string;locator:string;original:string;parent:string|null;account:string;class:string;theme:string;quote:string|null;inference:string;interaction:string|null;from:number;until:number;published:number|null;truncated:boolean;available:boolean};complete:boolean;duplicate:boolean;peers:number[]}[]
+  checks:{stamp:EditionStamp;finding:number;basis:string}[]
+  briefs:{stamp:EditionStamp;parent:string;pitch:{finding:number;purpose:string;audience:string;goal:string;risk:string}}[]
+  guides:{stamp:EditionStamp; manual:Manual}[]
+  shifts:{stamp:EditionStamp; guide:number; roster:Roster}[]
+}
+export type EditorialView = {
+  issuer:string; subject:string; organizationId:string; revision:number
+  ready:string[]; portable:Manual|null; book:EditorialBook
+  counts:{originals:number;accounts:number;expressions:number;interactions:number}
+  queue:number[]
+  confirmed:number[]
+  observations:{post:number;window:number;due:number;until:number;timing:string}[]
+  comparisons:PairResult[]
+}
+export function starterManual(zh:boolean,solo:boolean):Manual {
+  const channels=[
+    {key:'daily',brand:'Studio',language:'zh',audience:zh?'订户':'Subscribers',connector:'sandbox',offsetMinutes:480,from:0,until:1440},
+    {key:'letter',brand:'Bridge',language:'en',audience:zh?'同行':'Peers',connector:'sandbox',offsetMinutes:-300,from:540,until:1080},
+  ]
+  return {principles:zh?'追到原文，标明推断。':'Cite original sources and label inferences.',
+    columns:solo?['Brief']:['Brief','Feature'],skills:['editing'],sources:['press'],competitors:['peer'],
+    independent:!solo,channels:solo?channels.slice(0,1):channels,windows:[3600,86400],minimum:100}
+}
+
+type RegionalRule={region:string;qualification:string;source:string;flowVersion:number;escalateAt:number;retentionSeconds:number;renewalSeconds:number}
+type Professional={number:string;subject:string;publicKey:string;source:string;qualification:string;region:string;from:number;until:number}
+type RegulatedRequest={reference:string;region:string;version:number;number:string;level:number;consentUntil:number;consent:boolean;material:string}
+type ServiceEvent={operation:string;at:number;revision:number;actor:string;evidence:string}
+type ServiceReceipt={revision:number;signer:string;at:number;message:string;signature:string}
+type ServiceCase=Omit<RegulatedRequest,'consent'|'material'>&{material:string|null;at:number;edition:number;owner:string;keepUntil:number;renewAt:number;events:ServiceEvent[];receipt:ServiceReceipt|null}
+type RegulatedView=AnnualView&{roles:string[];templates:{version:number;registrar:string;at:number;rule:RegionalRule}[];licenses:{version:number;registrar:string;at:number;professional:Professional;revoked:ServiceEvent|null}[];cases:{case:ServiceCase;active:boolean;renewalDue:boolean;challenge:string|null}[]}
+export type RegulatedCommand={year:number;expectedRevision:number;edition:number;action:
+ |{kind:'publish';rule:RegionalRule}
+ |{kind:'qualify';professional:Professional}
+ |{kind:'open';request:RegulatedRequest}
+ |{kind:'revoke';number:string;evidence:string}
+ |{kind:'sign';reference:string;signature:string}
+ |{kind:'follow';reference:string;step:string;evidence:string}}
+export function regulatedInput(f:FormData,kind:string,reference:string):RegulatedCommand['action']{
+ const get=(k:string)=>String(f.get(k)??'').trim()
+ const sec=(k:string)=>Math.floor(Date.parse(get(k))/1000)
+ const region=get('region'),qualification=get('qualification'),source=get('source'),evidence=get('evidence')
+ switch(kind){
+ case 'publish':return {kind,rule:{region,qualification,source,flowVersion:Number(get('flowVersion')),escalateAt:Number(get('escalateAt')),retentionSeconds:Number(get('retentionSeconds')),renewalSeconds:Number(get('renewalSeconds'))}}
+ case 'qualify':return {kind,professional:{number:get('number'),qualification,region,subject:get('subject'),publicKey:get('publicKey'),source,from:sec('from'),until:sec('until')}}
+ case 'open':return {kind,request:{reference:get('reference'),region,version:Number(get('version')),number:get('number'),level:Number(get('level')),consentUntil:sec('consentUntil'),consent:get('consent')==='yes',material:get('material')}}
+ case 'revoke':return {kind,number:reference,evidence}
+ case 'sign':return {kind,reference,signature:get('signature')}
+ default:return {kind:'follow',step:kind,reference,evidence}
+ }
+}
+
+type ConsultingProject={
+  advisor:string;partner:string;customer:string;order:number;plan:string;rate:number|null;instance:string;currency:string
+  approved:number;ceiling:number;nda:string|null;exception:string;keepUntil:number;disposed:boolean
+  notes:{fact:string;attachment:string;conversation:string;author:string;at:number}[]
+  transfers:{from:string;to:string;handover:string|null;at:number}[]
+  hours:{reference:string;sku:string;start:number;end:number;extra:boolean;minor:number;approvedBy:string|null;overtimeApproval:string|null}[]
+  proof:{invoice:number;receivable:number;minor:number;method:string;at:number}|null
+}
+type ConsultingView=AnnualView&{projects:ConsultingProject[];methods:string[];roles:string[]}
+export type ConsultingCommand={
+  year:number;edition:number;expectedRevision:number;order:number
+  action:
+  |{kind:'open';instance:string;advisor:string;nda:string;plan:string;exception:string;keepUntil:number}
+  |{kind:'transfer';advisor:string;handover:string}
+  |{kind:'note';fact:string;attachment:string;conversation:string}
+  |{kind:'log';reference:string;sku:string;start:number;end:number;extra:boolean}
+  |{kind:'approveTime';reference:string;overtimeApproval:string|null}
+  |{kind:'close';method:string}
+  |{kind:'dispose'}
+}
+export function consultingInput(f:FormData,kind:ConsultingCommand['action']['kind'],reference=''):ConsultingCommand['action']{
+  const s=(k:string)=>String(f.get(k)??'').trim()
+  const stamp=(k:string)=>Math.floor(Date.parse(s(k))/1000)
+  switch(kind){
+    case 'open':return {kind,instance:s('instance'),advisor:s('advisor'),nda:s('nda'),plan:s('plan'),exception:s('exception'),keepUntil:stamp('keepUntil')}
+    case 'transfer':return {kind,advisor:s('advisor'),handover:s('handover')}
+    case 'note':return {kind,fact:s('fact'),attachment:s('attachment'),conversation:s('conversation')}
+    case 'log':return {kind,reference:s('reference'),sku:s('sku'),start:stamp('start'),end:stamp('end'),extra:f.has('extra')}
+    case 'approveTime':return {kind,reference,overtimeApproval:s('overtimeApproval')||null}
+    case 'close':return {kind,method:s('method')}
+    case 'dispose':return {kind}
+  }
 }

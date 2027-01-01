@@ -677,3 +677,86 @@ async fn schedule(
     }
     Ok(Json(p.commit(book, r).await?))
 }
+
+#[derive(Serialize, Deserialize, ToSchema, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct OrderPlan {
+    pub revision: i64,
+    pub year: u32,
+    pub resource: String,
+    pub currency: String,
+    pub requested: u32,
+    pub allocated: u32,
+    pub production_limit: u32,
+    pub on_time: u64,
+    pub complete_by: Option<String>,
+    pub due: String,
+    pub delay_minor: u64,
+}
+// verus-boundary bd32fe31902ba7d16656544def36862cdd3d9a9159fc5d9955f0bf459e0ee356 Read only a current, published, non-service commitment backed by this principal's annual authority. Never infer a physical receipt from capacity.
+pub(crate) async fn order_plan(
+    app: &App,
+    m: &CompanyMember,
+    basis: CapacityBasis,
+    order: &str,
+) -> Result<OrderPlan> {
+    let year = basis.year;
+    let mut id = tenant(&m.issuer, &m.organization_id);
+    id.insert("year", i64::from(year));
+    let book = app
+        .store
+        .durable_collection("companyCapacity")
+        .clone_with_type::<Schedules>()
+        .find_one(doc! {"_id":id})
+        .await?
+        .ok_or(STALE)?;
+    let last = book
+        .history
+        .last()
+        .filter(|v| {
+            v.revision == book.revision
+                && v.basis == basis
+                && v.input.publish
+                && !v.frozen
+                && v.input.schedule.service.is_none()
+        })
+        .ok_or(STALE)?;
+    let item = last
+        .commitments
+        .iter()
+        .find(|v| v.id == order)
+        .ok_or(STALE)?;
+    // Existing stock and work in progress cover promises first, in the
+    // published priority order. Only the remaining units require new issues.
+    let mut existing = u64::from(last.input.schedule.stock);
+    let mut limit = 0;
+    for period in &last.balances {
+        existing += u64::from(period.wip);
+        for row in &last.commitments {
+            if let Some(allocation) = row.allocations.iter().find(|a| a.through == period.through) {
+                let covered = cap::allocate(existing, allocation.quantity);
+                existing -= covered;
+                if row.id == order {
+                    limit += allocation.quantity - covered;
+                }
+            }
+        }
+        existing = existing.saturating_sub(period.forecast_cover);
+    }
+    Ok(OrderPlan {
+        revision: book.revision,
+        production_limit: u32::try_from(limit).map_err(|_| STALE)?,
+        year,
+        resource: last.input.schedule.resource.clone(),
+        currency: basis.currency,
+        requested: item.quantity,
+        allocated: item
+            .quantity
+            .checked_sub(u32::try_from(item.remaining).map_err(|_| STALE)?)
+            .ok_or(STALE)?,
+        on_time: item.on_time,
+        complete_by: item.complete_by.clone(),
+        due: item.due.clone(),
+        delay_minor: item.late_minor,
+    })
+}
