@@ -45,19 +45,15 @@ function Convene({view,t,send}:{view:GovernanceView;t:Copy;send:Send}) {
     {!original && <form onSubmit={e=>{
       e.preventDefault()
       const f=new FormData(e.currentTarget)
-      const model=read(f,'model') as 'sole'|'partners'|'board'
-      const people=read(f,'people').split(/\s+/)
-      if(people[0]!==view.subject||people.length!==({sole:1,partners:2,board:3})[model]){
-        error(true);return
-      }
-      error(false)
-      setDraft(pretty(foundingTerms(model,people,read(f,'reviewer'))))
+      try { setDraft(pretty(foundingTerms(f, view.subject))); error(false) }
+      catch { error(true) }
     }}>
-      <label>{t.govFound}<select name="model">
-        <option value="sole">{t.govSole} · 1</option>
-        <option value="partners">{t.govPartners} · 2</option>
-        <option value="board">{t.govBoard} · 3</option>
-      </select></label>
+      <label>{t.govAssemblyKey}<input name="assembly" required pattern="[a-z][a-z0-9_]{0,47}"/></label>
+      <div className="bp-fields">
+        {['numerator','denominator','quorum','window'].map(name => <label key={name}>{t['govInput_'+name]}
+          <input required name={name} type="number" min={1}/></label>)}
+      </div>
+      <label className="bp-check"><input name="weighted" type="checkbox" />{t.govWeightedVote}</label>
       <label>{t.govOwners}<textarea required name="people" defaultValue={view.subject}/></label>
       <label>{t.govReviewer}<input required name="reviewer"/></label>
       <button>{t.govBuild}</button>

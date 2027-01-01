@@ -51,8 +51,10 @@
 .bp-plan li, .bp-plan dl div { margin-block: 8px; }
 .bp-plan pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .bp-plan blockquote { margin: 12px 0; border-left: 2px solid var(--text-accent); padding-inline: 12px; }
-.bp-job, .bp-team { display: grid; gap: 8px; justify-items: start; padding: 16px; background: var(--panel); border-left: 3px solid var(--text-accent); }
-.bp-team { justify-items: center; text-align: center; padding-block: 20px; }
+.bp-job { display: grid; gap: 8px; justify-items: start; padding: 16px; background: var(--panel); border-left: 3px solid var(--text-accent); }
+.bp-plan fieldset { min-inline-size: 0; padding: 12px; margin: 10px 0; border: 1px solid var(--line); }
+.bp-plan fieldset label { min-width: 0; }
+.bp-plan pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .bp-job p { margin: 0; }
 
 .wf-work { min-inline-size: 0; padding: 0; margin: 0; border: 0; }
@@ -85,49 +87,3 @@
 .bp-desk .bp-job { margin-top: 12px; }
 .bp-desk .bp-job dl { width: 100%; margin: 0; }
 .bp-desk :target { scroll-margin-top: 88px; outline: 2px solid var(--text-accent); outline-offset: 6px; }
-
-.bp-news { min-width: 0; margin: 1rem 0; padding: clamp(.8rem, 2vw, 1.6rem); border: 1px solid var(--line); }
-.bp-news legend { padding-inline: .6rem; font-weight: 650; }
-.bp-news form { display: grid; gap: .7rem; margin-block: 1rem; min-width: 0; }
-.bp-news pre { white-space: pre-wrap; overflow-wrap: anywhere; }
-.bp-news section h4 { margin-block: .35rem; color: var(--text-accent); }
-.bp-news form button { justify-self: start; }
-.bp-news > details { border-top: 1px solid var(--line); padding-block: 1rem; }
-.bp-news summary { cursor: pointer; overflow-wrap: anywhere; }
-.bp-news > details > summary { font-weight: 650; font-size: 1.05rem; }
-.bp-news article { margin-block: .85rem; padding: 1rem; border: 1px solid var(--line); border-radius: 10px; min-width: 0; overflow-wrap: anywhere; }
-.bp-news blockquote { margin: .9rem 0; padding-inline-start: 1rem; border-inline-start: 3px solid var(--text-accent); white-space: pre-wrap; overflow-wrap: anywhere; }
-.bp-news label:not(.bp-check) { display: grid; gap: .4rem; min-width: 0; }
-.bp-news :is(textarea, input:not([type=checkbox]), select) { box-sizing: border-box; width: 100%; min-width: 0; font: inherit; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 7px; padding: .65rem; }
-.bp-news textarea { min-height: 6rem; resize: vertical; }
-.bp-news :is(del,ins) { white-space: pre-wrap; }
-.cs-support { padding-block: 4px; }
-.cs-support h2 { display: flex; align-items: center; gap: 9px; }
-.cs-support .bp-toolbar select { padding: 7px; max-width: 100%; background: var(--panel); border-radius: 7px; border: 1px solid var(--line); font: inherit; color: var(--fg); }
-.cs-support fieldset { padding: 0; border: 0; min-width: 0; }
-.cs-support fieldset fieldset { border-top: 1px solid var(--line); padding-top: 6px; }
-.cs-support .bp-grid label.cs-check { display: flex; align-items: center; }
-.cs-support label.cs-check input { width: auto; }
-.cs-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px),1fr)); gap: 10px; margin-block: 12px; }
-.cs-pair > div { border-left: 3px solid var(--text-accent); padding: 5px 10px; background: var(--panel); font-variant-numeric: tabular-nums; }
-.cs-support small, .cs-note small { display: block; color: var(--muted); font-size: 12px; margin-block: 4px; }
-.cs-note { border-top: 1px solid var(--line); padding-block: 12px; overflow-wrap: anywhere; }
-.cs-note p { margin: 6px 0; white-space: pre-wrap; color: var(--fg); }
-.cs-support .cs-warn { border-left: 3px solid #be7326; padding-left: 8px; }
-
-.sw-releases .bp-toolbar { justify-content: flex-end; }
-.sw-releases h2 { margin-right: auto; }
-.sw-releases .cs-warn { padding-left: 14px; }
-.sw-releases .cs-pair strong { font-size: 18px; font-weight: 600; }
-.sw-releases .sw-order { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; padding-block: 12px; }
-.sw-order small { flex-basis: 100%; }
-.sw-releases .bp-grid :is(label,select,fieldset) { min-inline-size: 0; }
-.sw-releases .bp-grid dl div { grid-template-columns: minmax(5rem,1fr) minmax(0,2fr); margin-block: 6px; }
-@media (max-width: 600px) {
-  .sw-releases .bp-toolbar { justify-content: start; }
-  .sw-releases .bp-toolbar h2 { flex-basis: 100%; margin-bottom: 0; }
-}
-
-.sw-releases form > p { margin-top: 18px; }
-.sw-releases .cs-pair label { margin-block: 0; }
-.sw-releases .cs-pair { align-items: end; }

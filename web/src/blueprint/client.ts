@@ -473,19 +473,26 @@ export type GovernanceView={
   book:{motions:Motion[];editions:{version:number;motion:number;publishedAt:number;effectiveAt:number;charter:Charter}[]}
 }
 
-export function foundingTerms(model:'sole'|'partners'|'board',people:string[],reviewer:string): Charter {
-  const seats=people.slice(0,model==='sole'?1:model==='partners'?2:3)
-  const owner=seats[0]
-  const procedure={weighted:model!=='board',numerator:model==='sole'?1:2,denominator:model==='sole'?1:3,
-    quorum:model==='sole'?1:2,noticeSeconds:0,countWindowSeconds:86400,written:true,proxy:model!=='sole',vetoClass:null}
+export function foundingTerms(f: FormData, creator: string): Charter {
+  const read = (key: string) => String(f.get(key) ?? '').trim()
+  const holdings = read('people').split(/\r?\n/).map(row => {
+    const [subject, units, group, ...extra] = row.trim().split(/\s+/)
+    if (extra.length || !group || !/^[1-9]\d*$/.test(units) || !Number.isSafeInteger(Number(units))) throw Error()
+    return { subject, class: group, units: Number(units) }
+  })
+  const seats = holdings.map(h => h.subject)
+  if (seats[0] !== creator || new Set(seats).size !== seats.length) throw Error()
+  const assembly = read('assembly')
+  const procedure = { weighted: f.has('weighted'), numerator: Number(read('numerator')),
+    denominator: Number(read('denominator')), quorum: Number(read('quorum')), noticeSeconds: 0,
+    countWindowSeconds: Number(read('window')), written: true, proxy: false, vetoClass: null }
   return {
-    purpose:'',scope:'',jurisdiction:'',legalBasis:'',reviewer,
-    holdings:seats.map((subject,i)=>({subject,class:'ordinary',units:seats.length===1?100:seats.length===2?50:[60,30,10][i]})),
-    assemblies:[{key:model,convener:owner,seats,procedure}],
-    articles:[
-      {key:'signature',text:'',source:'',owner:reviewer,level:'statute',action:'sign',limit:'qualified',assembly:null},
-      ...['amend','issue','transfer','publish'].map(action=>({key:action,text:'',source:'',owner,level:'charter' as const,action,limit:'reserved' as const,assembly:model}))
-    ]
+    purpose: '', scope: '', jurisdiction: '', legalBasis: '', reviewer: read('reviewer'), holdings,
+    assemblies: [{ key: assembly, convener: creator, seats, procedure }],
+    articles: [
+      { key: '', text: '', source: '', owner: '', level: 'statute', action: '', limit: 'prohibited', assembly: null },
+      { key: 'amend', text: '', source: '', owner: creator, level: 'charter', action: 'amend', limit: 'reserved', assembly },
+    ],
   }
 }
 
@@ -498,7 +505,7 @@ export type DutyGrant = {
   objects:string[];amountMinor:number;from:number;until:number;delegate:boolean;need:DutyNeed
 }
 export type DutyRule = {
-  action:string;obligation:'internal'|'signature'|'medical'|'delivery';lowImpact:boolean;reversible:boolean
+  action:string;obligation:string;lowImpact:boolean;reversible:boolean
   separate:boolean;review:boolean;perItem:number;total:number;emergencyMax:number;grants:DutyGrant[]
 }
 export type BusinessObject = {object:string;amountMinor:number;run:string|null;emergency:number|null}

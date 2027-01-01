@@ -20,7 +20,7 @@ function Matrix({view,t,send}:Panel) {
       <button key={r.action} aria-pressed={selected===r.action} onClick={()=>pick(r.action)}>{r.action}</button>)}</nav>
     <p>{t.ctlLive}</p>
     {view.rules.filter(r=>r.action===selected).map(rule=><article key={rule.action}>
-      <h3>{rule.action} · {t['ctlType_'+rule.obligation]}</h3>
+      <h3>{rule.action} · {rule.obligation === 'internal' ? t.ctlType_internal : t.ctlExternal + ' · ' + rule.obligation}</h3>
       <p>{t.ctlTerms} · {rule.perItem} / {rule.total}</p>
       <p>{[rule.separate&&t.ctlSeparate,rule.review&&t.ctlRole_review,rule.reversible&&t.ctlReversible,rule.lowImpact&&t.ctlLow].filter(Boolean).join(' · ')}</p>
       {rule.grants.map(g=><details key={g.key}>
