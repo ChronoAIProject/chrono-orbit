@@ -461,9 +461,10 @@ impl Workspace {
         Ok(receipt)
     }
 
-    // verus-boundary 8193b1c5cb14f9e7d2a3e609f3d9126fcab56f4b2ca082b945a69d174ca79c98 Maps policy::open_plan to owned pending request ids, and policy::view_member to the rows and state counts.
+    // verus-boundary e0d4be5af43d8215841a74202961122303a86b7bee54bb6edc9f7e66c6002b4a Maps policy::open_plan to owned pending request ids, and policy::view_member to the rows and state counts.
     pub fn snapshot(mut self, author: &str) -> BlueprintSnapshot {
         self.workflows.runs.retain(|r| !r.archived);
+        self.workflows.schedules.retain(|s| s.input.admissible());
         let published = self.published();
         let mut views = Vec::new();
         if let Some(version) = published {

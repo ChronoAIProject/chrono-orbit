@@ -115,7 +115,7 @@ fn scalar(field: &Field) -> bool {
 }
 
 impl Workspace {
-    // verus-boundary f913f613c094d630907bbc7a7776ce950f552f74936021d12d8456ea2fc10211 Lookup a tenant record or an earlier artifact of the same principal. Check the immutable publication with view_member.
+    // verus-boundary 86d6529a3bde0f8aacdb4e7e4dbb3c4d2a41654837832ed575a3dd2842d8f634 Lookup a tenant record or an earlier artifact of the same principal. Check the immutable publication with view_member.
     fn work_source(&self, author: &str, q: &WorkRequest) -> Outcome<(&RecordInput, i64)> {
         let publication = self.published().ok_or(Failure::Missing)?;
         let view = publication
@@ -136,7 +136,7 @@ impl Workspace {
                     .workflows
                     .runs
                     .iter()
-                    .filter(|run| run.author == author && run.result == Some(true))
+                    .filter(|run| !run.archived && run.author == author && run.result == Some(true))
                     .filter_map(|run| run.work.as_ref())
                     .find(|b| b.artifact.as_ref().is_some_and(|a| a.id == q.source))
                     .ok_or(Failure::Missing)?;

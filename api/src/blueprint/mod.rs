@@ -467,7 +467,7 @@ async fn preview_upgrade(
 #[openapi(paths(read,relationship,lifecycle_read,lifecycle_write,control_read,control_write,governance_read,governance_write, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
     TemplateAction,TemplateBook,Origin,Retirement,UpgradePlan,Choice,Disposition,Phase,UpgradeJob,UpgradeReport,Difference,MemberRow,UpgradeProblem,
     LifecycleCommand,LifecycleView,LifecycleAction,OperatingMode,CompanyDirective,Succession,ExitItem,ExitClass,StateRecord,Inheritance,ExitBlocker,
-    ControlPlan,DutyChoice,DutyRule,DutyGrant,DutyRole,DutyNeed,DutyFacts,BusinessObject,ControlAction,ControlCommand,ControlView,DutyCase,DutyStep,DispositionStage,ControlBook,StopTarget,StopOrder,Emergency,Recovery,Exposure,Obligation,
+    ControlPlan,DutyChoice,DutyRule,DutyGrant,DutyRole,DutyNeed,DutyFacts,BusinessObject,ControlAction,ControlCommand,ControlView,DutyCase,DutyStep,DispositionStage,ControlBook,StopTarget,StopOrder,Emergency,Recovery,Exposure,
     Level,Limit,BallotChoice,Holding,Assembly,Procedure,Article,Charter,Governance,Edition,Motion,Elector,ProxyVote,Ballot,Count,Minute,Resolution,ExecutionTask,Proposal,GovernanceAction,GovernanceCommand,GovernanceView,
     EffectRequest,EffectFunding,EffectPhase,Provider,EffectStep,EffectIntent,Attempt,EffectProof,
     DecisionTable,DecisionRow,Predicate,FactTest,Verdict,Seat,Delegation,DecisionBinding,DecisionAnswer,DecisionStatus,DecisionRecord,DecisionReply,

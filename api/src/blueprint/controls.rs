@@ -40,7 +40,10 @@ pub struct ControlPlan {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DutyRule {
     pub action: String,
-    pub obligation: Obligation,
+    /// Only "internal" can be delegated. Every other identifier requires an external handoff.
+    #[serde(deserialize_with = "obligation")]
+    #[schema(pattern = "^[a-z][a-z0-9_]{0,47}$")]
+    pub obligation: String,
     pub low_impact: bool,
     pub reversible: bool,
     pub separate: bool,
@@ -215,14 +218,17 @@ pub enum DutyRole {
     Consult,
     Inform,
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum Obligation {
-    Internal,
-    Signature,
-    Medical,
-    Delivery,
+
+// verus-boundary bf5cb1030242ec2ee122876eac219cac47ef87dedaa8127430d49137161e830c Decode an obligation key using the same policy::valid_identifier and identifier_byte checks as other public data keys.
+fn obligation<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let key = String::deserialize(d)?;
+    if identifier(&key) {
+        Ok(key)
+    } else {
+        Err(serde::de::Error::custom("invalid_obligation"))
+    }
 }
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum DispositionStage {
@@ -287,6 +293,11 @@ impl DutyNeed {
 }
 
 impl DutyRule {
+    // verus-boundary 5f7bb048f90b781e1c33f38ef6f3a9b39a8124e73c8da39e08522b8a59947348 Map the only platform-internal class and the applicable charter article to policy::allowed_internal. Unrecognized classes cannot authorize a send.
+    fn allows_internal(&self, delegable: bool) -> bool {
+        policy::allowed_internal(delegable, self.obligation == "internal")
+    }
+
     // Keep each ancestor. A descendant cannot widen any field on the path.
     // verus-boundary 2246a916c348d59925dbe9a46cc13fd6c1e82c611c4cd00b06d999d5d5402a1a Indexes grants in an effective charter, enumerating the distinct subjects and links supplied to duty_link.
     fn lineage(&self, key: &str) -> Outcome<Vec<&DutyGrant>> {
@@ -450,7 +461,7 @@ impl ControlBook {
             .ok_or(Failure::Capacity)?;
         Ok(routine && policy::within_allowance(used, item.amount_minor, r.per_item, r.total))
     }
-    // verus-boundary 1263070117de8076cb03a51ff1c719b40f8816a23d8c710da581857a006b128a Indexes a tenant case and serializes duty_step, allowed_internal and routine_allowed into its step journal.
+    // verus-boundary b27c55c9fbc560517318663d4189c63176bebe8035150c40f265b76a483b8b8f Indexes a tenant case and serializes duty_step, allowed_internal and routine_allowed into its step journal.
     fn advance_case(
         &mut self,
         r: &DutyRule,
@@ -478,10 +489,7 @@ impl ControlBook {
         ) {
             return Err(Failure::Conflict("duty_conflict"));
         }
-        let permitted = policy::allowed_internal(
-            limit == Limit::Delegable,
-            r.obligation == Obligation::Internal,
-        );
+        let permitted = r.allows_internal(limit == Limit::Delegable);
         let autonomous = permitted && required == Handle && self.spendable(r, &item, &step)?;
         let stage = match policy::duty_outcome(
             limit == Limit::Prohibited,
@@ -588,7 +596,7 @@ impl Workspace {
         out
     }
 
-    // verus-boundary 68d21cd215da9d8c67a541419d7688f27f491f2ba11b8f4bec9fa5186dec23b4 Maps scoped CAS state, duty observations, pending inventory and immutable charter to duty_step, exception_window, stop_applies and resume_ready.
+    // verus-boundary c8aaf4fe3d511fa631b3ecb31b69c216e3c36352f411f33adc1ed59d379dea63 Maps scoped CAS state, duty observations, pending inventory and immutable charter to duty_step, exception_window, stop_applies and resume_ready.
     pub(super) fn control(
         &mut self,
         actor: &str,
@@ -654,7 +662,8 @@ impl Workspace {
                             .iter()
                             .find(|x| x.id == *run)
                             .ok_or(Failure::Missing)?;
-                        if !run.permitted(&self.workflows.versions, at)
+                        if run.archived
+                            || !run.permitted(&self.workflows.versions, at)
                             || (g.role == Handle && run.author != actor)
                             || !run.decisions.iter().any(|d| {
                                 d.binding.action == action
@@ -744,11 +753,10 @@ impl Workspace {
                     until,
                     subject != actor,
                 ) || !policy::routine_allowed(r.low_impact, r.reversible, r.separate, r.review)
-                    || !policy::allowed_internal(
+                    || !r.allows_internal(
                         e.charter
                             .article(&action)
                             .is_some_and(|a| a.limit == Limit::Delegable),
-                        r.obligation == Obligation::Internal,
                     )
                     || !r.grants.iter().any(|g| {
                         g.subject == subject && g.role == Handle && g.objects.contains(&object)
@@ -823,18 +831,23 @@ impl Workspace {
                 })
             })
     }
-    // verus-boundary d33e9607af24447d793d936b30ae788058525bb33bc8a45b9510112a9aa860dd Supplies case stage, grant lineage, prior actors and the flow stop record to control_choice.
+    // verus-boundary e7628ad025a378e1f68ef3a2613e6e70d2456aad8dd283448d1de53b8043f35c Supplies case stage, grant lineage, prior actors and the flow stop record to control_choice.
     fn next_control(&self, c: &DutyCase, g: &DutyGrant, path: &[&DutyGrant], at: u64) -> bool {
         let needed = matches!(
             (c.stage, g.role),
             (AwaitApproval, Approve) | (AwaitReview, Review)
         );
-        let flow = c
-            .item
-            .run
-            .as_deref()
-            .and_then(|id| self.workflows.runs.iter().find(|r| r.id == id))
-            .map_or(&c.action, |r| &r.flow);
+        let flow = if let Some(id) = &c.item.run {
+            let Some(run) = self.workflows.runs.iter().find(|r| r.id == *id) else {
+                return false;
+            };
+            if run.archived {
+                return false;
+            }
+            &run.flow
+        } else {
+            &c.action
+        };
         policy::control_choice(
             needed,
             path.iter().all(|a| a.covers(&c.item, at)),
@@ -1051,7 +1064,7 @@ impl Workspace {
     ) -> Outcome<(i64, Vec<DutyGrant>)> {
         self.scoped_duty(actor, membership, request, None)
     }
-    // verus-boundary cf48edb00dcc41c633dcdf3039689e38a90372df7bfc13f0e095a20b951f0794 Checks the charter grant lineage, optional peer scope and annual effective dates using finance_duty and duty_covers.
+    // verus-boundary 76960f1d20efade38f1f135b77e19aceef65c973110dac02f1de1d646de1c998 Checks the charter grant lineage, optional peer scope and annual effective dates using finance_duty and duty_covers.
     pub(super) fn scoped_duty(
         &self,
         actor: &str,
@@ -1067,11 +1080,10 @@ impl Workspace {
             .as_ref()
             .and_then(|p| p.rules.iter().find(|r| r.action == request.action))
             .ok_or_else(denied)?;
-        let internal = policy::allowed_internal(
+        let internal = r.allows_internal(
             e.charter
                 .article(request.action)
                 .is_some_and(|a| a.limit == Limit::Delegable),
-            r.obligation == Obligation::Internal,
         );
         let object = request.year.to_string();
         for g in &r.grants {
