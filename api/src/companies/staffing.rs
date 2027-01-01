@@ -8,7 +8,7 @@ pub(super) use memory::published_profile;
 mod performance;
 use crate::{guild::Guild, staffing_policy as policy};
 use axum::extract::{rejection::JsonRejection, Query};
-pub(super) use duty::service_access;
+pub(super) use duty::{guard_service, service_access, KeyUse};
 use mongodb::bson;
 use std::collections::BTreeSet;
 
@@ -696,7 +696,7 @@ impl Staff<'_> {
         Ok(self.resolve(q).await?.0)
     }
 
-    // verus-boundary 6566fba9748065caf11ce60bef2118cf557827324338f3d44d5a6d72518d984a Checks the effective department, scoped position, authority and on-duty roster from a single journal revision, preserving its node and chart version for responsibility decisions.
+    // verus-boundary f796e1a05adabe44c8257ef77ae7a4c9a27c4b0ceb330ea37c48d03a56a7cf42 Checks the effective department, scoped position, authority and on-duty roster from a single journal revision, preserving its node and chart version for responsibility decisions.
     async fn resolve(&self, q: Selection) -> Result<(StaffRoute, String, i64)> {
         let book = self.load().await?;
         let p = book.position(&q.position)?;
@@ -716,11 +716,11 @@ impl Staff<'_> {
                 agents.push(a)
             }
         }
-        if self.load().await?.revision != book.revision {
-            return Err(CHANGED);
-        }
         if self.account.role(self.org).await? != "admin" {
             return Err(DENIED);
+        }
+        if self.load().await?.revision != book.revision {
+            return Err(CHANGED);
         }
         let at = identity::now() as i64;
         let agents: Vec<String> = agents
@@ -818,6 +818,7 @@ pub(super) async fn duty_presence(
         performance::Training,
         duty::DutyOrder,
         duty::HandoverAudit,
+        duty::GuildSchedule,
         duty::DutyBook,
         duty::DutySlot,
         duty::Handover,

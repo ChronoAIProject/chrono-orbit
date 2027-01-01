@@ -5,7 +5,9 @@ import { checkSkill, readManifest } from './skills.ts'
 import { employeeBackend, capabilities } from './backends.ts'
 import { getMemory, readMemoryRevision, updateMemory } from './memory.ts'
 import { readSamples, sampleText } from './performance.ts'
-import { handover, inventory } from './duty.ts'
+import { handover, inventory, scheduleSummary } from './duty.ts'
+import zhCompanies from './messages/zh/companies.json' with { type: 'json' }
+import enCompanies from './messages/en/companies.json' with { type: 'json' }
 import { staffing, staffingRoute, parseSamples, parsePairs } from './staffing.ts'
 import { department, assignments } from './departments.ts'
 import { dispatches, readDelivery, testChannel } from './dispatch.ts'
@@ -443,18 +445,47 @@ test('staff decisions use a fixed workspace, request, revision and exact scope',
 })
 
 test('handover checks never accept a different case, stale roster or missing external results', async () => {
+  const ask = 'ask_01j00000000000000000000001'
+  const schedule = { id: 'trg_01j00000000000000000000001', revision: 4, role: 'reviewer' }
+  const exit = { id: requestId, agentId: employee.agentId, appointment: null }
+  const transfer = { ...exit, appointment: b }
   const v = { issuer, subject, organizationId: a, workspaceId: employee.workspaceId, revision: 6,
-    case: requestId, agentId: employee.agentId, state: 'pending', unresolved: ['externalVerification'],
+    scheduleSlots: [requestId], guildSchedules: [schedule],
+    case: requestId, agentId: employee.agentId, state: 'pending', unresolved: ['openAsks', 'schedule', 'externalVerification'], openAsks: [ask],
     guildRevision: 4, activeRuns: 1, guildDisabled: false, guildKeys: 1, localKeyClosed: false, openWork: [], runs: [], waiting: 8 }
-  const view = await handover(data, employee.workspaceId, requestId, 6, signal, async (url, init) => {
+  const view = await handover(data, employee.workspaceId, exit, 6, signal, async (url, init) => {
     assert.equal(init.method, 'GET')
     assert.equal(url, '/api/v1/companies/' + a + '/workspaces/' + employee.workspaceId + '/staffing/handover?case=' + requestId)
     return Response.json(v)
   })
   assert.deepEqual(view, v)
-  for (const mismatch of [{ case: b }, { revision: 7 }, { workspaceId: b }, { organizationId: b },
+  const read = (row, body) => handover(data, employee.workspaceId, row, 6, signal, async () => Response.json(body))
+  const missing = { ...v, guildSchedules: null, unresolved: ['openAsks', 'externalVerification', 'scheduleUnknown'] }
+  const partial = await read(exit, missing)
+  assert.deepEqual(partial, missing)
+  const skipped = { ...v, guildSchedules: null, unresolved: ['externalVerification'] }
+  const term = await read(transfer, skipped)
+  const empty = await read(exit, { ...v, guildSchedules: [], unresolved: ['openAsks', 'externalVerification'] })
+  for (const t of [zhCompanies, enCompanies]) {
+    assert.ok(t.duty_scheduleUnknown)
+    assert.equal(scheduleSummary(partial, t), t.duty_scheduleUnknown)
+    assert.equal(scheduleSummary(term, t), null)
+    assert.equal(scheduleSummary(empty, t), t.dutyScheduleTargets + ' · 0')
+    assert.equal(scheduleSummary(view, t), t.dutyScheduleTargets + ' · 1')
+  }
+  await assert.rejects(read(transfer, v), /staffing_unconfirmed/)
+  await assert.rejects(read(transfer, missing), /staffing_unconfirmed/)
+  await assert.rejects(read(exit, skipped), /staffing_unconfirmed/)
+  for (const mismatch of [{ case: b }, { agentId: b }, { revision: 7 }, { workspaceId: b }, { organizationId: b },
+    { guildSchedules: [] }, { unresolved: ['scheduleUnknown'] }, { unresolved: ['externalVerification'] },
+    { guildSchedules: null }, { guildSchedules: undefined }, { guildSchedules: [null] },
+    { guildSchedules: [{ ...schedule, id: ask }] }, { guildSchedules: [{ ...schedule, role: 'leader' }] },
+    { guildSchedules: [{ ...schedule, revision: 0 }] }, { guildSchedules: [schedule, schedule] },
+    { scheduleSlots: [ask] }, { scheduleSlots: undefined },
+    { openAsks: undefined }, { openAsks: null }, { openAsks: [ask, ask] }, { openAsks: ['missing'] },
+    { openAsks: [null] }, { runs: [ask] }, { openWork: [{}] },
     { subject: b }, { state: 'cleared' }, { guildRevision: 0 }, { activeRuns: -1 }, { unresolved: null }]) {
-    await assert.rejects(handover(data, employee.workspaceId, requestId, 6, signal, async () => Response.json({ ...v, ...mismatch })), /staffing_unconfirmed/)
+    await assert.rejects(read(exit, { ...v, ...mismatch }), /staffing_unconfirmed/)
   }
   assert.deepEqual(inventory('asset one\nwork ID 2'), [{ category: 'asset', reference: 'one' }, { category: 'work', reference: 'ID 2' }])
   assert.throws(() => inventory('asset'))

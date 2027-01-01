@@ -5,12 +5,14 @@ pub(super) const SECOND: &str = "55555555-1234-4222-8333-111111111111";
 const FIRST_KEY: &str = "11111111-1234-4222-8333-111111111111";
 const SECOND_KEY: &str = "22222222-1234-4222-8333-111111111111";
 const ROTATED: &str = "33333333-1234-4222-8333-111111111111";
-const ENDPOINT: &str = "44444444-1234-4222-8333-111111111111";
+pub(super) const ENDPOINT: &str = "44444444-1234-4222-8333-111111111111";
 
 #[derive(Default)]
 pub(super) struct Fixture {
+    staffed: bool,
     all: bool,
     broad_actions: bool,
+    pub(super) second_endpoint: bool,
     pause: Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>,
     pub(super) pause_scope: Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>,
     reject: bool,
@@ -66,10 +68,14 @@ pub(super) fn routes(state: Arc<Mutex<Authority>>) -> Router {
             let allowed=!lock.employee.denied;
             let broad=lock.employee.broad_actions;
             let service=if key==SECOND_KEY {SECOND}else{REQUEST};
+            let mut endpoints=vec![ENDPOINT];
+            if lock.employee.second_endpoint { endpoints.push(OTHER); }
+            let operations=endpoints.iter().map(|id|json!({"changes_existing":false,
+                "endpoint_id":id,"method":"GET","path":if *id==ENDPOINT{"/hello"}else{"/other"},
+                "read_only":true,"summary":null})).collect::<Vec<_>>();
             Json(json!([{"all_operations":broad,"allows_explicit_rules":false,"service_id":service,
-                "endpoint_ids":if allowed {vec![ENDPOINT]}else{vec![]},"revision":3,"rules":[],"inputs":{},
-                "service_name":"same","service_slug":"same","operations":[{"changes_existing":false,
-                    "endpoint_id":ENDPOINT,"method":"GET","path":"/hello","read_only":true,"summary":null}]}]))
+                "endpoint_ids":if allowed {endpoints}else{vec![]},"revision":3,"rules":[],"inputs":{},
+                "service_name":"same","service_slug":"same","operations":operations}]))
         }
     }))
     .route("/v1/me",get(move |h:HeaderMap|{
@@ -98,6 +104,10 @@ pub(super) fn routes(state: Arc<Mutex<Authority>>) -> Router {
             let key=f.active.get(&id);
             let status=if f.refused {"refused"}else if f.works {"works"}else{"unused"};
             let mut row = json!({"id":id,"state":"active","enabled":!f.terminated,"owner":{"type":"workspace"}});
+            if f.staffed {
+                row["revision"] = json!(4);
+                row["skills"] = json!([{"name":"review","version":"1"}]);
+            }
             if let Some(key)=key {
                 row["key_ids"]=json!([key]);
                 row["keys"]=json!([{"id":key,"state":status}]);
@@ -360,6 +370,166 @@ async fn employee_key_identity_matrix_rotation_and_revocation() {
     ] {
         assert!(!raw.contains(forbidden));
     }
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn verified_service_access_only_hands_off_reserved_obligations() {
+    use departments::PEER;
+    use staffing::{approve, duty_need, hire, onboard, trial, write};
+    let state = Arc::new(Mutex::new(Authority {
+        peer_member: true,
+        employee: Fixture {
+            staffed: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    }));
+    let server = authority(state.clone()).await;
+    let guild = MockServer::start(
+        routes(state.clone()).merge(departments::roster_routes(Default::default())),
+    )
+    .await;
+    let db = format!("handoff_test_{}", ObjectId::new());
+    let mut app = replica(&server, &db).await;
+    let mut other = replica(&server, &db).await;
+    for instance in [&mut app, &mut other] {
+        Arc::get_mut(instance).unwrap().guild_origin = Some(guild.url.clone());
+    }
+    let h = login(&app, FOUNDER).await;
+    let reviewer = login(&other, GUEST).await;
+    let p = staffing::publish_department(&app, &h).await;
+    let mut job = approve("desk", 1);
+    job["position"]["services"] = json!([{"serviceId":REQUEST,"endpointId":ENDPOINT}]);
+    for (i, change) in [job, trial("desk", PEER), hire(2, 50)]
+        .into_iter()
+        .enumerate()
+    {
+        write(&app, &h, &p, i as i64, change, 200).await;
+    }
+    let key = target(PEER);
+    expect(&app, M::PUT, &key, &h, assignment(), 200).await;
+    let unused = expect(&app, M::PUT, &format!("{key}/guild"), &h, sync(1), 200).await;
+    assert_eq!(unused["state"], "unused");
+    let waiting = write(&app, &h, &p, 3, onboard(3), 409).await;
+    assert_eq!(waiting["error"], "staffing_not_ready");
+    state.lock().unwrap().employee.works = true;
+    write(&app, &h, &p, 3, onboard(3), 200).await;
+    let checked = expect(
+        &other,
+        M::POST,
+        &format!("{key}/check"),
+        &h,
+        check(REQUEST, 1, 10),
+        200,
+    )
+    .await;
+    assert_eq!(checked["state"], "verified");
+    assert_eq!(checked["agentId"], PEER);
+    assert_eq!(state.lock().unwrap().employee.send_count, 1);
+    println!(
+        "service check {} {} {waiting} -> {}",
+        checked["agentId"], unused["state"], checked["state"]
+    );
+
+    // Identical low-impact ceilings, ordinary service access and employee. No professional mandate.
+    let need = duty_need("desk", PEER);
+    let mut draft = duty_matrix();
+    let mut rule = draft["controls"]["rules"][0].clone();
+    rule["separate"] = json!(false);
+    rule["grants"][0]["need"] = need.clone();
+    draft["controls"]["rules"] = json!([rule]);
+    let reserved = [
+        ("sign", "signature", "signed"),
+        ("exam", "medical", "examined"),
+        ("ship", "delivery", "delivered"),
+    ];
+    for (name, obligation, _) in reserved {
+        if name != "sign" {
+            let mut article = draft["articles"][5].clone();
+            article["key"] = json!(name);
+            article["action"] = json!(name);
+            draft["articles"].as_array_mut().unwrap().push(article);
+        }
+        rule["action"] = json!(name);
+        rule["obligation"] = json!(obligation);
+        draft["controls"]["rules"]
+            .as_array_mut()
+            .unwrap()
+            .push(rule.clone());
+    }
+    let path = publish_duties(&app, &h, &reviewer, draft).await;
+    let command = |rev: usize, name: &str, grant: &str, selector: &Value| {
+        let mut action = crate::blueprint::controls_tests::process(grant, 1);
+        action["action"] = json!(name);
+        json!({"expectedRevision":rev,"edition":4,"need":selector,"action":action})
+    };
+    for (i, (name, _, claim)) in reserved.into_iter().enumerate() {
+        let apply = command(4 + i, name, "maker", &need);
+        let mut asserted = apply.clone();
+        asserted["action"]["entries"][0][claim] = json!(true);
+        let invalid = duty_post(&app, &path, h.clone(), claim, asserted.clone(), 422).await;
+        assert_eq!(invalid["problems"][0]["code"], "invalid_schema");
+        let delegated = proxy(FOUNDER, "account:read");
+        assert_eq!(
+            invalid,
+            duty_post(&other, &path, delegated, claim, asserted, 422).await
+        );
+        duty_post(
+            &other,
+            &path,
+            proxy(A, "account:read"),
+            &format!("org-{name}"),
+            apply.clone(),
+            403,
+        )
+        .await;
+        duty_post(&app, &path, h.clone(), name, apply, 200).await;
+        let approve = command(5 + i, name, "boss", &json!({"scope":"orders"}));
+        let result = duty_post(
+            &other,
+            &path,
+            proxy(GUEST, "account:read"),
+            &format!("approve-{name}"),
+            approve,
+            409,
+        )
+        .await;
+        assert_eq!(result["error"], "case_closed");
+    }
+    duty_post(
+        &app,
+        &path,
+        h.clone(),
+        "ordinary",
+        command(7, "order", "maker", &need),
+        200,
+    )
+    .await;
+    let saved = expect(&other, M::GET, &path, &reviewer, Value::Null, 200).await;
+    let delegated = proxy(GUEST, "account:read");
+    assert_eq!(
+        saved,
+        expect(&app, M::GET, &path, &delegated, Value::Null, 200).await
+    );
+    assert_eq!(saved["revision"], 8);
+    assert_eq!(saved["next"], json!([]));
+    let cases = saved["book"]["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 4);
+    for (i, case) in cases.iter().enumerate() {
+        assert_eq!(case["action"], if i < 3 { reserved[i].0 } else { "order" });
+        assert_eq!(case["stage"], if i < 3 { "handoff" } else { "authorized" });
+        assert_eq!(case["steps"].as_array().unwrap().len(), 1);
+        let step = &case["steps"][0];
+        assert_eq!(step["actor"], FOUNDER);
+        assert_eq!(
+            step["facts"],
+            json!({"chart":2,"staffing":4,"present":true})
+        );
+        assert_eq!(step["chain"][0]["need"]["agent"], PEER);
+    }
+    println!("service cases {}", saved["book"]["cases"]);
     app.store.db.drop().await.unwrap();
 }
 

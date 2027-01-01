@@ -3,7 +3,7 @@ import type { FormEvent } from 'react'
 import { CompanyError } from './companies'
 import type { CompanyDetail } from './companies'
 import type { StaffingAction, StaffingView, StaffingCommand } from './staffing'
-import { categories, handover, inventory } from './duty'
+import { categories, handover, inventory, scheduleSummary } from './duty'
 import type { Handover, DutyOrder } from './duty'
 
 type Props = {
@@ -53,8 +53,10 @@ export function DutyPanel({ company, view, t, save, reload, replay }: Props) {
     setError('')
     setBusy(true)
     try {
-      const fresh = await handover(company, view.workspaceId, row.id, view.revision, controller.signal)
-      if (fresh.agentId !== row.agentId || fresh.waiting !== row.items.filter(item => !item.owner).length) {
+      const fresh = await handover(company, view.workspaceId, row, view.revision, controller.signal)
+      if (fresh.waiting !== row.items.filter(item => !item.owner).length ||
+        fresh.scheduleSlots.some(id => !duty.slots.some(slot => slot.id === id &&
+          (!row.appointment || slot.appointment === row.appointment || slot.delegate === row.appointment)))) {
         throw new CompanyError(503, 'staffing_unconfirmed')
       }
       if (!controller.signal.aborted) setResult(fresh)
@@ -128,7 +130,7 @@ export function DutyPanel({ company, view, t, save, reload, replay }: Props) {
     {error && <p role="alert">{error}</p>}
     {duty.slots.length > 0 && <h3>{t.dutyKind} · {duty.zone}</h3>}
     {duty.slots.map(s => <article key={s.id} className="duty-slot">
-      <strong>{s.leave ? t.dutyLeave : t.dutyShift} · {s.position}</strong> <code>{name(s.appointment)}</code>
+      <strong>{s.leave ? t.dutyLeave : t.dutyShift} · {s.position}</strong> <code>{name(s.appointment)}</code> · <code>{s.id}</code>
       <p>{local(s.from)} → {local(s.until)}</p>
       {s.leave && <p>{t.dutyDelegate} · {s.delegate ? name(s.delegate) : t.dutyNobody}</p>}
       {s.cancelled ? t.dutyCancelled :
@@ -140,9 +142,16 @@ export function DutyPanel({ company, view, t, save, reload, replay }: Props) {
       <p className="company-notice">{t.dutyWarning}</p>
       <button type="button" className="company-link" onClick={() => void audit(c)}>{t.dutyAudit}</button>
       {result?.case === c.id && result.revision === view.revision && <div role="status">
+        <p>{t.dutySlotHistory} · {result.scheduleSlots.join(', ') || '—'}</p>
+        {c.appointment && <p>{t.dutyWorkspaceScope}</p>}
         <strong>{t.dutyPending} {result.waiting} · {t.dutyGuildKeys} {result.guildKeys}</strong>
         <p>{result.guildDisabled ? t.dutyGuildOff : t.dutyGuildOn} · {result.localKeyClosed ? t.dutyLocalOff : t.dutyLocalOn}</p>
+        {!c.appointment && <>
+          <p>{scheduleSummary(result, t)}</p>
+          {result.guildSchedules?.map(s => <p key={s.id}><code>{s.id}</code> #{s.revision} · {s.role === 'assignee' ? t.dutyAssignee : t.dutyReviewer}</p>)}
+        </>}
         <p>{t.duty_work} · {result.openWork.join(', ') || '—'}</p>
+        <p>{t.duty_openAsks} · {result.openAsks.join(', ') || '—'}</p>
         <p>{t.dutyActiveRuns} · {result.activeRuns ?? '—'} · Guild #{result.guildRevision}</p>
         <p>{t.duty_run} · {result.runs.join(', ') || '—'}</p>
         <p>{t.dutyUnresolved} · {result.unresolved.map(k => t['duty_' + k] ?? k).join(', ')}</p>

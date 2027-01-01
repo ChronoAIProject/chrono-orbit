@@ -84,23 +84,29 @@ export function ChartPanel({ company, t, reload }: Props) {
     const field = (key: string, title: string, options?: string[]) => {
       const value = String(typeof record === 'string' ? record : Reflect.get(record, key) ?? '')
       const count = key === 'maxOutgoing' || key === 'maxIncoming'
+      const edgeName = group === 'edges' && key === 'label'
       return <label>{title}{options ? <select value={value} required onChange={e => update(key, e.target.value)}>
         <option value="">—</option>
         {value && !options.includes(value) && <option value={value}>{value} · {t.chartMissing}</option>}
         {options.map((o, index) => <option key={index} value={o}>{o}</option>)}
       </select> : <input value={value} type={count ? 'number' : 'text'} min={count ? 0 : undefined}
-        required={!count} placeholder={count ? '∞' : undefined}
-        onChange={e => update(key, count ? e.target.value ? Number(e.target.value) : null : e.target.value)} />}</label>
+        required={!count && !edgeName} placeholder={count ? '∞' : undefined}
+        onChange={e => {
+          const input = e.target.value
+          if (edgeName && !input) change(next => { delete next.edges[i].label })
+          else update(key, count ? input ? Number(input) : null : input)
+        }} />}</label>
     }
     return <div key={i} className="chart-entry" aria-invalid={path === '/' + group + '/' + i}>
       {typeof record === 'string' ? field('kind', t.chartKind) : <>
         {'id' in record && field('id', t.chartId)}
-        {'label' in record && <>{field('label', t.chartLabel)}{field('kind', t.chartKind, chart.nodeKinds)}</>}
+        {'label' in record && !('source' in record) && <>{field('label', t.chartLabel)}{field('kind', t.chartKind, chart.nodeKinds)}</>}
         {'acyclic' in record && <>
           {field('kind', t.chartKind)}{field('maxOutgoing', t.chartOut)}{field('maxIncoming', t.chartIn)}
           <label>{t.chartNoCycle}<input type="checkbox" checked={record.acyclic} onChange={e => update('acyclic', e.target.checked)} /></label>
         </>}
         {'source' in record && <>
+          {field('label', t.chartEdgeLabel)}
           {field('kind', t.chartKind, chart.relations.map(r => r.kind))}
           {field('source', t.chartSource, nodes)}{field('target', t.chartTarget, nodes)}
         </>}
@@ -140,7 +146,7 @@ export function ChartPanel({ company, t, reload }: Props) {
           {view.active.nodes.map(n => <article key={n.id}>
             <div><strong>{n.label}</strong> <code>{n.kind} · {n.id}</code></div>
             {view.active?.edges.filter(e => e.source === n.id).map(e =>
-              <p key={e.id}>{e.kind} → {nodeNames.get(e.target)} · {e.scope}</p>)}
+              <p key={e.id}>{e.label && <strong>{e.label} · </strong>}{e.kind} → {nodeNames.get(e.target)} · {e.scope}</p>)}
           </article>)}
           {view.active.agreements.map(a => <p key={a.peer + a.id}>{a.scope} · {a.id} · <code>{a.peer}</code></p>)}
         </> : <p>{t.chartNone}</p>}

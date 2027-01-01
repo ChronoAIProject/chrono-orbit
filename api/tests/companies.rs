@@ -129,6 +129,8 @@ fn input() -> Value {
 
 #[derive(Default)]
 struct Authority {
+    pause_role: Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>,
+    skip_roles: usize,
     peer_admin: bool,
     employee: employee_keys::Fixture,
     ambiguous_service: bool,
@@ -152,6 +154,97 @@ enum InventoryChange {
     OmitScope,
     Outage,
     Demote,
+}
+
+// Publish the same test charter with the people authenticated by this provider.
+fn duty_matrix() -> Value {
+    use crate::blueprint::{
+        controls_tests::{matrix, OWNER},
+        governance_tests::R,
+    };
+    let mut draft = matrix();
+    draft["reviewer"] = json!(GUEST);
+    draft["holdings"][0]["subject"] = json!(FOUNDER);
+    draft["assemblies"][0]["convener"] = json!(FOUNDER);
+    draft["assemblies"][0]["seats"] = json!([FOUNDER]);
+    for article in draft["articles"].as_array_mut().unwrap() {
+        article["owner"] = json!(if article["owner"] == R {
+            GUEST
+        } else {
+            FOUNDER
+        });
+    }
+    for g in draft["controls"]["rules"][0]["grants"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if g["subject"] == OWNER {
+            g["subject"] = json!(FOUNDER);
+        } else if g["role"] == "approve" {
+            g["subject"] = json!(GUEST);
+        }
+    }
+    draft
+}
+
+async fn duty_post(
+    app: &App,
+    path: &str,
+    mut h: HeaderMap,
+    key: &str,
+    input: Value,
+    status: u16,
+) -> Value {
+    h.insert("idempotency-key", key.parse().unwrap());
+    let (code, _, result) = call(app, M::POST, path, h, input).await;
+    println!("duty {key} {} {result}", code.as_u16());
+    assert_eq!(code.as_u16(), status, "{result}");
+    result
+}
+
+async fn publish_duties(
+    app: &App,
+    founder: &HeaderMap,
+    reviewer: &HeaderMap,
+    draft: Value,
+) -> String {
+    let root = format!("{DIRECTORY}/{A}/blueprint");
+    app.store.durable_collection("companyOpenings").insert_one(doc!{
+        "issuer":ISSUER, "subject":FOUNDER, "organizationId":A, "state":"created", "requestId":OTHER
+    }).await.unwrap();
+    for (i, (h, action)) in [
+        (
+            founder.clone(),
+            json!({"kind":"convene","base":null,"opens":0,"closes":now()+600,"written":true,
+            "proposal":{"kind":"charter","document":draft,"effectiveAt":0}}),
+        ),
+        (
+            proxy(FOUNDER, "account:read"),
+            json!({"kind":"vote","motion":1,"principal":FOUNDER,"choice":"yes"}),
+        ),
+        (
+            reviewer.clone(),
+            json!({"kind":"review","motion":1,"evidence":"Synthetic review"}),
+        ),
+        (
+            proxy(FOUNDER, "account:read"),
+            json!({"kind":"conclude","motion":1}),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        duty_post(
+            app,
+            &format!("{root}/governance"),
+            h,
+            &format!("motion-{i}"),
+            json!({"expectedRevision":i,"action":action}),
+            200,
+        )
+        .await;
+    }
+    format!("{root}/controls")
 }
 
 fn subject(h: &HeaderMap) -> &'static str {
@@ -269,6 +362,14 @@ async fn authority(state: Arc<Mutex<Authority>>) -> MockServer {
         .route("/api/v1/orgs/{org}/members/{user}/authorization", get(move |Path((org, user)): Path<(String, String)>, h: HeaderMap| {
             let membership = membership.clone();
             async move {
+                let pause={
+                    let mut s=membership.lock().unwrap();
+                    if s.skip_roles>0 {s.skip_roles-=1;None} else {s.pause_role.take()}
+                };
+                if let Some(pair)=pause {
+                    pair.0.notify_one();
+                    pair.1.notified().await;
+                }
                 let state = membership.lock().unwrap();
                 if state.unavailable { return StatusCode::SERVICE_UNAVAILABLE.into_response(); }
                 assert_eq!(subject(&h), user);

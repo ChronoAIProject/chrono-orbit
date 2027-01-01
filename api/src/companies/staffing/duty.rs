@@ -423,14 +423,22 @@ impl StaffBook {
     }
 }
 
-// verus-boundary 4e597aeb84550fb7ed81528da9f1a8faf5e3ef914d98f1d207c433bd7d511a8b Reject frozen workers and stale or unrelated service operations. A previous verified key never outranks a newer appointment decision.
+#[derive(PartialEq)]
+pub(in crate::companies) enum KeyUse {
+    // A pending backend move needs to observe even a late local reference.
+    Record,
+    Provision,
+    Preflight,
+}
+
+// verus-boundary 4fbdfa1f5424b7d4d7df83faeea7be770c6d81134aec65465bcc4f7ab463bd9e Reject frozen workers and stale or unrelated service operations. Return the checked staffing revision for a managed employee.
 pub(in crate::companies) async fn service_access(
     app: &App,
     actor: &CompanyAccount,
     target: &(String, String, String),
     operations: &[(&str, &str)],
-    provisioning: bool,
-) -> Result<()> {
+    purpose: KeyUse,
+) -> Result<Option<i64>> {
     let (org, workspace, agent) = target;
     let staff = Staff {
         app,
@@ -438,8 +446,10 @@ pub(in crate::companies) async fn service_access(
         org,
         workspace,
     };
+    if purpose != KeyUse::Record {
+        backends::dispatchable(app, &actor.issuer, org, workspace, agent).await?;
+    }
     let book = staff.load().await?;
-    backends::dispatchable(app, &actor.issuer, org, workspace, agent).await?;
     let frozen = book.duty.frozen(agent);
     if frozen {
         return Err(REVOKED);
@@ -447,7 +457,7 @@ pub(in crate::companies) async fn service_access(
     let managed = book.appointments.iter().any(|a| &a.agent_id == agent)
         || book.trials.iter().any(|t| &t.agent_id == agent);
     if !managed {
-        return Ok(());
+        return Ok(None);
     }
     if operations.is_empty() {
         return Err(REVOKED);
@@ -473,7 +483,7 @@ pub(in crate::companies) async fn service_access(
                 continue;
             }
             selected = true;
-            if provisioning {
+            if purpose != KeyUse::Preflight {
                 active = true;
                 break;
             }
@@ -493,6 +503,49 @@ pub(in crate::companies) async fn service_access(
         }
         if !rule::access(frozen, managed, active, selected) {
             return Err(REVOKED);
+        }
+    }
+    Ok(Some(book.revision))
+}
+
+// verus-boundary 9fc0103d5d4e27415edec4af35ccf4fbb09221f631babebcae30d1052d798ba5 Check the same staffing document at the revision that authorized all requested endpoints. In a transaction force a write conflict without publishing a new staffing revision.
+pub(in crate::companies) async fn guard_service(
+    app: &App,
+    issuer: &str,
+    target: &(String, String, String),
+    revision: i64,
+    session: Option<&mut mongodb::ClientSession>,
+) -> Result<()> {
+    let (rows, id) = store_for(app, issuer, &target.0, &target.1)?;
+    let next = rule::staffing_guard(revision).ok_or(CHANGED)?;
+    let Some(session) = session else {
+        return rows
+            .find_one(doc! {"_id":id,"revision":revision})
+            .projection(doc! {"_id":1})
+            .await?
+            .map(|_| ())
+            .ok_or(CHANGED);
+    };
+    for (prior, fresh) in [(revision, next), (next, revision)] {
+        let w = app
+            .store
+            .db
+            .collection::<Document>(rows.name())
+            .update_one(
+                doc! {"_id":&id,"revision":prior},
+                doc! {"$set":{"revision":fresh}},
+            )
+            .session(&mut *session)
+            .await
+            .map_err(|e| {
+                if e.contains_label("TransientTransactionError") {
+                    CHANGED
+                } else {
+                    LOST
+                }
+            })?;
+        if !crate::blueprint::revision_guard(w.matched_count, w.modified_count) {
+            return Err(CHANGED);
         }
     }
     Ok(())
@@ -607,8 +660,62 @@ pub(super) struct HandoverAudit {
     guild_keys: usize,
     local_key_closed: bool,
     unresolved: Vec<String>,
+    /// Open direct assignments and work held or paused by this agent in the workspace.
     open_work: Vec<String>,
+    /// Current active runs only. Compare with activeRuns for an incomplete observation.
     runs: Vec<String>,
+    /// Open work-item and coordinator asks addressed to this agent. No question content.
+    open_asks: Vec<String>,
+    /// Historical slot IDs in this case, including canceled shifts and substitutions.
+    schedule_slots: Vec<String>,
+    /// Enabled Guild schedules naming the employee on full exit. Null on transfer (out of scope)
+    /// or when the list is incomplete (unresolved includes scheduleUnknown).
+    #[schema(required)]
+    guild_schedules: Option<Vec<GuildSchedule>>,
+}
+#[derive(Serialize, ToSchema)]
+pub(super) struct GuildSchedule {
+    id: String,
+    revision: i64,
+    #[schema(inline)]
+    role: ScheduleRole,
+}
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+enum ScheduleRole {
+    Assignee,
+    Reviewer,
+}
+#[derive(Deserialize)]
+struct Trigger {
+    id: String,
+    revision: i64,
+    enabled: bool,
+    source: Source,
+    template: Template,
+}
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum Source {
+    Schedule,
+    Webhook,
+    Github,
+}
+#[derive(Deserialize)]
+struct Template {
+    assignee: Option<Party>,
+    #[serde(default)]
+    review: Review,
+}
+#[derive(Default, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum Review {
+    #[default]
+    None,
+    Leader,
+    Reviewer {
+        reviewer: Party,
+    },
 }
 #[derive(Deserialize)]
 struct WorkRow {
@@ -616,7 +723,24 @@ struct WorkRow {
     workspace_id: String,
     status: String,
     run_id: Option<String>,
+    paused_run_id: Option<String>,
+    fence: Option<u64>,
     assignee: Option<Party>,
+}
+#[derive(Deserialize)]
+struct HeldRun {
+    id: String,
+    work_item_id: String,
+    fence: u64,
+    state: String,
+    holder: Party,
+}
+#[derive(Deserialize)]
+struct OpenAsk {
+    id: String,
+    work_item_id: Option<String>,
+    state: String,
+    to: Party,
 }
 #[derive(Deserialize)]
 struct Party {
@@ -624,11 +748,170 @@ struct Party {
     kind: String,
     id: String,
 }
-/// Check current Guild work and credential exposure. Acknowledging a handover does not prove external revocation.
+
+// verus-boundary 46f63837a4585bfb5c6a9ab90ca011eb4e174d4472594b0300da91e6856e31fa Decode only canonical Guild parties. A department can be an assignee but cannot be an individual reviewer or run holder.
+fn employee_match(p: &Party, agent: &str, allow_department: bool) -> Result<bool> {
+    match p.kind.as_str() {
+        "agent" if departments::valid(&p.id, "agt_") => Ok(p.id == agent),
+        "member" if departments::valid(&p.id, "mem_") => Ok(false),
+        "department" if allow_department && departments::valid(&p.id, "dep_") => Ok(false),
+        _ => Err(LOST),
+    }
+}
+
+// verus-boundary 534f05499c681ce8e11052fcf01f2749b25e1a61979d90d1970c9ee74f5960c9 Require a complete, distinct trigger list at this workspace. Use direct_schedule for explicit agent assignment or review only. Never return template content or infer a claim.
+async fn schedules(guild: &Guild<'_>, workspace: &str, agent: &str) -> Result<Vec<GuildSchedule>> {
+    let url = format!("/v1/workspaces/{workspace}/triggers?limit=200");
+    let mut ids = BTreeSet::new();
+    let mut records = Vec::new();
+    for row in departments::pages::<Trigger>(guild, &url).await? {
+        if !departments::valid(&row.id, "trg_")
+            || !(1..=9_007_199_254_740_991).contains(&row.revision)
+            || !ids.insert(row.id.clone())
+        {
+            return Err(LOST);
+        }
+        let assignee = match row.template.assignee {
+            Some(p) => employee_match(&p, agent, true)?,
+            None => false,
+        };
+        let reviewer = match row.template.review {
+            Review::Reviewer { reviewer } => employee_match(&reviewer, agent, false)?,
+            Review::None | Review::Leader => false,
+        };
+        if rule::direct_schedule(
+            row.enabled,
+            matches!(row.source, Source::Schedule),
+            assignee,
+            reviewer,
+        ) {
+            if assignee && reviewer {
+                return Err(LOST);
+            }
+            records.push(GuildSchedule {
+                id: row.id,
+                revision: row.revision,
+                role: if assignee {
+                    ScheduleRole::Assignee
+                } else {
+                    ScheduleRole::Reviewer
+                },
+            });
+        }
+    }
+    records.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(records)
+}
+
+struct Responsibilities {
+    open: BTreeSet<String>,
+    runs: BTreeSet<String>,
+    asks: BTreeSet<String>,
+}
+
+// verus-boundary e850b94af172e4fa0e45e8e26eb79a2c6f3bbf967559661e989652029009700d Use Guild's involved index only for discovery. Validate current_run against its work item and current_ask against both recipient and query scope. Reject incomplete or contradictory pages.
+async fn responsibilities(
+    guild: &Guild<'_>,
+    workspace: &str,
+    agent: &str,
+) -> Result<Responsibilities> {
+    let rows = departments::pages::<WorkRow>(
+        guild,
+        &format!(
+            "/v1/workspaces/{workspace}/work-items?involves_id={}&limit=200",
+            agent
+        ),
+    )
+    .await?;
+    let mut runs = BTreeSet::new();
+    let mut open = BTreeSet::new();
+    let mut seen = std::collections::BTreeMap::new();
+    for item in rows {
+        if item.workspace_id != workspace
+            || !departments::valid(&item.id, "wrk_")
+            || (item.status == "working") != item.run_id.is_some()
+            || (item.paused_run_id.is_some() && item.status != "waiting")
+        {
+            return Err(LOST);
+        }
+        let pending = match item.status.as_str() {
+            "completed" | "canceled" | "failed" | "rejected" => false,
+            "backlog" | "queued" | "working" | "waiting" | "in_review" => true,
+            _ => return Err(LOST),
+        };
+        if seen.insert(item.id.clone(), pending).is_some() {
+            return Err(LOST);
+        }
+        if !pending {
+            continue;
+        }
+        // The involved index also includes previous holders and candidates. A claim
+        // need not change the assignee from a department to the actual agent.
+        let mut responsible = match item.assignee {
+            None => false,
+            Some(p) => employee_match(&p, agent, true)?,
+        };
+        if let Some(id) = item.run_id.or(item.paused_run_id) {
+            if !departments::valid(&id, "run_") {
+                return Err(LOST);
+            }
+            let run: HeldRun = guild
+                .get(&format!("/v1/workspaces/{workspace}/runs/{id}"))
+                .await?;
+            let active = item.status == "working";
+            if !rule::current_run(
+                run.id == id,
+                run.work_item_id == item.id,
+                run.state == if active { "active" } else { "paused" },
+                run.fence,
+                item.fence,
+            ) {
+                return Err(LOST);
+            }
+            if employee_match(&run.holder, agent, false)? {
+                responsible = true;
+                if active {
+                    runs.insert(id);
+                }
+            }
+        }
+        if responsible {
+            open.insert(item.id);
+        }
+    }
+    let mut asks = BTreeSet::new();
+    for coordinator in [false, true] {
+        let url = format!(
+            "/v1/workspaces/{workspace}/asks?to_id={agent}&state=open&to_coordinator={coordinator}&limit=200"
+        );
+        for ask in departments::pages::<OpenAsk>(guild, &url).await? {
+            if !departments::valid(&ask.id, "ask_")
+                || ask
+                    .work_item_id
+                    .as_ref()
+                    .is_some_and(|id| seen.get(id) != Some(&true))
+                || !rule::current_ask(
+                    ask.state == "open",
+                    ask.to.kind == "agent",
+                    ask.to.id == agent,
+                    coordinator,
+                    ask.work_item_id.is_some(),
+                    asks.insert(ask.id),
+                )
+            {
+                return Err(LOST);
+            }
+        }
+    }
+    Ok(Responsibilities { open, runs, asks })
+}
+
+/// Check current Guild work, open asks, direct schedules and credential exposure across the employee's workspace.
+/// An administrator needs a personal Guild grant. Acknowledgement does not prove external revocation.
 #[utoipa::path(get,path="/api/v1/companies/{organization}/workspaces/{workspace}/staffing/handover",operation_id="getCompanyHandover",
  security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String,Path),("workspace"=String,Path),("case"=String,Query)),
  responses((status=200,body=HandoverAudit),(status=401,description="Sign in"),(status=403,description="Personal administrator required"),(status=404,description="Unavailable"),(status=409,description="Changed during verification"),(status=503,description="Evidence incomplete")))]
-// verus-boundary 6c899e56b743472304b5e64c551ce4b937ea501fdd78f6bb71a0e8701f7d7b7c Reconcile only the named immutable case and agent, without modifying any external service or inferring the status of unrelated assets.
+// verus-boundary b5cf2efd3643b6d71a8fedd3149f37465e7789255222e85d05063c9ef9ae89a9 Reconcile only the named immutable case and agent, without modifying any external service or inferring the status of unrelated assets.
 pub(super) async fn audit(
     State(app): State<App>,
     headers: HeaderMap,
@@ -651,49 +934,68 @@ pub(super) async fn audit(
         .ok_or(MISSING)?;
     let guild = Guild::personal(&app, &account)?;
     let agent = guild.verify_agent(&org, &workspace, &case.agent_id).await?;
-    let rows = departments::pages::<WorkRow>(
-        &guild,
-        &format!(
-            "/v1/workspaces/{workspace}/work-items?assignee_id={}&limit=200",
-            case.agent_id
-        ),
-    )
-    .await?;
-    let mut runs = BTreeSet::new();
-    let mut open = BTreeSet::new();
-    for item in rows {
-        if item.workspace_id != workspace
-            || !item
-                .assignee
-                .as_ref()
-                .is_some_and(|p| p.kind == "agent" && p.id == case.agent_id)
-        {
-            return Err(LOST);
+    let Responsibilities { open, runs, asks } =
+        responsibilities(&guild, &workspace, &case.agent_id).await?;
+    // A Guild trigger names a workspace agent, never a specific Orbit appointment.
+    let guild_schedules = if case.appointment.is_some() {
+        None
+    } else {
+        match schedules(&guild, &workspace, &case.agent_id).await {
+            Ok(rows) => Some(rows),
+            Err(_) => {
+                // Keep other results only if the administrator still has workspace access.
+                guild.verify_agent(&org, &workspace, &case.agent_id).await?;
+                None
+            }
         }
-        if let Some(run) = item.run_id {
-            runs.insert(run);
-        }
-        if !matches!(
-            item.status.as_str(),
-            "completed" | "canceled" | "failed" | "rejected"
-        ) {
-            open.insert(item.id);
-        }
-    }
+    };
+    let terms: BTreeSet<_> = book
+        .appointments
+        .iter()
+        .filter(|a| {
+            rule::case_appointment(
+                a.agent_id == case.agent_id,
+                case.appointment.is_some(),
+                case.appointment.as_ref() == Some(&a.id),
+            )
+        })
+        .map(|a| a.id.as_str())
+        .collect();
+    let schedule_slots = book
+        .duty
+        .slots
+        .iter()
+        .filter(|slot| {
+            terms.contains(slot.appointment.as_str())
+                || slot
+                    .delegate
+                    .as_deref()
+                    .is_some_and(|id| terms.contains(id))
+        })
+        .map(|slot| slot.id.clone())
+        .collect();
     let local_key_closed =
         employee_keys::closed(&app, &account, &org, &workspace, &case.agent_id).await?;
-    if staff.load().await?.revision != book.revision {
-        return Err(CHANGED);
-    }
     if account.role(&org).await? != "admin" {
         return Err(DENIED);
+    }
+    if staff.load().await?.revision != book.revision {
+        return Err(CHANGED);
     }
     let waiting = case.items.iter().filter(|i| i.owner.is_none()).count();
     let mut unresolved = Vec::new();
     if waiting > 0 {
         unresolved.push("handover".to_owned())
     }
+    if agent.active_runs().map(u64::from) != Some(runs.len() as u64) {
+        unresolved.push("runInventory".into());
+    }
     if case.appointment.is_none() {
+        match &guild_schedules {
+            None => unresolved.push("scheduleUnknown".into()),
+            Some(rows) if !rows.is_empty() => unresolved.push("schedule".into()),
+            Some(_) => (),
+        }
         if !agent.disabled() {
             unresolved.push("guildEnabled".to_owned())
         }
@@ -702,6 +1004,9 @@ pub(super) async fn audit(
         }
         if !open.is_empty() {
             unresolved.push("work".to_owned())
+        }
+        if !asks.is_empty() {
+            unresolved.push("openAsks".into())
         }
         if !runs.is_empty() || agent.active_runs() != Some(0) {
             unresolved.push("run".to_owned())
@@ -727,5 +1032,8 @@ pub(super) async fn audit(
         local_key_closed,
         open_work: open.into_iter().collect(),
         runs: runs.into_iter().collect(),
+        open_asks: asks.into_iter().collect(),
+        schedule_slots,
+        guild_schedules,
     }))
 }

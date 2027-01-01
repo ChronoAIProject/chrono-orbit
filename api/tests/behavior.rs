@@ -456,6 +456,23 @@ async fn nyxid_discovery_describes_proxy_calls() {
             "#/components/schemas/DutyBook"
         );
         assert!(schemas["StaffRoute"]["properties"]["handler"].is_object());
+        let audit = &schemas["HandoverAudit"];
+        assert_eq!(audit["properties"]["openAsks"]["items"]["type"], "string");
+        assert_eq!(
+            audit["properties"]["scheduleSlots"]["items"]["type"],
+            "string"
+        );
+        assert!(audit["properties"]["guildSchedules"].is_object());
+        assert_eq!(
+            schemas["GuildSchedule"]["properties"]["role"]["enum"],
+            json!(["assignee", "reviewer"])
+        );
+        for field in ["openAsks", "scheduleSlots", "guildSchedules"] {
+            assert!(audit["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(field)));
+        }
     }
     let conditions = full["components"]["schemas"]["ProxyCondition"]["oneOf"]
         .as_array()
