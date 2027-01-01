@@ -775,6 +775,7 @@ fn observed_work(job: Dispatch, answer: Value) -> ObservedDispatch {
         reviewed: Some(ReviewedWork {
             job,
             result,
+            review_digest: "b".repeat(64),
             holder: "worker".into(),
             reviewer: "reviewer".into(),
             run: "r1".into(),

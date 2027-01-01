@@ -1834,7 +1834,46 @@ async fn reviewed_work_uses_the_captured_projection_and_the_verified_guild_resul
     j.submit("reviser", &answer.to_string(), "approve", "");
     j.runs[1]["usage"] = json!({"input_tokens":105,"output_tokens":41});
     j.install(&c);
+    // Interrupt only the final dispatch view write after the blueprint was
+    // committed. An unchanged summary must not mask a substituted review.
+    let db = &c.app.store.db;
+    db.run_command(
+        mongodb::bson::doc! {"collMod":"companyDispatches","validator":{"view.receipt":null}},
+    )
+    .await
+    .unwrap();
+    assert_eq!(c.sync(&c.app, 503).await["error"], "database_unavailable");
+    let adopted = snapshot().await;
+    assert_eq!(adopted["revision"], 10);
+    let committed = &adopted["workflows"]["runs"][1]["work"]["artifact"];
+    assert_eq!(committed["approval"], j.asks[1]["id"]);
+    db.run_command(mongodb::bson::doc! {"collMod":"companyDispatches","validator":{}})
+        .await
+        .unwrap();
+    for field in ["approval", "holder", "reviewer", "prior"] {
+        let mut changed = j.clone();
+        match field {
+            "approval" => changed.asks[1]["id"] = json!("ask_00000000000000000000000009"),
+            "holder" => changed.runs[1]["holder"]["id"] = json!("other-writer"),
+            "prior" => changed.runs[0]["result"]["summary"] = json!("replaced draft"),
+            _ => changed.asks[1]["answered_by"]["id"] = json!("other-reviewer"),
+        }
+        changed.install(&c);
+        let (status, _, reply) = call(&c.peer, M::PUT, &c.path, c.h.clone(), c.op.clone()).await;
+        println!(
+            "interrupted adoption {} changed {field} HTTP {} approval={} error={}",
+            committed["approval"], status, reply["approval"], reply["error"]
+        );
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(reply["error"], "idempotency_conflict");
+        assert_eq!(snapshot().await, adopted);
+    }
+    // Usage may be reported after approval. It cannot change the accepted work.
+    j.runs[1]["usage"]["output_tokens"] = json!(42);
+    j.install(&c);
     let saved = c.sync(&c.peer, 200).await;
+    assert_eq!(saved["approval"], committed["approval"]);
+    assert_eq!(saved["workReviewDigest"].as_str().unwrap().len(), 64);
     assert_eq!(saved, c.sync(&c.app, 200).await);
     let after = snapshot().await;
     assert_eq!(after["revision"], 10);
@@ -1848,8 +1887,28 @@ async fn reviewed_work_uses_the_captured_projection_and_the_verified_guild_resul
     assert_eq!(artifact["source"], answer["source"]);
     println!("adopted {artifact} receipt {saved}");
     let path = format!("{}/{}/delivery", c.path, job["key"].as_str().unwrap());
+    expect(
+        &c.peer,
+        M::GET,
+        &path,
+        &proxy(FOUNDER, "account:read"),
+        Value::Null,
+        403,
+    )
+    .await;
+    let mut changed = j.clone();
+    changed.runs[1]["holder"]["id"] = json!("substituted-writer");
+    changed.install(&c);
+    let (status, _, read) = call(&c.peer, M::GET, &path, c.h.clone(), Value::Null).await;
+    println!(
+        "stored holder={} changed delivery HTTP {} holder={}",
+        artifact["holder"], status, read["submissions"][1]["holder"]
+    );
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(read["error"], "dispatch_changed");
+    j.install(&c);
     let delivery = expect(&c.app, M::GET, &path, &c.h, Value::Null, 200).await;
-    assert_eq!(delivery["submissions"][1]["outputTokens"], 41);
+    assert_eq!(delivery["submissions"][1]["outputTokens"], 42);
     assert_eq!(delivery["submissions"][1]["summary"], answer.to_string());
     assert_eq!(delivery["submissions"][1]["spendMicros"], Value::Null);
     change["request"]["source"] = artifact["id"].clone();

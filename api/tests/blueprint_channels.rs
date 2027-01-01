@@ -10330,3 +10330,182 @@ async fn software_buyer_scope_and_one_experiment_across_clients() {
     println!("SOFTWARE_HTTP {view}");
     app.store.db.drop().await.unwrap();
 }
+
+// Two independent application routers on loopback. The browser grant, identity
+// provider and both sets of signatures are synthetic. No Guild target is needed.
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_projected_work_replays_only_after_live_authorization() {
+    let uri = funded_uri();
+    let (app, provider, role, _, _, _) = bound(uri.clone()).await;
+    let root = discovered_path(&app, "post", "commitOrbitBlueprint")
+        .await
+        .replace("{organization}", ORG);
+    let list = discovered_path(&app, "get", "getCompanyDispatches")
+        .await
+        .replace("{organization}", ORG);
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let mut schema = graph();
+    schema["objects"][0]["fields"][1] =
+        json!({"key":"private","label":"Other","required":false,"fieldType":{"kind":"text"}});
+    let mut flow =
+        serde_json::from_str::<Value>(include_str!("blueprint_flows.json")).unwrap()[9].clone();
+    flow["fields"] = json!([]);
+    flow["nodes"][0]["action"]["parent"] = Value::Null;
+    flow["nodes"][0]["action"]["blockers"] = json!([]);
+    let mut source = Value::Null;
+    for (i, change) in [
+        json!({"kind":"draft","definition":schema}),
+        json!({"kind":"publish","draft":1}),
+        json!({"kind":"create","version":2,"record":{"object":"brief",
+            "values":{"title":"Suggest tools, grant nothing","private":"unselected-131"}}}),
+        json!({"kind":"flow","action":{"kind":"save","graph":flow}}),
+        json!({"kind":"flow","action":{"kind":"publish","draft":4}}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let receipt = expect(
+            &app,
+            M::POST,
+            &root,
+            &keyed(web(), &format!("seed-{i}")),
+            json!({"expectedRevision":i,"change":change}),
+            200,
+        )
+        .await;
+        if i == 2 {
+            source = receipt["instance"].clone();
+        }
+    }
+    let cmd = json!({"expectedRevision":5,"change":{"kind":"requestWork","request":{
+        "workflow":5,"key":"first","version":2,"source":source,"view":"pipeline",
+        "fields":["title"],"output":"brief","skill":"read","skillVersion":"v2"
+    }}});
+    let first = MockServer::start(router(app.clone()).await.unwrap()).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let http =
+        async |server: &MockServer, path: &str, headers: HeaderMap, body: &Value, status: u16| {
+            let url = server.url.join(path).unwrap();
+            let request = if body.is_null() {
+                client.get(url)
+            } else {
+                client.post(url).json(body)
+            };
+            let response = request.headers(headers).send().await.unwrap();
+            let actual = response.status().as_u16();
+            let value = response.json::<Value>().await.unwrap();
+            assert_eq!(actual, status, "{path} {value}");
+            println!(
+                "projected work {path} HTTP {actual} error={}",
+                value["error"]
+            );
+            value
+        };
+    for (field, value, status) in [
+        ("version", json!(1), 409),
+        ("source", json!("ffffffffffffffffffffffff"), 404),
+        ("fields", json!(["private"]), 422),
+        ("tools", json!(["publish"]), 422),
+    ] {
+        let mut invalid = cmd.clone();
+        invalid["change"]["request"][field] = value;
+        for h in [web(), proxy()] {
+            http(&first, &root, keyed(h, "project"), &invalid, status).await;
+        }
+    }
+    for h in [web(), proxy()] {
+        http(
+            &first,
+            &root.replace(ORG, OTHER),
+            keyed(h, "project"),
+            &cmd,
+            404,
+        )
+        .await;
+    }
+    let before = http(&first, &root, web(), &Value::Null, 200).await;
+    assert_eq!(before["revision"], 5);
+    assert_eq!(before["workflows"]["runs"], json!([]));
+    let saved = http(&first, &root, keyed(web(), "project"), &cmd, 200).await;
+    assert_eq!(saved["revision"], 6);
+    let original = http(&first, &list, proxy(), &Value::Null, 200).await;
+    assert_eq!(original["pending"].as_array().unwrap().len(), 1);
+    assert_eq!(original["pending"][0]["run"], saved["instance"]);
+    let fields = &original["pending"][0]["values"];
+    assert_eq!(fields.as_object().unwrap().len(), 1);
+    let packet: Value = serde_json::from_str(fields["_work"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        packet["source"]["values"],
+        json!({"title":"Suggest tools, grant nothing"})
+    );
+    assert_eq!(packet["tools"], json!([]));
+    assert!(!original.to_string().contains("unselected-131"));
+    drop(first);
+
+    let (peer, _, _) = channel_app(
+        uri,
+        app.store.db.name().into(),
+        Default::default(),
+        None,
+        &provider,
+    )
+    .await;
+    let rebuilt = MockServer::start(router(peer).await.unwrap()).await;
+    for (permission, status) in [("member", 403), ("removed", 404), ("outage", 503)] {
+        *role.lock().unwrap() = permission;
+        for h in [web(), proxy()] {
+            http(&rebuilt, &root, keyed(h, "project"), &cmd, status).await;
+        }
+        for h in [web(), proxy()] {
+            http(&rebuilt, &list, h, &Value::Null, status).await;
+        }
+    }
+    *role.lock().unwrap() = "editorial-team";
+    for h in [
+        browser(&app, REVIEWER, Some("review".into())),
+        proxy_as(REVIEWER, now() + 60),
+    ] {
+        let other = http(&rebuilt, &list, h, &Value::Null, 200).await;
+        assert_eq!(other["subject"], REVIEWER);
+        assert_eq!(other["pending"], json!([]));
+    }
+    let mut changed = cmd.clone();
+    changed["change"]["request"]["skillVersion"] = json!("v3");
+    for h in [web(), proxy()] {
+        let problem = http(&rebuilt, &root, keyed(h, "project"), &changed, 409).await;
+        assert_eq!(problem["error"], "idempotency_conflict");
+    }
+    let assertion = keyed(proxy(), "project");
+    assert_eq!(
+        http(&rebuilt, &root, assertion.clone(), &cmd, 200).await,
+        saved
+    );
+    http(&rebuilt, &root, assertion, &cmd, 401).await;
+    assert_eq!(
+        http(&rebuilt, &list, web(), &Value::Null, 200).await,
+        original
+    );
+    let advance =
+        json!({"expectedRevision":6,"change":{"kind":"advance","id":source,"transition":"review"}});
+    http(&rebuilt, &root, keyed(proxy(), "advance"), &advance, 200).await;
+    for h in [web(), proxy()] {
+        assert_eq!(
+            http(&rebuilt, &list, h, &Value::Null, 200).await["pending"],
+            json!([])
+        );
+    }
+    assert_eq!(
+        http(&rebuilt, &root, keyed(web(), "project"), &cmd, 200).await,
+        saved
+    );
+    let final_view = http(&rebuilt, &root, proxy(), &Value::Null, 200).await;
+    assert_eq!(final_view["revision"], 7);
+    let runs = final_view["workflows"]["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["id"], saved["instance"]);
+    assert_eq!(runs[0]["work"]["request"], cmd["change"]["request"]);
+    assert!(runs[0]["work"].get("artifact").is_none());
+    println!("rebuilt same receipt {saved}, pending 1 -> 0 after source changed, revision 7");
+    app.store.db.drop().await.unwrap();
+}

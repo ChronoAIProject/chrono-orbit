@@ -79,9 +79,11 @@ pub(crate) struct ObservedDispatch {
     pub reviewed: Option<ReviewedWork>,
 }
 
+#[derive(Serialize)]
 pub(crate) struct ReviewedWork {
     pub job: Dispatch,
     pub result: Value,
+    pub review_digest: String,
     pub holder: String,
     pub reviewer: String,
     pub run: String,

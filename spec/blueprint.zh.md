@@ -355,6 +355,10 @@ Guild 领工 -> 当前工单和运行代次 -> brief.sh 核对 -> 本机 Codex �
 
 `work_uses_only_selected_source_and_requires_the_matching_approved_artifact` 用文本与最小货币单位两种结构核对来源、变更、过期、换岗和拒绝。隔离 MongoDB 上的 `reviewed_work_uses_the_captured_projection_and_the_verified_guild_result` 经过两份应用、合成身份与 Guild 替身，核对丢回复、评审、只采纳一次与再投影。严格 Verus 入口为 verify.blueprint 的 work_entry、work_field、work_receipt、work_lineage。实际模型、真实岗位、费用和业务采用须另附同版原件。
 
+蓝图可能先于派工视图写入成功。此时用原键恢复。对 `_work`，原键还绑定原派工、最终经办与每轮退改和审批。派工回执的 `workReviewDigest` 按代次覆盖运行、经办人、稿件、审批编号、审批人、结论和反馈。原键重放或原稿回读发现不符时返回 409，不替换已采纳产物。后到的计量仍按当前原件展示，不作审批依据。普通派工沿用原键及回执格式。
+
+`blueprint_projected_work_replays_only_after_live_authorization` 以两次独立应用装配和回环 HTTP 核对失权、失联、原键、错公司、他人待派队列与源记录变化。上述 Guild 用例再用隔离数据库验证器中断派工回执写入，保留已写蓝图。替换审批人、经办人、批准编号或前稿均不得恢复，原稿可恢复且不重复建单。
+
 旧 BSON 无 work 和 outputs 时仍可读。首次新写前升级并排空旧写者，旧程序会拒读含新字段的文档。回退界点为首次新写前，之后保留新读者和原件，禁止删字段倒退。此变更不新增后台轮询、跨公司共享、计费或发布操作。
 
 ## 创办协议、改章与表决（#40、#41）

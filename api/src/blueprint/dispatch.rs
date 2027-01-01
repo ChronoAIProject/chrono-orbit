@@ -220,7 +220,7 @@ pub(crate) async fn pending_dispatches(
     Ok(out)
 }
 
-// verus-boundary 654f9fee0309d4dfd596a920c1742ccd5546f929552ea28addaea7d4aede11b7 Serializes a trusted Guild result after crate::company_policy::allowed and performs scoped journaled receipt reconciliation.
+// verus-boundary bd2f1ff501dacdcdc847b414abb1559007487f4c7546e8504d1708cda5b55f0a Serializes a trusted Guild result after crate::company_policy::allowed and performs scoped journaled receipt reconciliation.
 pub(crate) async fn record_dispatch(
     app: &App,
     member: &CompanyMember,
@@ -241,7 +241,14 @@ pub(crate) async fn record_dispatch(
         author: "orbit:guild",
         ..super::ledger(app, member)
     };
-    let bytes = serde_json::to_vec(report).map_err(|_| crate::invalid("invalid_report"))?;
+    // A retry can arrive after the blueprint committed, before the ticket
+    // view was saved. Bind the review and original job as well as the result.
+    // The journal stores only the fingerprint. Preserve ordinary #36 keys.
+    let bytes = match &observed.reviewed {
+        Some(reviewed) => serde_json::to_vec(&(report, reviewed)),
+        None => serde_json::to_vec(report),
+    }
+    .map_err(|_| crate::invalid("invalid_report"))?;
     scope
         .transact(&report.key.clone(), &bytes, |w| {
             w.record_guild(&member.subject, admin, observed, now())

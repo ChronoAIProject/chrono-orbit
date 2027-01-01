@@ -94,6 +94,8 @@ pub(crate) struct DispatchTicket {
     runs: Vec<String>,
     approval: Option<String>,
     result_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    work_review_digest: Option<String>,
     receipt: Option<Receipt>,
 }
 
@@ -135,7 +137,7 @@ fn fingerprint(value: &[u8]) -> String {
 }
 
 impl Intent {
-    // verus-boundary 2a5ee375bfaf5aed53d0cf0facf44678f0574a35bf654b37b6f12710785b1632 Builds a backlog item from the immutable step and a live department mapping. Only Guild can accept, assign and review the work.
+    // verus-boundary 58b8d0e64cfa63f89b9b8cccbfe9b5121755c89db08c2e5c3537f74b1e965ea9 Builds a backlog item from the immutable step and a live department mapping. Only Guild can accept, assign and review the work.
     fn new(
         org: &str,
         job: Dispatch,
@@ -184,6 +186,7 @@ impl Intent {
             runs: vec![],
             result_digest: None,
             approval: None,
+            work_review_digest: None,
             receipt: None,
         };
         Ok(Self {
@@ -310,7 +313,7 @@ fn approved(
     ))
 }
 
-// verus-boundary 88d6148f0b151b6719f70c887a006ed6400aa97430f8752fbbf54b0206359444 Map Guild history_entry parts, claim IDs and review_path transitions to the original ticket. Re-read the terminal revision before recording the outcome.
+// verus-boundary 5cef35aa7aec23de7dae0af705d4e08117e12d05c2490768b7729fab001add5d Map Guild history_entry parts, claim IDs and review_path transitions to the original ticket. Re-read the terminal revision before recording the outcome.
 async fn observe(
     guild: &Guild<'_>,
     row: &mut Intent,
@@ -411,9 +414,12 @@ async fn observe(
             let (approval, hash, submissions) = approved(&item, &runs, &asks)?;
             if row.job.values.contains_key("_work") {
                 let last = submissions.last().ok_or(UNKNOWN)?;
+                let review_digest = work_review_digest(&submissions)?;
+                view.work_review_digest = Some(review_digest.clone());
                 reviewed = Some(blueprint::ReviewedWork {
                     job: row.job.clone(),
                     result: item["result"].clone(),
+                    review_digest,
                     holder: last.holder.clone(),
                     reviewer: last.reviewer.clone(),
                     run: last.run.clone(),
@@ -762,6 +768,28 @@ pub(super) struct DispatchSubmission {
     spend_micros: Option<u64>,
 }
 
+// verus-boundary 6f03aa02288f15f9e940c028d733cd9aaa275b28781fd0abd51dc4a4004f0eae mechanical: fingerprint the ordered immutable submission and approval fields. Metering can arrive later and does not identify a review.
+fn work_review_digest(submissions: &[DispatchSubmission]) -> Result<String> {
+    let chain = submissions
+        .iter()
+        .map(|s| {
+            (
+                &s.run,
+                s.fence,
+                &s.holder,
+                &s.summary,
+                &s.review,
+                &s.reviewer,
+                &s.verdict,
+                &s.feedback,
+            )
+        })
+        .collect::<Vec<_>>();
+    Ok(fingerprint(
+        &serde_json::to_vec(&chain).map_err(|_| UNKNOWN)?,
+    ))
+}
+
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct DispatchDelivery {
@@ -899,7 +927,7 @@ pub(super) async fn delivery(
     verified_delivery(&guild, &member, &row, key).await
 }
 
-// verus-boundary 7eae3beef9b4d892c88ad5cbd4ff1225cf0e09b51911b8f922ff7a831e69140d Reconciles the current Guild work item, approvals, personal authorization and all run IDs before exposing a reviewed result to a reader or the simulated channel.
+// verus-boundary 5c248b608353434d16a2621b2f039f486494b8e7c5e8ecfee07493e49bb6139d Reconciles the current Guild work item, approvals, personal authorization and all run IDs before exposing a reviewed result to a reader or the simulated channel.
 async fn verified_delivery(
     guild: &Guild<'_>,
     member: &CompanyMember,
@@ -925,6 +953,11 @@ async fn verified_delivery(
     )
     .await?;
     let (approval, hash, submissions) = approved(&item, &runs, &asks)?;
+    if row.job.values.contains_key("_work")
+        && v.work_review_digest.as_ref() != Some(&work_review_digest(&submissions)?)
+    {
+        return Err(CHANGED);
+    }
     let mut ids = runs
         .iter()
         .map(|r| r["id"].as_str().ok_or(UNKNOWN))
