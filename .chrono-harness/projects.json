@@ -427,6 +427,28 @@
             "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
           }
         },
+        "verify_skill": {
+          "operation": "verify.skill",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/api/verify.skill.rlib,dep-info=.chrono-harness/state/api/verify.skill.rlib.d",
+            "api/src/skill_policy.rs",
+            "-o",
+            ".chrono-harness/state/api/verify.skill.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
         "verify_backend": {
           "operation": "verify.backend",
           "tool": "verus",

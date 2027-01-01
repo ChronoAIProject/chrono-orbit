@@ -137,7 +137,7 @@ async fn me(State(a): State<App>, h: HeaderMap) -> Result<Json<Identity>> {
 #[derive(OpenApi)]
 #[openapi(paths(health,app_config,me, permissions::read, permissions::update, permissions::options, permissions::read_service_account_grant, permissions::update_service_account_grant),components(schemas(Health,AppConfig,Identity,permissions::OrganizationPermissions,permissions::ActionPermissions,permissions::Edit,permissions::ClaimOptions,permissions::ServiceAccountGrant,permissions::ServiceAccountGrantUpdate)),servers((url="/")))]
 struct Catalog;
-// verus-boundary 09932625224687d4bc0734a4823ba6102303e7ea2cb0782378f536e8943bc4fb Merges the generated utoipa schema and embedded discussion JSON into an OpenAPI document and installs the delegation header schema.
+// verus-boundary 67301d4c69207669c5f197f1d8bed235303dfbf3428d96b8ecfc5b583e1e178d Merges the generated utoipa schema and embedded discussion JSON into an OpenAPI document and installs the delegation header schema.
 pub fn document(config: &AppConfig) -> Value {
     let mut catalog = Catalog::openapi();
     catalog.merge(companies::CompanyApi::openapi());
@@ -145,6 +145,7 @@ pub fn document(config: &AppConfig) -> Value {
     catalog.merge(blueprint::BlueprintApi::openapi());
     catalog.merge(companies::chart::ChartApi::openapi());
     catalog.merge(companies::backends::BackendApi::openapi());
+    catalog.merge(companies::skills::SkillApi::openapi());
     catalog.merge(companies::departments::DepartmentsApi::openapi());
     catalog.merge(companies::staffing::StaffingApi::openapi());
     let mut spec = serde_json::to_value(catalog).unwrap();

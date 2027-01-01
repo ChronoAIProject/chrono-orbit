@@ -1,3 +1,4 @@
+import { checkSkill, readManifest } from './skills.ts'
 import { employeeBackend, capabilities } from './backends.ts'
 import { getMemory, readMemoryRevision, updateMemory } from './memory.ts'
 import { readSamples, sampleText } from './performance.ts'
@@ -558,4 +559,34 @@ test('backend registration stays scoped and an unconfirmed move does not render 
   for(const mismatch of [{agentId:a},{subject:b},{organizationId:b},{workspaceId:b},{registration:{...registration,capabilities:{}}}]){
     await assert.rejects(employeeBackend(employee,signal,undefined,async()=>Response.json({...result,...mismatch})),/backend_unconfirmed/)
   }
+})
+
+test('offline Ornn comparison binds bytes, exact pins and unresolved permissions to one employee', async () => {
+  const pin = { guid:b, name:'check-sum', version:'1.0', isDeprecated:false, dependsOn:[],
+    skillHash:'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    integrity:'sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=' }
+  const services = [{ serviceId:a, endpointId:b }]
+  const manifest = readManifest(JSON.stringify({ items:[], packages:[pin], requiredServices:services }))
+  const files = [new File(['abc'], 'other-name.zip')]
+  const blockers = ['catalog','license','withdrawal','compatibility','permission','trial']
+  for (const bad of [{version:'@latest'}, {version:'01.1'}, {packageBase64:'leak'}, {skillHash:'abc'}]) {
+    assert.throws(() => readManifest(JSON.stringify({ ...manifest, packages:[{...pin,...bad}] })), /invalid_skill_check/)
+  }
+  await assert.rejects(checkSkill(employee,1,manifest,[],signal), /invalid_skill_check/)
+  await assert.rejects(checkSkill(employee,1,manifest,[{size:2**21}],signal), /skill_too_large/)
+  const mock = (changes = {}) => async (url, init) => {
+    assert.equal(url, '/api/v1/companies/'+a+'/workspaces/'+employee.workspaceId+'/agents/'+employee.agentId+'/skills/check')
+    assert.equal(init.method,'POST')
+    const body = JSON.parse(init.body)
+    assert.deepEqual(body,{...manifest,issuer,subject,profileVersion:1,requestId:body.requestId,packages:[{...pin,packageBase64:'YWJj'}]})
+    return Response.json({...employee,requestId:body.requestId,profileVersion:1,packages:[pin],requiredServices:services,activated:false,blockers,...changes})
+  }
+  const result = await checkSkill(employee,1,manifest,files,signal,mock())
+  assert.equal(result.activated,false)
+  for (const change of [{requestId:'?'},{organizationId:b},{agentId:b},{profileVersion:2},{packages:[{...pin,version:'1.1'}]},
+    {activated:true},{blockers:[]},{requiredServices:[]}]) {
+    await assert.rejects(checkSkill(employee,1,manifest,files,signal,mock(change)),/skill_unconfirmed/)
+  }
+  await assert.rejects(checkSkill(employee,1,manifest,files,signal,async () =>
+    Response.json({error:'skill_integrity'},{status:422})),/skill_integrity/)
 })

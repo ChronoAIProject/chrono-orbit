@@ -163,6 +163,15 @@
       ]
     },
     {
+      "id": "orbit/employee-skill-check",
+      "title": "Check a pinned Ornn package for one employee",
+      "behavior": "checkEmployeeSkill compares a supplied offline manifest and package bytes for the current published profile. Company administrators see the same comparison through either identity path.",
+      "acceptance": [
+        "Check each literal major.minor, GUID, raw byte SHA-256 in hex and integrity form, dependency order, aliases and exact closure. Isolate the employee and required service declarations. Deprecation is a warning.",
+        "Return local matches only. Do not store, unpack, fetch, run, assign, issue credentials or broaden access. A caller-supplied manifest cannot establish catalog authenticity, license, withdrawal status, compatibility, service permission or successful trial."
+      ]
+    },
+    {
       "id": "orbit/employee-backend",
       "title": "Review and move a native Guild binding",
       "behavior": "getEmployeeBackend returns the local journal. updateEmployeeBackend requires a current company and Guild administrator in person. A registration does not change the worker.",

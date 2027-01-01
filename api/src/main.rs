@@ -27,6 +27,7 @@ mod profile_policy;
 mod replay;
 mod replay_bridge;
 mod runtime_policy;
+mod skill_policy;
 mod staffing_policy;
 mod store;
 

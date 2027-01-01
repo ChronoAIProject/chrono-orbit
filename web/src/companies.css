@@ -1,3 +1,6 @@
+.skill-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.skill-panel .staff-summary input[type=file] { max-width: 100%; overflow: hidden; }
+.skill-panel .employee-fields { gap: 14px; }
 
 .backend-panel .employee-fields, .backend-grid { border: 0; min-width: 0; padding: 0; }
 .backend-panel .employee-fields { margin-top: 12px; gap: 14px; }
