@@ -20,6 +20,8 @@ mod employee_profiles;
 mod launch;
 #[path = "memory.rs"]
 mod memory;
+#[path = "operations.rs"]
+mod operations;
 #[path = "performance.rs"]
 mod performance;
 #[path = "procurement.rs"]

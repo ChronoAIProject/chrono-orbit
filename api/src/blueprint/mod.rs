@@ -52,6 +52,7 @@ pub(crate) mod improvement_tests;
 mod model;
 mod planning;
 mod policy;
+pub(crate) use policy::effect_proof;
 mod preview;
 mod reporting;
 use reporting::*;
@@ -581,3 +582,73 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "../../tests/blueprint_plans.rs"]
 pub(crate) mod plan_tests;
+
+/// Current, explicitly activated industry records from the authenticated tenant.
+/// Never copy unrelated fields from other customers' records into the plant journal.
+pub(crate) struct FacilityRecord {
+    pub object: String,
+    pub credential_type: Option<String>,
+    pub version: i64,
+    pub revision: i64,
+    pub approver: String,
+    pub values: std::collections::BTreeMap<String, Value>,
+}
+pub(crate) struct FacilityRecords(Workspace);
+// verus-boundary cec4c682a8e10e722ae8a514d76329f3c75d0ea2e6eda0e97aa4cdcfb4c4aef4 One tenant snapshot supplies the device and the operator under the same revision.
+pub(crate) async fn facility_records(
+    app: &App,
+    m: &CompanyMember,
+) -> crate::Result<FacilityRecords> {
+    ledger(app, m)
+        .load()
+        .await
+        .map(FacilityRecords)
+        .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "facility_unconfirmed"))
+}
+impl FacilityRecords {
+    // verus-boundary 7e360c91d034810b17e1ddd47a14e7580ae4cc40e41bbb3913bbfae694d76d68 Require a live published instance and its last explicit activation before extracting any safety or qualification fields.
+    pub(crate) fn active(&self, id: &str) -> crate::Result<FacilityRecord> {
+        let w = &self.0;
+        let missing = ApiError(StatusCode::CONFLICT, "facility_inactive");
+        let version = w.published().ok_or(missing)?;
+        let row = w
+            .instances
+            .iter()
+            .find(|r| r.id == id && r.version == version.revision && r.state == "active")
+            .ok_or(missing)?;
+        let last = row
+            .history
+            .last()
+            .filter(|s| s.state == "active")
+            .ok_or(missing)?;
+        let template = version
+            .definition
+            .objects
+            .iter()
+            .find(|o| o.key == row.record.object)
+            .ok_or(missing)?;
+        if !template
+            .states
+            .iter()
+            .any(|s| s.key == "active" && !s.terminal)
+        {
+            return Err(missing);
+        }
+        let credential_type = version
+            .definition
+            .edges
+            .iter()
+            .find(|e| {
+                e.key == "requires_credential" && e.from == row.record.object && e.to != e.from
+            })
+            .map(|e| e.to.clone());
+        Ok(FacilityRecord {
+            object: row.record.object.clone(),
+            credential_type,
+            version: version.revision,
+            revision: w.revision,
+            approver: last.author.clone(),
+            values: row.record.values.clone(),
+        })
+    }
+}

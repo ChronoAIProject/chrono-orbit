@@ -182,6 +182,34 @@
       ]
     },
     {
+      "id": "orbit/company-production",
+      "title": "Production and independent release",
+      "behavior": "Administrators trace batches against immutable one-for-one material routes. All operations use one company revision and retain the original request and evidence IDs.",
+      "acceptance": [
+        "A substitute needs independent, unexpired approval for the same route. Critical work must match a reviewed dispatch with the batch brief and step plus separate personal evidence.",
+        "Only an independent balanced inspection releases accepted units. A stop assigns a case and prevents progress until correction, successful retest and first-article acceptance."
+      ]
+    },
+    {
+      "id": "orbit/company-stock",
+      "title": "Stock and delivery",
+      "behavior": "Each accepted serial has one location and one disposition. Administrators can reserve, transfer, count, ship, sign, refuse, quarantine returns, scrap and recall.",
+      "acceptance": [
+        "Transfers leave both saleable pools. Book, reserved, available, quarantined, transit and scrap quantities derive from serials.",
+        "A picked waybill remains pending until another person records matching original evidence. There is no live carrier connector. Returns cannot be resold and recalls enumerate exposed customers."
+      ]
+    },
+    {
+      "id": "orbit/company-facilities",
+      "title": "Facilities and regional safety",
+      "behavior": "Administrators accept published, activated facility instances. Facility records supply product, line, licence, expires, interval_days, qualification, region, response, report and cost. The requires_credential edge identifies the accepted credential type. Independent activation of an operator record supplies operator, qualification, region and expires.",
+      "acceptance": [
+        "A booking covers a half-open interval. Production on the governed line and product rechecks the personal operator, credential, active publication, licence and servicing deadline under a transaction guard.",
+        "Hazards isolate the asset and identify affected batches. Repair alone cannot restart work. Record a qualified independent test and first article. Keep regional filing pending without official evidence.",
+        "Custody transfer requires an offer and acceptance. Disposal retains costs, residual value, destination and separate erasure and licence recovery references."
+      ]
+    },
+    {
       "id": "orbit/employee-skill-check",
       "title": "Check a pinned Ornn package for one employee",
       "behavior": "checkEmployeeSkill compares a supplied offline manifest and package bytes for the current published profile. Company administrators see the same comparison through either identity path.",

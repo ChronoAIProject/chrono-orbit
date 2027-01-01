@@ -1,3 +1,4 @@
+import { plantAction, operations, pendingPlant } from './operations.ts'
 import { pendingPurchase, procurement, bidRequest, PurchaseRejected } from './procurement.ts'
 import { capacityRecovery, readCapacity, scheduleCapacity } from './capacity.ts'
 import { checkSkill, readManifest } from './skills.ts'
@@ -16,6 +17,37 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { bindingReceipt, companyOpening, listCompanies, pendingBinding, pendingKey, readCompany, readCompanyService } from './companies.ts'
 import { languageLocation, resolveRoute } from './locale.ts'
+
+test('operations preserve critical order, original requests and scoped readback after response loss', async () => {
+  const form = new FormData()
+  form.set('steps', 'press，cut')
+  form.set('critical', 'press')
+  form.set('product', 'paper')
+  form.set('material', 'pulp')
+  const change = plantAction('route', form)
+  assert.deepEqual(change.steps, ['press', 'cut'])
+  assert.deepEqual(change.critical, ['press'])
+  assert.throws(() => plantAction('inspect', form))
+  const input = { issuer, subject, organizationId: a, requestId, expectedRevision: 0, change }
+  const records = new Map<string, string>()
+  const storage = { getItem: (k: string) => records.get(k) ?? null, setItem: (k: string, v: string) => records.set(k, v), removeItem: (k: string) => records.delete(k) }
+  const saved = pendingPlant(data, storage)
+  saved.save(input)
+  assert.equal(pendingPlant({ ...data, organizationId: b }, storage).read(), undefined)
+  assert.throws(() => saved.save({ ...input, requestId: b }))
+  const receipt = { input, revision: 1, at: 10 }
+  const view = { issuer, subject, organizationId: a, notices: [], facilities: { cards: [], incidents: [] }, balances: [], stock: { units: [], waybills: [] }, production: { routes: [], batches: [], substitutions: [], stops: [] }, history: [receipt], revision: 1 }
+  await assert.rejects(operations(data, signal, input, async () => { throw new Error('offline') }))
+  for (const wrong of [{ ...view, organizationId: b }, { ...view, subject: b }, { ...view, history: [] }]) {
+    await assert.rejects(operations(data, signal, undefined, async () => Response.json(wrong)))
+  }
+  assert.deepEqual(await operations(data, signal, saved.read(), async (url, init) => {
+    assert.equal(url, '/api/v1/companies/' + a + '/operations')
+    return Response.json(init?.method === 'POST' ? receipt : view)
+  }), view)
+  saved.clear(input)
+  assert.equal(saved.read(), undefined)
+})
 
 const issuer = 'https://id.example'
 const subject = '1fc763a7-fb00-4856-80e5-6cc0701b98f3'
@@ -718,4 +750,29 @@ test('procurement preserves quote versions and never drops an uncertain command 
   assert.deepEqual(await procurement(data, signal, restore().read(), get(confirmed)), confirmed)
   restore().clear(input)
   assert.equal(restore().read(), undefined)
+})
+
+test('inventory keeps each serial and the original waybill and distinguishes zero counts', () => {
+  const form = new FormData()
+  form.set('serials', '001，002')
+  form.set('until', '2031-01-01T00:00')
+  assert.deepEqual(plantAction('intake', form).serials, ['001', '002'])
+  form.set('observed', '0')
+  assert.equal(plantAction('count', form).observed, 0)
+  for (const [k,v] of Object.entries({ waybill: 'W1', serial: '001', order: 'O1', record: 'proof' })) form.set(k,v)
+  assert.deepEqual(plantAction('trace', form), { kind: 'trace', waybill: 'W1', serial: '001', order: 'O1', record: 'proof' })
+})
+
+test('facility bookings use UTC and personal retest defaults to failed', () => {
+  const form = new FormData()
+  form.set('start', '2030-01-01T00:00')
+  form.set('end', '2030-01-01T01:00')
+  form.set('asset', 'original')
+  form.set('credential', 'certificate')
+  const slot = plantAction('book', form)
+  assert.equal(slot.start, Date.UTC(2030, 0, 1) / 1000)
+  assert.equal(slot.end, Date.UTC(2030, 0, 1, 1) / 1000)
+  assert.equal(plantAction('checkAsset', form).passed, false)
+  form.set('passed', 'on')
+  assert.equal(plantAction('checkAsset', form).passed, true)
 })

@@ -10,6 +10,31 @@ use axum::extract::rejection::JsonRejection;
 use mongodb::bson;
 use ring::digest::{digest, SHA256};
 
+// verus-boundary 380491c37ee2e7ef8a4e26a65f71c65cf0d34cf7dd18346d02cb5dd521508607 Match the immutable batch instruction and workflow step before reusing the same live personal delivery check as the reviewed-work view. No summary or metering data enters the manufacturing book.
+pub(super) async fn production_work(
+    app: &App,
+    account: &CompanyAccount,
+    m: &CompanyMember,
+    key: &str,
+    brief: &str,
+    step: &str,
+) -> Result<(String, String, String)> {
+    let guild = Guild::personal(app, account)?;
+    let row = app
+        .store
+        .dispatches()
+        .await?
+        .clone_with_type::<Intent>()
+        .find_one(doc! {"_id":pk(m,key)})
+        .await?
+        .ok_or(MISSING)?;
+    if row.job.step != step || row.job.values.get("brief").is_none_or(|s| s != brief) {
+        return Err(CHANGED);
+    }
+    let Json(r) = verified_delivery(&guild, m, &row, key.to_owned()).await?;
+    Ok((r.ticket, r.approval, r.result_digest))
+}
+
 const CHANGED: ApiError = ApiError(StatusCode::CONFLICT, "dispatch_changed");
 const UNKNOWN: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "dispatch_unconfirmed");
 
