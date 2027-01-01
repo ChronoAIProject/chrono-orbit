@@ -3,6 +3,7 @@
   "studioViews": "Views",
   "studioConfigure": "Edit definition",
   "studioEmpty": "No published views yet",
+  "studioMissingRecord": "This record is unavailable in the current views. Choose another view or open a record from message history.",
   "studioNoRows": "There are no records in this view yet.",
   "studioMapHint": "Chart links do not grant service or claim access. Receipts identify the actual worker.",
   "studioNoRole": "Role absent from the current chart",

@@ -299,7 +299,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       {studioActive &&
         <StudioPanel key={published?.revision ?? 'none'} data={data} subject={subject} published={published}
           locked={locked} t={t} write={write} navigate={setTab}
-          company={company} queue={queue} initialView={new URLSearchParams(location.search).get('view') ?? ''}
+          company={company} queue={queue} initialView={new URLSearchParams(location.search).get('view') ?? ''} initialHash={location.hash}
           chart={company === null ? null : chart} chartCopy={messages(locale, 'companies')}
           recordForm={key => published && <RecordForm key={key + ':' + data.revision} version={published} only={key}
             data={data} t={t} locked={locked} write={write} />}

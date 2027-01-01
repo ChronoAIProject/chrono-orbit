@@ -3,6 +3,7 @@
   "studioViews": "业务视图",
   "studioConfigure": "编辑定义",
   "studioEmpty": "暂无已发布的视图",
+  "studioMissingRecord": "当前可见的视图中找不到这条记录。请重新选择视图，或从消息流转打开原件。",
   "studioNoRows": "这里还没有可查看的记录。",
   "studioMapHint": "图中关系不授予服务或领取权限。经办人按实际回执确认。",
   "studioNoRole": "当前图中未找到岗位",

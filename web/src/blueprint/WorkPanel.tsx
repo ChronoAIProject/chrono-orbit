@@ -284,20 +284,33 @@ function DeliveryPanel({company, ticket, run, view, t, chartCopy}: Omit<HistoryP
   </>
 }
 
-export function StudioPanel({data, company, queue, initialView, subject, published, companyHref, locked, t, write, navigate, recordForm, chart, chartCopy}:
-  Props & {initialView?: string; company?: CompanyDetail | null; queue?: Queue | null; chart: ChartView | null | undefined; chartCopy: Record<string, string>; recordForm: (object: string) => React.ReactNode}) {
-  const [selected, setSelection] = useState(initialView ?? '')
-  function select(key: string) {
-    setSelection(key)
+export function StudioPanel({data, company, queue, initialView, initialHash, subject, published, companyHref, locked, t, write, navigate, recordForm, chart, chartCopy}:
+  Props & {initialView?: string; initialHash?: string; company?: CompanyDetail | null; queue?: Queue | null; chart: ChartView | null | undefined; chartCopy: Record<string, string>; recordForm: (object: string) => React.ReactNode}) {
+  const [selection, setSelection] = useState({key: initialView ?? '', hash: initialHash ?? ''})
+  const content = useRef<HTMLDivElement>(null)
+  function select(key: string, hash = '') {
     const url = new URL(location.href)
-    url.searchParams.set('view',key)
-    url.hash = ''
+    url.searchParams.set('view', key)
+    url.hash = hash
     history.replaceState(history.state, '', url)
+    setSelection({key, hash})
   }
   const [node, highlight] = useState('')
   const map = useRef<HTMLDetailsElement>(null)
   const views = studioViews(data, subject)
-  const view = views.find(v => v.key === selected) ?? views[0]
+  const exact = selection.hash.startsWith('#record-')
+  const view = views.find(v => v.key === selection.key) ?? (exact ? undefined : views[0])
+  const recordId = (v: StudioView, id: string) => 'record-' + v.version + '-' + id
+  const missingRecord = exact && view?.rows.filter(r => '#' + recordId(view, r.id) === selection.hash).length !== 1
+  // A journal link may point inside a view that has not mounted yet. Focus only
+  // a single matching row in the requested publication, including on reload.
+  useEffect(() => {
+    if (!exact || missingRecord || location.hash !== selection.hash) return
+    const row = document.getElementById(selection.hash.slice(1))
+    if (!row || !content.current?.contains(row)) return
+    row.focus({preventScroll: true})
+    row.scrollIntoView({block: 'center', inline: 'nearest'})
+  }, [selection, exact, missingRecord])
   const mine = data.workflows.runs.filter(r => r.author === subject && r.work).reverse()
   const layout = view && studioLayout(view)
   const configured = published?.definition.handoffs != null
@@ -316,7 +329,18 @@ export function StudioPanel({data, company, queue, initialView, subject, publish
   }
   const name = (id: string) => current?.nodes.find(n => n.id === id)?.label ?? id
   const movement = (status: string) => status === 'failed' ? t.studioFailed : t['studioStatus_' + status] ?? status
-  const byKey = (key: string) => published?.definition.objects.find(o => o.key === key)?.label ?? key
+  function recordLink(v: StudioView, id: string, label: string) {
+    if (!company || company.subject !== subject || v.rows.filter(r => r.id === id).length !== 1 ||
+        (queue && (queue.issuer !== company.issuer || queue.organizationId !== company.organizationId ||
+          queue.subject !== subject))) return null
+    const query = new URLSearchParams({studio:'1', organization:company.organizationId, view:v.key})
+    const hash = '#' + recordId(v, id)
+    return <a className="bp-record-link" href={'?' + query + hash} onClick={e => {
+      if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return
+      e.preventDefault()
+      select(v.key, hash)
+    }}>{label} · {v.object.label} · {v.key} · {id.slice(-6)} <ArrowUpRight size={14}/></a>
+  }
   return <div className="bp-studio">
     <nav aria-label={t.studioViews}>
       <h2><Layers3 size={17} />{t.studioViews}</h2>
@@ -325,7 +349,7 @@ export function StudioPanel({data, company, queue, initialView, subject, publish
       </button>)}
       <button disabled={locked} onClick={() => navigate('model')}>{t.studioConfigure} <ArrowUpRight size={16}/></button>
     </nav>
-    <div className="bp-studio-content">
+    <div className="bp-studio-content" ref={content}>
       <details className="bp-studio-chart" ref={map} onToggle={event => {
         if (event.target === event.currentTarget && !event.currentTarget.open) highlight('')
       }}>
@@ -335,7 +359,8 @@ export function StudioPanel({data, company, queue, initialView, subject, publish
           <ChartMap chart={current} t={chartCopy} selected={node} select={highlight} />
         </> : <p>{chart === undefined ? t.loading : chart === null ? chartCopy.chartUnknown : chartCopy.chartNone}</p>}
       </details>
-      {!view ? <section><h2>{t.studioEmpty}</h2><p>{t.workNeed_model}</p>
+      {missingRecord ? <p role="status" className="bp-problems">{t.studioMissingRecord}</p> :
+        !view ? <section><h2>{t.studioEmpty}</h2><p>{t.workNeed_model}</p>
         <button className="primary-button" disabled={locked} onClick={() => navigate('model')}>{t.model} <ArrowRight size={16}/></button></section>
       : <section key={view.key}>
         <header><div><small>{view.key} · v{view.version}</small><h2>{view.object.label}</h2></div>
@@ -366,15 +391,16 @@ export function StudioPanel({data, company, queue, initialView, subject, publish
             <table><thead><tr><th>{t.workRecord}</th>
               {layout.slots.map(({field}) => <th key={field.key} scope="col">{field.label}</th>)}
             </tr></thead><tbody>
-              {view.rows.slice().reverse().map(row => row.values && <tr key={row.id}>
-                <th scope="row"><a href={'#record-' + row.id}>{row.id.slice(-6)} ↘</a></th>
+              {view.rows.slice().reverse().map(row => row.values && <tr key={row.id} id={recordId(view, row.id)} tabIndex={-1}>
+                <th scope="row"><a href={'#actions-' + row.id}>{row.id.slice(-6)} ↘</a></th>
                 {layout.slots.map(({field}) => <td key={field.key}>{formatField(row.values?.[field.key])}</td>)}
               </tr>)}
             </tbody></table>
           </div>}
         {view.rows.slice().reverse().map(row => {
           const ticket = row.origin && studioTicket(row.origin, queue, company)
-          return <article key={row.id} id={'record-' + row.id}>
+          const anchor = row.values && layout?.kind === 'Table' ? 'actions-' + row.id : recordId(view, row.id)
+          return <article key={row.id} id={anchor} tabIndex={-1}>
             <header><code>{row.id}</code><strong>{row.origin ? t.workArtifact : row.state}</strong></header>
             {row.origin && row.origin.work?.artifact && <>
               <p>{row.origin.flow} · {name(row.origin.work.artifact.holder)} → {name(row.origin.work.artifact.reviewer)}</p>
@@ -414,7 +440,8 @@ export function StudioPanel({data, company, queue, initialView, subject, publish
         const step = flow?.graph.nodes.find(n => n.key === flow.graph.entry)
         const source = mine.find(r => r.work?.artifact?.id === request.source)
         const title = data.versions.find(v => v.revision === request.version)?.definition.objects.find(o => o.key === request.output)?.label
-        const targets = views.filter(v => v.rows.some(r => r.origin === run))
+        const input = views.find(v => v.key === request.view && v.version === request.version)
+        const targets = views.filter(v => v.version === request.version && v.rows.some(r => r.origin === run))
         const ticket = studioTicket(run, queue, company)
         const linked = artifact ? mine.filter(r => r.work?.request.source === artifact.id && r.work.request.version === request.version) : []
         return <article key={run.id} id={'work-' + run.id}>
@@ -453,7 +480,8 @@ export function StudioPanel({data, company, queue, initialView, subject, publish
               <code>{artifact.id}</code>
             </>}
           </details>
-          {targets.map(v => <button key={v.key} onClick={() => select(v.key)}>{byKey(request.output)} · {v.key}<ArrowRight size={14}/></button>)}
+          {input && recordLink(input, request.source, t.workInput)}
+          {artifact && targets.map(v => <div key={v.key}>{recordLink(v, artifact.id, t.workArtifact)}</div>)}
         </article>
       })}
     </aside>

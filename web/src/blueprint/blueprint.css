@@ -108,7 +108,9 @@
 .bp-studio summary:hover { text-decoration:underline; }
 .bp-studio :is(article, .bp-entry, .bp-studio-route) { margin:14px 0; padding:16px; border:1px solid var(--line); border-radius:12px; background:var(--panel); }
 .bp-studio details.bp-entry { display:block; }
-.bp-studio article:target { outline:2px solid var(--text-accent); scroll-margin-block:96px; }
+.bp-studio :is(article, tr):is(:target, :focus) { outline:2px solid var(--text-accent); outline-offset:-2px; scroll-margin-block:96px; }
+.bp-studio tr:is(:target, :focus) td { background:color-mix(in srgb,var(--text-accent) 8%,var(--panel)); }
+.bp-studio .bp-record-link { display:flex; gap:4px; align-items:center; margin-top:6px; padding-block:5px; color:var(--text-accent); overflow-wrap:anywhere; }
 .bp-studio .bp-studio-route { border-inline-start:3px solid var(--text-accent); }
 .bp-studio :is(aside, .bp-studio-route) p { font-size:13px; margin:6px 0; }
 .bp-studio aside article { font-size:13px; padding-inline:13px; }
