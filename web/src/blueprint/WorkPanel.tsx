@@ -411,12 +411,14 @@ function Activity({runs, t}: {runs: FlowRun[]; t: Labels}) {
   }
   const peak = Math.max(1, ...bins.map(x => x.count))
   const clock = (at: number) => new Date(at*1000).toTimeString().slice(0,5)
+  const day = (at: number) => new Date(at*1000).toLocaleDateString()
+  const first = day(bins[0].at), last = day(end-1)
   return <div className="desk-activity">
     <header><h2>{t.deskTrend}</h2>{!!stamps.length &&
-      <small>{new Date((end-1)*1000).toLocaleDateString()} · {t.deskInterval}</small>}</header>
+      <small>{first === last ? last : first + ' – ' + last} · {t.deskInterval}</small>}</header>
     <div className="desk-plot">
       {!stamps.length ? <span>{t.deskNoData}</span> : bins.map(({at,count}) =>
-        <div key={at} title={clock(at) + ' – ' + clock(at+bucket) + ' · ' + count}>
+        <div key={at} title={day(at) + ' ' + clock(at) + ' – ' + clock(at+bucket) + ' · ' + count}>
           <i style={{height: (count/peak*77)+'%'}}>{count > 0 && <b>{count}</b>}</i>
           <small>{clock(at)}</small>
         </div>)}
@@ -645,7 +647,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     && typeof origin.row.values?.[f.key] === 'string')
   const preview = firstField && !origin?.row.origin && company?.subject === subject &&
     (!queue || (company.issuer === queue.issuer && company.organizationId === queue.organizationId && queue.subject === subject))
-    ? String(origin?.row.values?.[firstField.key]).split('\n')[0] : ''
+    ? String(origin?.row.values?.[firstField.key]).trim().split(/\r?\n/, 2).join(' ') : ''
   const [jump, setJump] = useState('')
   useEffect(() => {
     if (!jump) return
