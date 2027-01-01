@@ -2,25 +2,32 @@ import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, ListChecks } from 'lucide-react'
 import { CompanyError } from './companies'
 import type { CompanyDetail } from './companies'
-import { dispatches } from './dispatch'
-import type { Operation, Queue } from './dispatch'
+import { dispatches, readDelivery } from './dispatch'
+import type { Delivery, Operation, Queue } from './dispatch'
 
 type Props = { company: CompanyDetail; t: Record<string, string>; reload: () => void }
 
 export function DispatchPanel({ company, t, reload }: Props) {
   const [queue, setQueue] = useState<Queue>()
+  const [delivery, setDelivery] = useState<Delivery>()
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const active = useRef<AbortController | null>(null)
   useEffect(() => () => active.current?.abort(), [])
 
-  async function load(op?: Operation) {
+  async function load(op?: Operation, ticket?: Queue['tickets'][number]) {
     if (active.current) return
     const controller = new AbortController()
     active.current = controller
     setBusy(true)
     setNotice('')
+    setDelivery(undefined)
     try {
+      if (ticket) {
+        const report = await readDelivery(company, ticket, controller.signal)
+        if (!controller.signal.aborted) setDelivery(report)
+        return
+      }
       const next = await dispatches(company, controller.signal, op)
       if (!controller.signal.aborted) setQueue(next)
     } catch (error) {
@@ -80,6 +87,24 @@ export function DispatchPanel({ company, t, reload }: Props) {
             {row.approval && <div><dt>{t.dispatchApproval}</dt><dd>{row.approval} · <code>{row.resultDigest}</code></dd></div>}
             {row.receipt && <div><dt>{t.dispatchReceipt}</dt><dd>{row.receipt.instance} · #{row.receipt.revision}</dd></div>}
           </dl>
+          {row.receipt && row.approval && <button className="company-link" disabled={busy}
+            onClick={() => delivery?.key === key ? setDelivery(undefined) : void load(undefined, row)}>
+            {delivery?.key === key ? t.dispatchHide : t.dispatchReadDelivery}
+          </button>}
+          {delivery?.key === key && <section className="dispatch-delivery">
+            <p>{t.dispatchCostPending} · {t.dispatchUnpriced} {delivery.runsOfUnknownCost ?? '—'}</p>
+            {delivery.submissions.map(s => <section key={s.run}>
+              <h4>#{s.fence} · {s.verdict === 'approve' ? t.dispatchApproved : t.dispatchReturned}</h4>
+              <p>{s.summary}</p>
+              <dl>
+                <div><dt>{t.dispatchAuthor}</dt><dd>{s.holder} · {s.run}</dd></div>
+                <div><dt>{t.dispatchReviewer}</dt><dd>{s.reviewer} · {s.review}</dd></div>
+                {s.feedback && <div><dt>{t.dispatchFeedback}</dt><dd>{s.feedback}</dd></div>}
+                <div><dt>{t.dispatchTokens}</dt><dd>{s.inputTokens ?? '—'} / {s.outputTokens ?? '—'}</dd></div>
+                <div><dt>{t.dispatchCostSource}</dt><dd>{s.spendSource} · {s.spendMicros ?? '—'}</dd></div>
+              </dl>
+            </section>)}
+          </section>}
           {!row.receipt && <div className="company-actions">
             {author && !row.ticket && <button className="company-link" disabled={busy} onClick={() => send('create')}>{t.repeat}</button>}
             {author && row.status === 'backlog' && <button className="primary-button" disabled={busy} onClick={() => send('start')}>{t.dispatchStart}</button>}

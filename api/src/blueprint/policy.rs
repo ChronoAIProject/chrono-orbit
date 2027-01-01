@@ -797,3 +797,169 @@ pub fn agenda_escalate(open: bool, already: bool, due: u64, now: u64) -> bool {
 pub fn agenda_job(active: bool, permitted: bool, deadline: bool, dispatch: bool) -> bool {
     active && permitted && deadline && dispatch
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (member && (founder || party))))]
+pub fn governance_access(member: bool, founder: bool, party: bool) -> bool {
+    member && (founder || party)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (settled && current && ((first && creator) || (!first && designated)))))]
+pub fn constitution_authority(
+    first: bool,
+    creator: bool,
+    designated: bool,
+    current: bool,
+    settled: bool,
+) -> bool {
+    settled && current && ((first && creator) || (!first && designated))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (purpose && law && independent && holdings && bodies && amendment)))]
+pub fn charter_terms(
+    purpose: bool,
+    law: bool,
+    independent: bool,
+    holdings: bool,
+    bodies: bool,
+    amendment: bool,
+) -> bool {
+    purpose && law && independent && holdings && bodies && amendment
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (size>0 && size<=256 && size==unique && quorum>0 && quorum as usize<=size && numerator>0 && numerator<=denominator && eligible)))]
+pub fn assembly_rule(
+    size: usize,
+    unique: usize,
+    quorum: u32,
+    numerator: u32,
+    denominator: u32,
+    eligible: bool,
+) -> bool {
+    size > 0
+        && size <= 256
+        && size == unique
+        && quorum > 0
+        && quorum as usize <= size
+        && numerator > 0
+        && numerator <= denominator
+        && eligible
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == ((!written || allowed) && opens>=now && opens as int - now as int >= notice as int && closes>opens && closes<=253402300799)))]
+pub fn notice_period(
+    now: u64,
+    notice: u32,
+    opens: u64,
+    closes: u64,
+    written: bool,
+    allowed: bool,
+) -> bool {
+    (!written || allowed)
+        && opens >= now
+        && opens - now >= notice as u64
+        && closes > opens
+        && closes <= 253402300799
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (allowed && owner && free && unique && before && valid)))]
+pub fn proxy_grant(
+    allowed: bool,
+    owner: bool,
+    free: bool,
+    unique: bool,
+    before: bool,
+    valid: bool,
+) -> bool {
+    allowed && owner && free && unique && before && valid
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (opens<=now && now<closes && eligible)))]
+pub fn ballot_open(now: u64, opens: u64, closes: u64, eligible: bool) -> bool {
+    opens <= now && now < closes && eligible
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (quorum && sufficient && majority && !veto && (!unanimous || complete))))]
+pub fn assembly_pass(
+    quorum: bool,
+    sufficient: bool,
+    majority: bool,
+    veto: bool,
+    unanimous: bool,
+    complete: bool,
+) -> bool {
+    quorum && sufficient && majority && !veto && (!unanimous || complete)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (authorized && settled && current && reviewed && !concluded && timely)))]
+pub fn resolution_ready(
+    authorized: bool,
+    settled: bool,
+    current: bool,
+    reviewed: bool,
+    concluded: bool,
+    timely: bool,
+) -> bool {
+    authorized && settled && current && reviewed && !concluded && timely
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (valid && amount>0 && ((issued && after as int == before as int + amount as int) || (!issued && before == after)))))]
+pub fn capital_update(valid: bool, issued: bool, before: u32, after: u32, amount: u32) -> bool {
+    valid
+        && amount > 0
+        && ((issued && after as u64 == before as u64 + amount as u64)
+            || (!issued && before == after))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (assigned && passed && vacant && evidence)))]
+pub fn report_once(assigned: bool, passed: bool, vacant: bool, evidence: bool) -> bool {
+    assigned && passed && vacant && evidence
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (yes as int * denominator as int >= total as int * numerator as int)))]
+pub fn voting_threshold(yes: u32, total: u32, numerator: u32, denominator: u32) -> bool {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(yes as int * denominator as int <= u64::MAX as int) by(nonlinear_arith)
+            requires yes <= u32::MAX, denominator <= u32::MAX;
+        assert(total as int * numerator as int <= u64::MAX as int) by(nonlinear_arith)
+            requires total <= u32::MAX, numerator <= u32::MAX;
+    }
+    yes as u64 * denominator as u64 >= total as u64 * numerator as u64
+}
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (different && lower>=upper && (lower>=2 || same_body))))]
+pub fn constitutional_limit(different: bool, upper: u8, lower: u8, same_body: bool) -> bool {
+    different && lower >= upper && (lower >= 2 || same_body)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (!withdrawn && ((report && resolved) || (!report && !resolved && latest)))))]
+pub fn motion_current(withdrawn: bool, resolved: bool, latest: bool, report: bool) -> bool {
+    !withdrawn && ((report && resolved) || (!report && !resolved && latest))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (unique && eligible && ((direct && recusal) || (!conflicted && !recusal && (direct || delegated))))))]
+pub fn voter_eligible(
+    unique: bool,
+    eligible: bool,
+    conflicted: bool,
+    recusal: bool,
+    direct: bool,
+    delegated: bool,
+) -> bool {
+    unique
+        && eligible
+        && ((direct && recusal) || (!conflicted && !recusal && (direct || delegated)))
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (same_jurisdiction && same_reviewer && complete)))]
+pub fn statute_preserved(same_jurisdiction: bool, same_reviewer: bool, complete: bool) -> bool {
+    same_jurisdiction && same_reviewer && complete
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (published<=effective && effective<=at)))]
+pub fn valid_edition(published: u64, effective: u64, at: u64) -> bool {
+    published <= effective && effective <= at
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (opens<=now && now as int<=closes as int+grace as int)))]
+pub fn governance_count_time(opens: u64, closes: u64, now: u64, grace: u32) -> bool {
+    opens <= now && (now <= closes || now - closes <= grace as u64)
+}

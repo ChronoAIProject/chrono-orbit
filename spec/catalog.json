@@ -147,7 +147,8 @@
       "acceptance": [
         "Create one backlog item from a live step and a matched department. Preserve the parent and blockers separately. Persist the workspace, chart version, business key and input before sending. A lost response permits only the original request within the seven-day replay window.",
         "Start the same backlog ticket with its revision after checking the mapping and deadline. Reconcile by reading that ticket, ordered moves and runs. A completed item needs a matching submission and an independent approved review. A gap or an uncertain reply leaves the step pending.",
-        "Record the terminal branch once. Keep customer acceptance as a separate workflow decision. A proxy can read the journal but cannot act as a person or submit a result."
+        "Record the terminal branch once. Keep customer acceptance as a separate workflow decision. A proxy can read the journal but cannot act as a person or submit a result.",
+        "getCompanyDispatchDelivery requires a current personal workspace grant. Match the recorded ticket, revision, run IDs, accepted digest and approval before disclosing submissions in claim order. A return must reference the earlier submission. Show usage and unreported charges separately. Reading does not dispatch, bill or publish."
       ]
     },
     {
@@ -161,13 +162,24 @@
       ]
     },
     {
+      "id": "orbit/company-performance",
+      "title": "Review performance and plan succession",
+      "behavior": "Administrators publish a position period and record attributed manual samples through updateCompanyStaffing. getCompanyStaffing preserves source references, score versions and plans.",
+      "acceptance": [
+        "Count each work ID once. The five success counts measure no rework, timely completion, customer acceptance, safety and cost within the per-item baseline. Multiply each by its percentage weight, sum and multiply by 100, then divide by the unique sample count and round down.",
+        "Weights must total 100. Missing or conflicting evidence, duplicate credit, insufficient samples, out-of-term work and conflicts of interest require review. An independent administrator may reconsider the original score, keeping the previous version and appeal.",
+        "Development awards are non-monetary points with no payment or compute effect. Retests compare the same employee and position. Promotion and succession require a different qualified trial, a fresh vacancy check, current Guild membership and separate onboarding before work."
+      ]
+    },
+    {
       "id": "orbit/company-duty",
       "title": "Schedule duty and reconcile handovers",
       "behavior": "Staffing decisions also cover shifts, leave, substitutes, freezes and handovers. Historical appointments and the original authors remain visible.",
       "acceptance": [
         "Store one IANA time zone per organization workspace. Convert local shift boundaries independently, rejecting nonexistent times and taking the earlier occurrence when a time repeats. Shifts include their start and exclude their end. A substitute needs a separate eligible appointment for the same position.",
         "Once scheduled, an uncovered position returns waiting for a company administrator. A transfer ends only the selected appointment. Suspension and exit block all affected new Orbit staffing routes and employee key checks. Revocation operations remain available.",
-        "Keep a waiting handler for runs, schedules, work, knowledge, credentials, approvals, assets and expenses. Only the designated administrator can personally accept a row. getCompanyHandover reads current Guild assignments, runs, enablement and key counts. Local acceptance does not certify external revocation or financial settlement."
+        "Keep a waiting handler for runs, schedules, work, knowledge, credentials, approvals, assets and expenses. Only the designated administrator can personally accept a row. getCompanyHandover reads current Guild assignments, runs, enablement and key counts. Local acceptance does not certify external revocation or financial settlement.",
+        "After full exit, stopOffers requires the current administrator in person and the observed Guild agent revision. Persist the intent before switching off new offers. Reconcile response loss against the original revision and idempotency key. Existing runs continue."
       ]
     },
     {

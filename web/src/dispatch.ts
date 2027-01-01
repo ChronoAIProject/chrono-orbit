@@ -39,3 +39,27 @@ export async function dispatches(company: CompanyDetail, signal: AbortSignal, op
   }
   return queue
 }
+
+export type Submission = {
+  run: string; fence: number; holder: string; summary: string; review: string
+  reviewer: string; verdict: 'approve' | 'request_changes'; feedback: string | null
+  inputTokens: number | null; outputTokens: number | null; spendSource: string; spendMicros: number | null
+}
+export type Delivery = Pick<Queue, 'issuer' | 'subject' | 'organizationId'> &
+  Pick<Ticket, 'workspaceId' | 'key' | 'ticket' | 'approval' | 'resultDigest'> &
+  { submissions: Submission[]; runsOfUnknownCost: number | null }
+
+export async function readDelivery(company: CompanyDetail, row: Ticket, signal: AbortSignal, request = fetch): Promise<Delivery> {
+  const path = companyPath(company.organizationId) + '/dispatches/' + encodeURIComponent(row.key) + '/delivery'
+  const report: Delivery = await companyCall(path, company.subject, signal, request)
+  if (report?.issuer !== company.issuer || report.subject !== company.subject || report.organizationId !== company.organizationId ||
+      report.key !== row.key || report.workspaceId !== row.workspaceId || !report.ticket || report.ticket !== row.ticket ||
+      !row.approval || report.approval !== row.approval || !row.resultDigest || report.resultDigest !== row.resultDigest ||
+      !Array.isArray(report.submissions) || report.submissions.at(-1)?.review !== row.approval ||
+      report.submissions.some((s, i, all) => !s?.summary || !s.holder || !s.reviewer || s.holder === s.reviewer ||
+        !row.runs.includes(s.run) || !s.review || !Number.isSafeInteger(s.fence) || s.fence <= (all[i-1]?.fence ?? 0) ||
+        s.verdict !== (i === all.length - 1 ? 'approve' : 'request_changes'))) {
+    throw new CompanyError(503, 'dispatch_unconfirmed')
+  }
+  return report
+}

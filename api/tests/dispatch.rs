@@ -150,7 +150,7 @@ fn board(state: Arc<Mutex<Evidence>>) -> Router {
     }))
     .route(&format!("{one}/runs"),get(move ||async move{
         let s=runs.lock().unwrap();
-        let items=if s.item["status"]=="completed"{vec![json!({"work_item_id":ITEM,"id":"run_1","holder":{"id":"worker"},"fence":1,"state":"submitted","result":s.item["result"]})]}else{vec![]};
+        let items=if s.item["status"]=="completed"{vec![json!({"work_item_id":ITEM,"id":"run_1","holder":{"id":"worker","type":"agent"},"usage":{"input_tokens":87,"output_tokens":37,"spend_micros":0},"spend_source":"unknown","fence":1,"state":"submitted","result":s.item["result"]})]}else{vec![]};
         Json(json!({"items":items}))
     }))
     .route("/v1/workspaces/{workspace}/asks",get(move |axum::extract::Query(query):axum::extract::Query<HashMap<String,String>>|async move{
@@ -158,7 +158,7 @@ fn board(state: Arc<Mutex<Evidence>>) -> Router {
         assert_eq!(query["work_item_id"],ITEM);
         let items=state.lock().unwrap().review.map(|by|json!({"id":"ask_1","work_item_id":ITEM,"state":"answered",
         "body":{"kind":"review","round":1,"run_id":"run_1"},"answer":{"kind":"review","verdict":"approve"},
-        "answered_by":{"id":by},"answered_at":"2026-12-01T12:00:00Z"})).into_iter().collect::<Vec<_>>();
+        "answered_by":{"id":by,"type":"member"},"answered_at":"2026-12-01T12:00:00Z"})).into_iter().collect::<Vec<_>>();
         Json(json!({"items":items}))
     }))
 }
@@ -257,5 +257,62 @@ async fn lost_guild_responses_use_one_key_and_require_intact_independent_review(
     let q = expect(&app, M::GET, &path, &delegated(), Value::Null, 200).await;
     assert_eq!(q["pending"], json!([]));
     assert_eq!(q["tickets"], json!([done]));
+    let readback = format!("{path}/{}/delivery", done["key"].as_str().unwrap());
+    expect(&app, M::GET, &readback, &delegated(), Value::Null, 403).await;
+    expect(&app, M::GET, &readback, &HeaderMap::new(), Value::Null, 401).await;
+    let result = expect(&app, M::GET, &readback, &h, Value::Null, 200).await;
+    assert_eq!(result["ticket"], ITEM);
+    assert_eq!(result["resultDigest"], done["resultDigest"]);
+    assert_eq!(result["submissions"][0]["summary"], "reviewed");
+    assert_eq!(result["submissions"][0]["holder"], "worker");
+    assert_eq!(result["submissions"][0]["inputTokens"], 87);
+    assert_eq!(result["submissions"][0]["outputTokens"], 37);
+    assert_eq!(result["submissions"][0]["reviewer"], "lead");
+    assert_eq!(result["submissions"][0]["verdict"], "approve");
+    assert!(result["submissions"][0]["spendMicros"].is_null());
+    state.lock().unwrap().item["result"]["summary"] = json!("substituted");
+    expect(&app, M::GET, &readback, &h, Value::Null, 409).await;
+    assert_eq!(state.lock().unwrap().starts, 1);
+    assert_eq!(expect(&app, M::GET, &path, &h, Value::Null, 200).await, q);
     app.store.db.drop().await.unwrap();
+}
+
+#[test]
+fn reporting_distinguishes_missing_cost_from_a_confirmed_zero_and_requires_ordered_reviews() {
+    assert_eq!(rules::reported_micros(false, Some(0)), None);
+    assert_eq!(rules::reported_micros(true, None), None);
+    assert_eq!(rules::reported_micros(true, Some(0)), Some(0));
+    assert_eq!(
+        rules::reported_micros(true, Some(9_007_199_254_740_992)),
+        None
+    );
+    assert!(rules::reviewed_version(
+        0, 1, true, true, false, false, true
+    ));
+    assert!(rules::reviewed_version(1, 2, true, true, true, true, false));
+    for (previous, unique, independent, last, approved, returned) in [
+        (2, true, true, true, true, false),
+        (1, false, true, true, true, false),
+        (1, true, false, true, true, false),
+        (1, true, true, false, true, false),
+        (1, true, true, true, false, true),
+        (1, true, true, true, true, true),
+    ] {
+        assert!(!rules::reviewed_version(
+            previous,
+            2,
+            unique,
+            independent,
+            last,
+            approved,
+            returned
+        ));
+    }
+    for mask in 0..32 {
+        let b = |i| mask & (1 << i) != 0;
+        assert_eq!(
+            rules::delivery_match(b(0), b(1), b(2), b(3), b(4)),
+            mask == 31
+        );
+    }
 }

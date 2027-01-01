@@ -250,6 +250,10 @@ async fn nyxid_discovery_describes_proxy_calls() {
         ("/api/v1/companies/{organization}/dispatches", "get"),
         ("/api/v1/companies/{organization}/dispatches", "put"),
         (
+            "/api/v1/companies/{organization}/dispatches/{key}/delivery",
+            "get",
+        ),
+        (
             "/api/v1/companies/{organization}/workspaces/{workspace}/departments/{node}",
             "get",
         ),
@@ -330,6 +334,7 @@ async fn nyxid_discovery_describes_proxy_calls() {
             ("StaffingAction", "costMinor", 1),
             ("DutyOrder", "agentId", 3),
             ("DutyOrder", "guildRevision", 1),
+            ("ReviewOrder", "costMinor", 1),
         ] {
             let variants = &schemas[action]["oneOf"];
             assert_eq!(

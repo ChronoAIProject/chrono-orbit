@@ -615,3 +615,198 @@ pub(super) async fn sync(
     }
     save(&store, &id, &row).await.map(Json)
 }
+
+/// One server-read submission, never supplied by the browser or taken from a cached summary.
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DispatchSubmission {
+    run: String,
+    fence: u64,
+    holder: String,
+    summary: String,
+    review: String,
+    reviewer: String,
+    verdict: String,
+    feedback: Option<String>,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    spend_source: String,
+    spend_micros: Option<u64>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct DispatchDelivery {
+    issuer: String,
+    subject: String,
+    organization_id: String,
+    workspace_id: String,
+    key: String,
+    ticket: String,
+    result_digest: String,
+    approval: String,
+    submissions: Vec<DispatchSubmission>,
+    /// Guild counts some agent reviews as starts in addition to the work runs.
+    runs_of_unknown_cost: Option<u64>,
+}
+
+// verus-boundary c4d03a5f041c2f2a7a1df617b01f56846c78b9841569e185fa9cadf69a5dfc04 Maps scoped, ordered Guild runs and their unique review answers into reviewed_version. Retains separate metering units and labels unknown charges with reported_micros.
+fn submissions(
+    ticket: &str,
+    runs: &[Value],
+    asks: &[Value],
+    approval: &str,
+) -> Result<Vec<DispatchSubmission>> {
+    let mut submitted: Vec<_> = runs.iter().filter(|v| v["state"] == "submitted").collect();
+    submitted.sort_by_key(|v| v["fence"].as_u64());
+    let mut out = Vec::new();
+    let mut previous = 0;
+    let mut seen = std::collections::HashSet::new();
+    for (i, r) in submitted.iter().enumerate() {
+        let id = r["id"].as_str().ok_or(UNKNOWN)?;
+        let fence = r["fence"].as_u64().ok_or(UNKNOWN)?;
+        let holder = r["holder"]["id"].as_str().ok_or(UNKNOWN)?;
+        let mut answers = asks.iter().filter(|a| {
+            a["work_item_id"] == ticket
+                && a["state"] == "answered"
+                && a["body"]["kind"] == "review"
+                && a["body"]["run_id"] == id
+                && a["answer"]["kind"] == "review"
+        });
+        let a = answers.next().ok_or(UNKNOWN)?;
+        let review = a["id"].as_str().ok_or(UNKNOWN)?;
+        let reviewer = a["answered_by"]["id"].as_str().ok_or(UNKNOWN)?;
+        let verdict = a["answer"]["verdict"].as_str().ok_or(UNKNOWN)?;
+        let feedback = a["answer"]["feedback"].as_str().map(str::to_owned);
+        let last = i + 1 == submitted.len();
+        if !policy::reviewed_version(
+            previous,
+            fence,
+            r["work_item_id"] == ticket
+                && seen.insert(id)
+                && seen.insert(review)
+                && answers.next().is_none()
+                && a["answered_at"].is_string()
+                && a["body"]["round"].as_u64().is_some_and(|n| n > 0),
+            !holder.is_empty()
+                && !reviewer.is_empty()
+                && runs
+                    .iter()
+                    .all(|v| v["holder"]["id"].as_str().is_some_and(|h| h != reviewer)),
+            last,
+            verdict == "approve" && review == approval,
+            verdict == "request_changes"
+                && feedback.as_deref().is_some_and(|v| !v.trim().is_empty()),
+        ) {
+            return Err(UNKNOWN);
+        }
+        previous = fence;
+        let usage = &r["usage"];
+        let source = r["spend_source"].as_str().unwrap_or("unknown");
+        out.push(DispatchSubmission {
+            run: id.into(),
+            fence,
+            holder: holder.into(),
+            summary: r["result"]["summary"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or(UNKNOWN)?
+                .into(),
+            review: review.into(),
+            reviewer: reviewer.into(),
+            verdict: verdict.into(),
+            feedback,
+            input_tokens: usage["input_tokens"].as_u64(),
+            output_tokens: usage["output_tokens"].as_u64(),
+            spend_source: source.into(),
+            spend_micros: policy::reported_micros(
+                matches!(source, "reporter" | "holder"),
+                usage["spend_micros"].as_u64(),
+            ),
+        });
+    }
+    Ok(out)
+}
+
+/// Read the original submissions and review of a completed ticket with the current personal Guild grant.
+/// This read never dispatches work, posts usage, bills a customer or changes the workflow.
+#[utoipa::path(get,path="/api/v1/companies/{organization}/dispatches/{key}/delivery",operation_id="getCompanyDispatchDelivery",
+    security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String, Path),("key"=String, Path)),
+    responses((status=200,body=DispatchDelivery),(status=401,description="Sign in"),(status=403,description="Personal administrator required"),(status=404,description="Unavailable"),(status=409,description="No matching completed receipt"),(status=503,description="Missing work or review evidence")))]
+// verus-boundary a81f163b5b2adc1cda078f9d53fdb7ae36e52a7763014dcd3f2818f2be1b1ffc Resolves the exact issuer and organization ledger, fetches the current item, runs and approvals with a personal grant, then applies delivery_match and rechecks access before returning any text.
+pub(super) async fn delivery(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Path((org, key)): Path<(String, String)>,
+) -> Result<Json<DispatchDelivery>> {
+    let (account, role, company) =
+        bound(&app, &headers, &Method::GET, &org, CompanyAction::Manage).await?;
+    let guild = Guild::personal(&app, &account)?;
+    let member = CompanyMember {
+        issuer: account.issuer.clone(),
+        subject: account.subject.clone(),
+        organization_id: org.clone(),
+        role,
+        company,
+    };
+    let row = app
+        .store
+        .dispatches()
+        .await?
+        .clone_with_type::<Intent>()
+        .find_one(doc! {"_id":pk(&member,&key)})
+        .await?
+        .ok_or(MISSING)?;
+    let v = &row.view;
+    let ticket = v.ticket.as_deref().ok_or(CHANGED)?;
+    if v.status != "completed" || v.receipt.is_none() || !work_id(ticket) || key != v.key {
+        return Err(CHANGED);
+    }
+    guild.verify_workspace(&org, &v.workspace_id).await?;
+    let root = format!("/v1/workspaces/{}", v.workspace_id);
+    let path = format!("{root}/work-items/{ticket}");
+    let item: Value = guild.get(&path).await?;
+    row.check(&item)?;
+    let runs = pages(&guild, &format!("{path}/runs")).await?;
+    let asks = pages(
+        &guild,
+        &format!("{root}/asks?state=answered&work_item_id={ticket}"),
+    )
+    .await?;
+    let (approval, hash) = approved(&item, &runs, &asks)?;
+    let mut ids = runs
+        .iter()
+        .map(|r| r["id"].as_str().ok_or(UNKNOWN))
+        .collect::<Result<Vec<_>>>()?;
+    ids.sort_unstable();
+    let mut expected = v.runs.iter().map(String::as_str).collect::<Vec<_>>();
+    expected.sort_unstable();
+    let final_item: Value = guild.get(&path).await?;
+    if !policy::delivery_match(
+        v.receipt.as_ref().and_then(|r| r.instance.as_ref()) == Some(&row.job.run),
+        v.result_digest.as_ref() == Some(&hash),
+        v.approval.as_ref() == Some(&approval),
+        expected == ids && ids.windows(2).all(|pair| pair[0] != pair[1]),
+        item["revision"] == v.revision
+            && final_item["revision"] == v.revision
+            && final_item["id"] == ticket
+            && final_item["result"] == item["result"]
+            && final_item["status"] == "completed",
+    ) {
+        return Err(CHANGED);
+    }
+    let submissions = submissions(ticket, &runs, &asks, &approval)?;
+    guild.verify_workspace(&org, &v.workspace_id).await?;
+    Ok(Json(DispatchDelivery {
+        issuer: member.issuer,
+        subject: member.subject,
+        organization_id: org,
+        workspace_id: v.workspace_id.clone(),
+        key,
+        ticket: ticket.into(),
+        result_digest: hash,
+        approval,
+        submissions,
+        runs_of_unknown_cost: item["usage"]["runs_of_unknown_cost"].as_u64(),
+    }))
+}

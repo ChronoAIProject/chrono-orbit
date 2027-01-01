@@ -427,6 +427,28 @@
             "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
           }
         },
+        "verify_performance": {
+          "operation": "verify.performance",
+          "tool": "verus",
+          "argv": [
+            "--crate-type=lib",
+            "--no-cheating",
+            "--no-external-by-default",
+            "--num-threads",
+            "2",
+            "--output-json",
+            "--compile",
+            "--emit=link=.chrono-harness/state/api/verify.performance.rlib,dep-info=.chrono-harness/state/api/verify.performance.rlib.d",
+            "api/src/performance_policy.rs",
+            "-o",
+            ".chrono-harness/state/api/verify.performance.rlib",
+            "-Zchecksum-hash-algorithm=sha256"
+          ],
+          "output_contract": {
+            "version": "0.2026.12.06.d8ac11a",
+            "commit": "d8ac11accc6e2977d3f2b528d81cca437b47f18f"
+          }
+        },
         "verify_duty": {
           "operation": "verify.duty",
           "tool": "verus",
@@ -495,6 +517,13 @@
           "tool": "sh",
           "argv": [
             "infra/local/blueprint-plan.test.sh"
+          ]
+        },
+        "brief_selftest": {
+          "operation": "test.brief-executor",
+          "tool": "sh",
+          "argv": [
+            "infra/local/brief.test.sh"
           ]
         },
         "execute": {

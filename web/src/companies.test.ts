@@ -1,7 +1,8 @@
+import { readSamples, sampleText } from './performance.ts'
 import { handover, inventory } from './duty.ts'
 import { staffing, staffingRoute, parseSamples, parsePairs } from './staffing.ts'
 import { department, assignments } from './departments.ts'
-import { dispatches } from './dispatch.ts'
+import { dispatches, readDelivery } from './dispatch.ts'
 import { changeKey, employeeKey, keyRequest, parseAccess, pendingEmployeeKey } from './employeeKeys.ts'
 import { profileChange, profileHistory, profileReceipt } from './employeeProfile.ts'
 import { prepareLaunch, launch } from './launch.ts'
@@ -369,7 +370,7 @@ test('a department update fixes the publication, roster, actor and Guild revisio
 test('staff decisions use a fixed workspace, request, revision and exact scope', async () => {
   const ws = employee.workspaceId
   const snapshot = { issuer, subject, organizationId: a, workspaceId: ws, revision: 1, appointments: [],
-    positions: [], trials: [], duty: { zone: null, cases: [], slots: [], suspended: [], departed: [] }, history: [{ receipt: { requestId, revision: 1 } }] }
+    positions: [], trials: [], performance: { results: [], training: [], incentives: [] }, duty: { zone: null, cases: [], slots: [], suspended: [], departed: [] }, history: [{ receipt: { requestId, revision: 1 } }] }
   const cmd = { requestId, expectedRevision: 0, change: { kind: 'resize', position: 'review', seats: 2 } }
   const root = '/api/v1/companies/' + a + '/workspaces/' + ws + '/staffing'
   let writes = 0
@@ -384,7 +385,7 @@ test('staff decisions use a fixed workspace, request, revision and exact scope',
   })
   assert.equal(writes, 1)
   assert.deepEqual(result, snapshot)
-  for (const bad of [{ workspaceId: b }, { organizationId: b }, { subject: b }, { duty: null }, { history: [] }]) {
+  for (const bad of [{ workspaceId: b }, { organizationId: b }, { subject: b }, { duty: null }, { performance: {} }, { history: [] }]) {
     await assert.rejects(staffing(data, ws, signal, cmd, async (_, init) =>
       Response.json(init.method === 'PUT' ? snapshot.history[0].receipt : { ...snapshot, ...bad })), /staffing_unconfirmed/)
   }
@@ -421,4 +422,36 @@ test('handover checks never accept a different case, stale roster or missing ext
   assert.deepEqual(inventory('asset one\nwork ID 2'), [{ category: 'asset', reference: 'one' }, { category: 'work', reference: 'ID 2' }])
   assert.throws(() => inventory('asset'))
   assert.throws(() => inventory('unknown name'))
+})
+
+test('manual samples preserve duplicates and unknowns for the server decision and do not change wall times', () => {
+  const one = 'work-20 | 2027-01-01T00:00:00Z | 0 | 1 | ? | 0 | ? | result-17'
+  const sample = { work: 'work-20', at: 1798761600, rework: false, onTime: true, accepted: null, safe: false, costMinor: null, evidence: 'result-17' }
+  assert.deepEqual(readSamples(one + '\n' + one), [sample, sample])
+  assert.deepEqual(readSamples(sampleText([sample])), [sample])
+  assert.deepEqual(readSamples('  '), [])
+  assert.match(sampleText([{ ...sample, at: Number.MAX_VALUE }]), /invalid UTC/)
+  for (const bad of ['a | b', one.replace('00Z','00'), one.replace(' | 1 |',' | 2 |'), one.replace('? | result-', '2.5 | result-')]) {
+    assert.throws(() => readSamples(bad))
+  }
+})
+
+test('only a scoped and independently approved submission history can be displayed', async () => {
+  const ticket = { workspaceId: 'workspace', key: 'flow-abc-1', chartVersion: 3, ticket: 'ticket', approval: 'review2',
+    resultDigest: 'digest', status: 'completed', runs: ['a','b'], movements: [], departmentId: 'shared', revision: 8, receipt: null }
+  const item = { run: 'a', holder: 'worker', reviewer: 'contact', fence: 1, review: 'review1', verdict: 'request_changes', summary: 'Draft' }
+  const submissions = [item, { ...item, run: 'b', review: 'review2', verdict: 'approve', fence: 2, summary: 'Final' }]
+  const report = { ...data, ...ticket, submissions, runsOfUnknownCost: 3 }
+  const read = (changes = {}) => readDelivery(data, ticket, signal, async (url, init) => {
+    assert.equal(url, '/api/v1/companies/' + a + '/dispatches/flow-abc-1/delivery')
+    assert.equal(init?.method, 'GET')
+    assert.equal(init?.cache, 'no-store')
+    return Response.json({ ...report, ...changes })
+  })
+  assert.deepEqual(await read(), report)
+  for (const changes of [{ organizationId: b }, { subject: b }, { key: 'other' }, { workspaceId: 'another' },
+    { resultDigest: '' }, { approval: 'review1' }, { submissions: [] }, { submissions: submissions.toReversed() },
+    { submissions: [{ ...item, reviewer: 'worker' }, submissions[1]] }]) {
+    await assert.rejects(read(changes), /dispatch_unconfirmed/)
+  }
 })

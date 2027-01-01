@@ -66,3 +66,52 @@ pub fn may_start(backlog: bool, assigned: bool, unchanged: bool, revision: i64) 
 pub fn may_replay(previous: i64, now: i64) -> bool {
     previous >= 0 && previous <= now && now - previous < 604_792
 }
+
+/// For the final approval re-read the precise receipt, including the digest and the run set.
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (recorded && same_digest && same_approval && same_runs && same_revision),
+))]
+pub fn delivery_match(
+    recorded: bool,
+    same_digest: bool,
+    same_approval: bool,
+    same_runs: bool,
+    same_revision: bool,
+) -> bool {
+    recorded && same_digest && same_approval && same_runs && same_revision
+}
+
+/// A missing or unreported cost must stay unknown, even if Guild serializes zero.
+#[cfg_attr(verus_keep_ghost, verus_spec(value => ensures
+    value.is_some() == (reported && micros.is_some() && micros.unwrap() <= 9007199254740991int),
+    value.is_some() ==> value == micros,
+))]
+pub fn reported_micros(reported: bool, micros: Option<u64>) -> Option<u64> {
+    match micros {
+        Some(v) if reported && v <= 9_007_199_254_740_991 => Some(v),
+        _ => None,
+    }
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (previous < fence <= 9007199254740991int && unique && independent && (if last { approved && !revision } else { !approved && revision })),
+))]
+pub fn reviewed_version(
+    previous: u64,
+    fence: u64,
+    unique: bool,
+    independent: bool,
+    last: bool,
+    approved: bool,
+    revision: bool,
+) -> bool {
+    previous < fence
+        && fence <= 9_007_199_254_740_991
+        && unique
+        && independent
+        && if last {
+            approved && !revision
+        } else {
+            !approved && revision
+        }
+}

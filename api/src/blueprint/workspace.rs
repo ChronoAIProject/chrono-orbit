@@ -112,6 +112,8 @@ pub struct Operation {
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 pub struct Workspace {
     #[serde(default)]
+    pub governance: super::governance::Governance,
+    #[serde(default)]
     pub templates: TemplateBook,
     #[serde(default)]
     pub workflows: FlowBook,

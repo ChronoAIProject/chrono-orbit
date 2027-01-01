@@ -5,6 +5,7 @@ import { pageHref } from '../locale'
 import { listCompanies } from '../companies'
 import type { Organization } from '../companies'
 import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, recordInput, sampleDefinition } from './client'
+import { Governance } from './Governance'
 import { Desk, DeskEditor } from './Desk'
 import { Upgrade } from './Upgrade'
 import { Workflow } from './Workflow'
@@ -20,6 +21,9 @@ export function BlueprintPage({ locale, subject, hosted }: Props) {
   const organization = new URLSearchParams(location.search).get('organization')
   if (!subject) return <main className="shell blueprint"><h1>{t.title}</h1>
     <a className="primary-button" href={pageHref(locale, 'account')}>{t.signIn}</a></main>
+  if (organization && new URLSearchParams(location.search).get('governance') === '1') {
+    return <Governance key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
+  }
   if (organization && new URLSearchParams(location.search).get('desk') === '1') {
     return <Desk key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
   }
@@ -47,6 +51,7 @@ function ChooseCompany({ subject, locale, t }: { subject: string; locale: string
       <strong>{org.company?.name}</strong> · <code>{org.organizationId}</code>
       <div className="company-actions">
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&desk=1'}>{t.desk}</a>
+        <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&governance=1'}>{t.governance}</a>
         {org.role === 'admin' && <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId)}>{t.open}</a>}
       </div>
     </li>)}</ul>
@@ -220,6 +225,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   return <>
     <div className="bp-toolbar">
       <span>{t.company} <code>{org}</code></span>
+      <a href={'?organization='+encodeURIComponent(org)+'&governance=1'}>{t.governance}</a>
       {data && <span>{t.published} <b>{data.published ? 'v' + data.published : t.none}</b></span>}
       <button type="button" disabled={busy || !!waiting} onClick={() => setRetry(n => n + 1)}><RotateCw size={14} />{t.reload}</button>
     </div>
