@@ -1,8 +1,9 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { chartLevels } from './chart'
-import type { Chart } from './chart'
+import type { Chart, StructureChange } from './chart'
 
-export function ChartMap({ chart, t, selected, select }: {
+export function ChartMap({ chart, t, selected, select, changes }: {
+  changes?: StructureChange[]
   chart: Chart; t: Record<string, string>; selected?: string; select?: (id: string) => void
 }) {
   const marker = useId()
@@ -46,6 +47,9 @@ export function ChartMap({ chart, t, selected, select }: {
     inputs.sort((u,v) => (points.get(u.source)?.x ?? 0) - (points.get(v.source)?.x ?? 0))
     inputs.forEach((edge,i) => ports.set(edge.id,(cell-48)*((i+.5)/inputs.length-.5)))
   }
+  const changed = new Set(changes?.flatMap(c => c.type === 'edge' && c.after ? [c.after.id] : []))
+  const marked = new Set(changes?.flatMap(c => !c.after ? [] :
+    'source' in c.after ? [c.after.source] : [c.after.id]))
   const connections = chart.edges.filter(e => e.source === id || e.target === id)
   return <section className="org-map" aria-label={t.chartMap}>
     <div className="org-scroll" ref={viewport} tabIndex={0} aria-label={t.chartSelection}>
@@ -66,7 +70,7 @@ export function ChartMap({ chart, t, selected, select }: {
               : b.y > a.y
                 ? `M${a.x} ${a.y+34} V${a.y+52} H${side} V${b.y-52} H${end} V${b.y-38}`
                 : `M${a.x+22} ${a.y-34} V${a.y-43} H${side} V${b.y-46} H${end} V${b.y-38}`
-            return <path d={path} key={e.id} markerEnd={'url(#' + marker + ')'} fill="none" stroke="currentColor"
+            return <path d={path} data-changed={changed.has(e.id) || undefined} key={e.id} markerEnd={'url(#' + marker + ')'} fill="none" stroke="currentColor"
               strokeWidth={id && (e.source === id || e.target === id) ? 2.3 : 1.6}
               opacity={id && e.source !== id && e.target !== id ? .18 : 1}>
               <title>{nodes.get(e.source)?.label} → {nodes.get(e.target)?.label} · {e.label ?? e.kind}</title>
@@ -75,7 +79,7 @@ export function ChartMap({ chart, t, selected, select }: {
         </svg>
         {chart.nodes.map(n => {
           const point = points.get(n.id)!
-          return <button key={n.id} type="button" aria-pressed={n.id === id} title={n.label + ' · ' + n.id}
+          return <button key={n.id} data-changed={marked.has(n.id) || undefined} type="button" aria-pressed={n.id === id} title={n.label + ' · ' + n.id}
             style={{left: point.x, top: point.y, width: cell - 28}} onClick={() => {setChoice(n.id); select?.(n.id)}}>
             <strong>{n.label}</strong><small>{n.kind}</small>
           </button>

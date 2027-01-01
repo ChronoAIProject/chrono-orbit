@@ -1,9 +1,9 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { Building2, ChevronRight, FileDown, FileUp, GitBranch, Play, RotateCw } from 'lucide-react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { LogIn, ShieldCheck, Building2, ChevronRight, FileDown, FileUp, GitBranch, Play, RotateCw } from 'lucide-react'
 import { messages } from '../messages'
 import { signInHref } from '../account'
-import { pageHref } from '../locale'
-import { listCompanies, readCompany } from '../companies'
+import { pageHref, rememberDesk } from '../locale'
+import { CompanyError, listCompanies, readCompany } from '../companies'
 import type { CompanyDetail, Organization } from '../companies'
 import { dispatches } from '../dispatch'
 import type { Queue } from '../dispatch'
@@ -23,16 +23,50 @@ const StudioPanel = lazy(() => import('./WorkPanel').then(m => ({default:m.Studi
 const WorkPanel = lazy(() => import('./WorkPanel').then(m => ({default:m.WorkPanel})))
 
 type Copy = Record<string, string>
-type Props = { locale: string; subject: string | null; hosted: boolean }
+type Props = { locale: string; subject: string | null; hosted: boolean; checking?: boolean }
 
-export function BlueprintPage({ locale, subject, hosted }: Props) {
+function DeskLogin({ locale, subject, retry }: Pick<Props, 'locale'|'subject'> & { retry?: () => void }) {
+  const t = messages(locale, 'blueprint')
+  const [leaving, setLeaving] = useState(false)
+  useEffect(() => {
+    const restore = () => setLeaving(false)
+    window.addEventListener('pageshow', restore)
+    return () => window.removeEventListener('pageshow', restore)
+  }, [])
+  return <section className="desk-login">
+    <ShieldCheck size={32} />
+    <h2>{subject ? t.deskVerify : t.studioTitle}</h2>
+    <p>{subject ? t.organization_sign_in_required : t.deskWelcome}</p>
+    <div>
+      <button className="primary-button" disabled={leaving} onClick={() => {
+        setLeaving(true)
+        rememberDesk(new URL(location.href), subject)
+        location.assign(signInHref(locale))
+      }}><LogIn size={16}/>{subject ? t.deskContinue : messages(locale,'account').signIn}</button>
+      {retry && <button disabled={leaving} onClick={retry}><RotateCw size={15}/>{t.deskRefresh}</button>}
+    </div>
+  </section>
+}
+
+function loginRequired(error: unknown) {
+  return (error instanceof BlueprintError || error instanceof CompanyError) && error.status === 401 &&
+    (error.message === 'organization_sign_in_required' || error.message === 'sign_in_required')
+}
+
+export function BlueprintPage({ locale, subject, hosted, checking }: Props) {
   const t = messages(locale, 'blueprint')
   const organization = new URLSearchParams(location.search).get('organization')
   const studio = new URLSearchParams(location.search).get('studio') === '1'
-  if (!subject) return <main className="shell blueprint"><h1>{studio ? t.studioTitle : t.title}</h1>
-    {studio ? <a className="primary-button" href={signInHref(locale)} target="_blank" rel="noopener noreferrer">
-      {messages(locale,'account').signIn}</a> :
-      <a className="primary-button" href={pageHref(locale, 'account')}>{t.signIn}</a>}</main>
+  const owner = useRef<string | null>(null)
+  const switched = studio && organization && subject && owner.current && owner.current !== subject
+  useEffect(() => {
+    if (switched) location.replace(pageHref(locale, 'blueprint') + '?studio=1')
+    else if (!studio || !organization || subject) owner.current = subject
+  }, [studio, organization, subject, locale, switched])
+  if (checking || switched) return <main className="shell blueprint" role="status">{t.loading}</main>
+  if (!subject) return <main className="shell blueprint">
+    {studio ? <DeskLogin locale={locale} subject={null}/> : <><h1>{t.title}</h1>
+      <a className="primary-button" href={pageHref(locale, 'account')}>{t.signIn}</a></>}</main>
   if (organization && new URLSearchParams(location.search).get('lifecycle') === '1') {
     return <Lifecycle key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
   }
@@ -53,14 +87,20 @@ export function BlueprintPage({ locale, subject, hosted }: Props) {
 
 function ChooseCompany({ subject, locale, t }: { subject: string; locale: string; t: Copy }) {
   const studio = new URLSearchParams(location.search).get('studio') === '1'
+  const [expired, setExpired] = useState(false)
   const [companies, setCompanies] = useState<Organization[] | null>()
   useEffect(() => {
     const controller = new AbortController()
     listCompanies(subject, controller.signal).then(directory => {
       if (!controller.signal.aborted) setCompanies(directory.organizations.filter(org => org.company))
-    }).catch(() => { if (!controller.signal.aborted) setCompanies(null) })
+    }).catch(error => {
+      if (controller.signal.aborted) return
+      setExpired(loginRequired(error))
+      setCompanies(null)
+    })
     return () => controller.abort()
   }, [subject])
+  if (expired) return <DeskLogin locale={locale} subject={subject}/>
   return <>
     <p role="status">{companies === undefined ? t.loading : companies === null ? t.network : t.choose}</p>
     {studio ? <div className="desk-directory">{companies?.map(org =>
@@ -109,6 +149,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   const [pending, setPending] = useState<Pending>()
   const [tab, setTab] = useState<'studioTitle' | 'model' | 'planner' | 'records' | 'simulate' | 'workflow' | 'work' | 'upgrades'>(new URLSearchParams(location.search).get('studio') === '1' ? 'studioTitle' : 'model')
   const [waiting, setWaiting] = useState<number>()
+  const [expired, setExpired] = useState(false)
   const [retry, setRetry] = useState(0)
   const pendingKey = 'orbit:blueprint:' + JSON.stringify([subject, org])
   const [unresolved, setUnresolved] = useState(() => {
@@ -125,7 +166,12 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     setImporting(false)
   }
 
+  const accessFailed = useCallback((error: unknown) => {
+    if (loginRequired(error)) setExpired(true)
+  }, [])
+
   function report(error: unknown) {
+    accessFailed(error)
     if (error instanceof BlueprintError) {
       if ([401, 403, 404].includes(error.status) ||
         error.message === 'account_changed' || error.message === 'organization_unavailable') {
@@ -146,9 +192,10 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     const session = blueprintClient(subject, org, controller.signal, fetch, hosted)
     client.current = session
     setCompany(undefined)
+    setExpired(false)
     readCompany(subject, org, controller.signal).then(detail => {
       if (!controller.signal.aborted) setCompany(detail)
-    }).catch(() => { if (!controller.signal.aborted) setCompany(null) })
+    }).catch(error => { if (!controller.signal.aborted) { accessFailed(error); setCompany(null) } })
     setBusy(true)
     setProblems([])
     session.load().then(workspace => {
@@ -168,7 +215,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     const controller = new AbortController()
     organizationChart(company, controller.signal)
       .then(view => { if (!controller.signal.aborted) setChart(view) })
-      .catch(() => { if (!controller.signal.aborted) setChart(null) })
+      .catch(error => { if (!controller.signal.aborted) { accessFailed(error); setChart(null) } })
     return () => controller.abort()
   }, [company, studioActive])
 
@@ -179,7 +226,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     const controller = new AbortController()
     dispatches(company, controller.signal)
       .then(q => { if (!controller.signal.aborted) setQueue(q) })
-      .catch(() => { if (!controller.signal.aborted) setQueue(null) })
+      .catch(error => { if (!controller.signal.aborted) { accessFailed(error); setQueue(null) } })
     return () => controller.abort()
   }, [company, readTickets, data?.revision])
 
@@ -279,6 +326,10 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   const unsaved = version ? !pristine : importing || definition !== initial()
   const changes = published && version && published !== version
     ? changedPaths(published.definition, version.definition) : null
+  if (expired) return <DeskLogin locale={locale} subject={subject} retry={() => {
+    setData(undefined)
+    setRetry(n => n + 1)
+  }}/>
   const toolbar = <div className="bp-toolbar">
       <span><strong>{data && company?.company.name || t.company}</strong> <code>{org}</code></span>
       <a href={'?organization='+encodeURIComponent(org)+'&lifecycle=1'}>{t.lifecycle}</a>
@@ -293,8 +344,6 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     {(!studioActive || !data && !problems.length) && toolbar}
     <Problems t={t} items={problems} />
     {studioActive && !!problems.length && <div className="bp-toolbar">
-      {problems.some(p => p.code === 'organization_sign_in_required' || p.code === 'sign_in_required') &&
-        <a className="primary-button" href={signInHref(locale)} target="_blank" rel="noopener noreferrer">{messages(locale,'account').signIn}</a>}
       <button disabled={busy || !!waiting} onClick={()=>setRetry(n=>n+1)}><RotateCw size={15}/>{t.deskRefresh}</button>
     </div>}
     {receipt && <p role="status">{t.committed} #{receipt.revision} {receipt.instance}</p>}
@@ -318,7 +367,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
           locked={locked} t={t} write={write} navigate={setTab}
           settings={<>{toolbar}{tabs}</>} changeCompany={pageHref(locale, 'blueprint') + '?studio=1'}
           refresh={() => setRetry(n => n + 1)} refreshing={busy || !!waiting}
-          company={company} queue={queue} initialView={new URLSearchParams(location.search).get('view') ?? ''} initialHash={location.hash}
+          company={company} queue={queue} accessFailed={accessFailed} initialSection={new URLSearchParams(location.search).get('section')} initialView={new URLSearchParams(location.search).get('view') ?? ''} initialHash={location.hash}
           chart={company === null ? null : chart} chartCopy={messages(locale, 'companies')}
           recordForm={key => published && <RecordForm key={key + ':' + data.revision} version={published} only={key}
             data={data} t={t} locked={locked} write={write} />}

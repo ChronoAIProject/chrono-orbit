@@ -1,11 +1,12 @@
 import { createParser, isElementNode } from '@openuidev/lang-core'
 import { ChartMap } from '../ChartMap'
-import type { ChartView } from '../chart'
+import { chartHistory, compareStructure, organizationChart } from '../chart'
+import type { Chart, ChartView, StructureItem } from '../chart'
 import type { CompanyDetail } from '../companies'
 import { readDelivery, submissionCost } from '../dispatch'
 import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal, Undo2, ClipboardCheck, CircleX, Play, Timer, Hourglass,
+import { History as HistoryIcon, GitCompareArrows, ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal, Undo2, ClipboardCheck, CircleX, Play, Timer, Hourglass,
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
 import { workFlows, workInputs, workRequest, studioViews, studioRequest, formatField } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field } from './client'
@@ -260,12 +261,24 @@ export function History({rows, view, t, chartCopy}: HistoryProps) {
   </div>
 }
 
-function DeliveryPanel({company, ticket, run, view, t, chartCopy}: Omit<HistoryProps,'rows'> & {
-  company: CompanyDetail; ticket: Ticket; run: FlowRun
+function DeliveryPanel({company, ticket, run, view, t, chartCopy, accessFailed}: Omit<HistoryProps,'rows'> & {
+  company: CompanyDetail; ticket: Ticket; run: FlowRun; accessFailed?: (error: unknown) => void
 }) {
   const [state, setState] = useState<HistoryProps['rows'] | 'loading' | 'failed'>()
   const active = useRef<AbortController | null>(null)
-  useEffect(() => () => active.current?.abort(), [])
+  useEffect(() => {
+    const close = () => { active.current?.abort(); setState(undefined) }
+    const hide = () => { if (document.hidden) close() }
+    document.addEventListener('visibilitychange', hide)
+    window.addEventListener('pagehide', close)
+    window.addEventListener('offline', close)
+    return () => {
+      active.current?.abort()
+      document.removeEventListener('visibilitychange', hide)
+      window.removeEventListener('pagehide', close)
+      window.removeEventListener('offline', close)
+    }
+  }, [])
   async function show() {
     if (active.current) return
     if (Array.isArray(state)) { setState(undefined); return }
@@ -275,8 +288,11 @@ function DeliveryPanel({company, ticket, run, view, t, chartCopy}: Omit<HistoryP
     try {
       const delivery = await readDelivery(company, ticket, control.signal)
       if (!control.signal.aborted) setState(projectDelivery(run, view, delivery))
-    } catch {
-      if (!control.signal.aborted) setState('failed')
+    } catch (error) {
+      if (!control.signal.aborted) {
+        setState('failed')
+        accessFailed?.(error)
+      }
     } finally { active.current = null }
   }
   return <>
@@ -325,14 +341,82 @@ function Portrait({label}: {label: string}) {
     {Array.from(label)[0] || '·'}</span>
 }
 
-export function StudioPanel({data, company, queue, changeCompany, settings, refresh, refreshing, initialView, initialHash, subject, published, companyHref, locked, t, write, navigate, recordForm, chart, chartCopy}:
-  Props & {changeCompany?: string; settings?: React.ReactNode; refresh?: () => void; refreshing?: boolean; initialView?: string; initialHash?: string; company?: CompanyDetail | null; queue?: Queue | null; chart: ChartView | null | undefined; chartCopy: Record<string, string>; recordForm: (object: string) => React.ReactNode}) {
+function TeamMap({ chart, company, node, select, chartCopy, t, accessFailed }: {
+  chart: ChartView; company: CompanyDetail; node: string; select: (id:string) => void
+  chartCopy: Record<string,string>; t: Record<string,string>; accessFailed?: (error:unknown) => void
+}) {
+  const history = chartHistory(chart)
+  const [version, choose] = useState(history[0]?.version)
+  const point = history.find(p => p.version === version)
+  const [previous, setPrevious] = useState<ChartView | null>()
+  const at = point?.at
+  useEffect(() => {
+    setPrevious(undefined)
+    if (at === undefined) return
+    const request = new AbortController()
+    organizationChart(company, request.signal, at).then(result => {
+      if (!request.signal.aborted) setPrevious(result.version === version && result.revision === chart.revision &&
+        result.active ? result : null)
+    }).catch(error => {
+      if (!request.signal.aborted) { accessFailed?.(error); setPrevious(null) }
+    })
+    return () => request.abort()
+  }, [company, at, version, chart.revision, accessFailed])
+  const current = chart.active!
+  const prior = previous && previous.version === version && previous.at === at ? previous.active : null
+  const changes = prior ? compareStructure(prior, current) : []
+  const names = (graph: Chart) => new Map(graph.nodes.map(n => [n.id, n.label]))
+  const oldNames = prior && names(prior)
+  const newNames = names(current)
+  function describe(item: StructureItem | undefined, labels: Map<string,string>) {
+    if (!item) return '—'
+    if (!('source' in item)) return item.label + ' · ' + item.kind
+    return <>{labels.get(item.source) ?? item.source} <b>{item.kind}</b> {labels.get(item.target) ?? item.target}
+      {item.label && item.label !== item.kind && <small>{item.label}</small>}</>
+  }
+  return <>
+    {history.length > 0 && <div className="desk-compare">
+      <label><HistoryIcon size={15}/>{t.deskCompare}
+        <select value={version} onChange={e=>choose(Number(e.target.value))}>
+          {history.map(p => <option value={p.version} key={p.version}>v{p.version}</option>)}
+        </select>
+      </label>
+      <ArrowRight size={15}/><strong>v{chart.version}</strong>
+      <span role="status">{previous === null ? t.deskHistoryError :
+        !prior ? t.loading : changes.length ? t.deskChanges + ' · ' + changes.length : t.deskUnchanged}</span>
+    </div>}
+    <ChartMap chart={current} t={chartCopy} selected={node} select={select} changes={changes}/>
+    {prior && oldNames && !!changes.length && <section className="desk-delta">
+      <h3><GitCompareArrows size={16}/>{t.deskChanges}</h3>
+      <div className="desk-diff-row"><small>v{version} · {new Date(at!*1000).toLocaleString()}</small>
+        <span/><small>v{chart.version} · {new Date(chart.at*1000).toLocaleString()}</small></div>
+      {changes.map(({type,before,after}) => {
+        const scope = (a?: StructureItem) => a && 'scope' in a ? a.scope : undefined
+        const scopeChanged = scope(before) !== scope(after)
+        const timeChanged = before && after && (before.from !== after.from || before.until !== after.until)
+        const period = (item: StructureItem) => (item.from ? new Date(item.from*1000).toLocaleString() : '…') +
+          ' – ' + (item.until ? new Date(item.until*1000).toLocaleString() : '…')
+        return <div className="desk-diff-row" key={type + ':' + (before ?? after)!.id}>
+          <div>{describe(before, oldNames)}{scopeChanged && <small>{scope(before)}</small>}
+            {timeChanged && <small>{period(before)}</small>}</div>
+          <ArrowRight size={14}/>
+          <div>{describe(after, newNames)}{scopeChanged && <small>{scope(after)}</small>}
+            {timeChanged && <small>{period(after)}</small>}</div>
+        </div>
+      })}
+    </section>}
+  </>
+}
+
+export function StudioPanel({data, company, queue, changeCompany, settings, refresh, refreshing, accessFailed, initialSection, initialView, initialHash, subject, published, companyHref, locked, t, write, navigate, recordForm, chart, chartCopy}:
+  Props & {changeCompany?: string; settings?: React.ReactNode; refresh?: () => void; refreshing?: boolean; initialSection?: string | null; accessFailed?: (error: unknown) => void; initialView?: string; initialHash?: string; company?: CompanyDetail | null; queue?: Queue | null; chart: ChartView | null | undefined; chartCopy: Record<string, string>; recordForm: (object: string) => React.ReactNode}) {
   const [selection, setSelection] = useState({key: initialView ?? '', hash: initialHash ?? ''})
   const [menu, showMenu] = useState(false)
   const menuToggle = useRef<HTMLButtonElement>(null)
   const content = useRef<HTMLDivElement>(null)
   function select(key: string, hash = '') {
     const url = new URL(location.href)
+    url.searchParams.delete('section')
     url.searchParams.set('view', key)
     url.hash = hash
     history.replaceState(history.state, '', url)
@@ -366,11 +450,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     const target = current?.nodes.find(n => n.id === id)
     if (!target) return <span>{id}{chart && ' · ' + t.studioNoRole}</span>
     return <button type="button" className="bp-locate" onClick={() => {
+      if (page !== 'view') openPage('team')
       highlight(id)
-      if (page !== 'view') {
-        setPage('team')
-        window.scrollTo(0,0)
-      }
       if (map.current) {
         map.current.open = true
         map.current.scrollIntoView({block: 'nearest'})
@@ -395,7 +476,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   const [filter, setFilter] = useState<WorkFilter>('all')
   const [query, search] = useState('')
   const [page, setPage] = useState<'home' | 'team' | 'jobs' | 'view'>(() =>
-    exact || views.some(v => v.key === initialView) ? 'view' : 'home')
+    exact || views.some(v => v.key === initialView) ? 'view' :
+      initialSection === 'team' || initialSection === 'jobs' ? initialSection : 'home')
   const home = page === 'home'
   const team = page === 'team'
   const jobs = page === 'jobs'
@@ -422,6 +504,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   function openPage(next: 'home'|'team'|'jobs', state: WorkFilter = 'all') {
     const url = new URL(location.href)
     url.searchParams.delete('view')
+    if (next === 'home') url.searchParams.delete('section')
+    else url.searchParams.set('section', next)
     url.hash = ''
     history.replaceState(history.state, '', url)
     setSelection({key:'',hash:''})
@@ -522,10 +606,12 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       }}>
         <summary><Network size={17}/>{chartCopy.chartMap}{chart?.version && <small>v{chart.version}</small>}<ChevronDown size={16}/></summary>
         {chart && current ? <>
+          {team && company ? <TeamMap key={chart.revision + '-' + chart.at} chart={chart} company={company}
+            t={t} node={node} select={id=>highlight(node === id ? '' : id)} chartCopy={chartCopy} accessFailed={accessFailed}/> :
           <ChartMap chart={current} t={chartCopy} selected={node} select={id=>{
+            if (home) openPage('team')
             highlight(node === id ? '' : id)
-            if (home) setPage('team')
-          }} />
+          }} />}
           {node && <button onClick={()=>highlight('')}>{t.deskClear}</button>}
           <small>{chartCopy.chartActive} · {new Date(chart.at * 1000).toLocaleString()} · {t.studioMapHint}</small>
         </> : <p>{chart === undefined ? t.loading : chart === null ? chartCopy.chartUnknown : chartCopy.chartNone}</p>}
@@ -577,7 +663,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
             {row.origin && row.origin.work?.artifact && <>
               <div className="desk-pair"><Portrait label={name(row.origin.work.artifact.holder)}/>{name(row.origin.work.artifact.holder)}<ArrowRight size={15}/><Portrait label={name(row.origin.work.artifact.reviewer)}/>{name(row.origin.work.artifact.reviewer)}</div>
               {company && ticket && <DeliveryPanel key={JSON.stringify([ticket.key,ticket.revision,data.revision])}
-                company={company} ticket={ticket} run={row.origin} view={view} t={t} chartCopy={chartCopy}/>}
+                company={company} ticket={ticket} accessFailed={accessFailed} run={row.origin} view={view} t={t} chartCopy={chartCopy}/>}
             </>}
             {row.values && layout?.kind !== 'Table' && <Values view={view} values={row.values} layout={layout}/>}
             {view.actions.filter(({spec:a}) => (a.fromWorkflow ?? undefined) === row.origin?.flow).map(({spec:a,workflow}) =>

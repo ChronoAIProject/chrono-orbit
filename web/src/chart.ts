@@ -99,3 +99,47 @@ export function chartLevels({ nodes, edges }: {
   }
   return levels
 }
+
+// One snapshot per effective publication. A later publication at the same
+// instant supersedes the other version before it can ever be read.
+export function chartHistory(chart: Pick<ChartView, 'schedule' | 'version' | 'at'>) {
+  const schedule = chart.schedule.filter(p => p.effectiveAt <= chart.at)
+    .sort((a,b) => b.effectiveAt - a.effectiveAt || b.version - a.version)
+  const result: { version: number; at: number }[] = []
+  if (schedule[0]?.version !== chart.version) return result
+  let end = schedule[0].effectiveAt
+  for (const publication of schedule) {
+    if (publication.effectiveAt === end) continue
+    result.push({ version: publication.version, at: end - 1 })
+    end = publication.effectiveAt
+  }
+  return result
+}
+
+export type StructureItem = Chart['nodes'][number] | Chart['edges'][number]
+export type StructureChange = {
+  type: 'node' | 'edge'
+  before?: StructureItem
+  after?: StructureItem
+}
+
+// Compare the two visible graphs only. Neither the latest private draft nor
+// the set of permitted relationship types is evidence of an actual change.
+export function compareStructure(before: Chart, after: Chart) {
+  const changes: StructureChange[] = []
+  for (const type of ['node', 'edge'] as const) {
+    const key = type === 'node' ? 'nodes' : 'edges'
+    const prior = new Map<string, StructureItem>(before[key].map(item => [item.id, item]))
+    for (const item of after[key]) {
+      const old = prior.get(item.id)
+      prior.delete(item.id)
+      if (!old || item.label !== old.label || item.kind !== old.kind || item.from !== old.from ||
+          item.until !== old.until || ('source' in item && 'source' in old &&
+          (item.source !== old.source || item.target !== old.target || item.scope !== old.scope))) {
+        changes.push({type, before:old, after:item})
+      }
+    }
+    for (const item of prior.values()) changes.push({type, before:item})
+  }
+  return changes
+}

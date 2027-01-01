@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { docPath, languageLocation, isPortalPath, localized, pageHref, portalPages, resolveRoute } from './locale.ts'
+import { rememberDesk, takeDeskReturn, docPath, languageLocation, isPortalPath, localized, pageHref, portalPages, resolveRoute } from './locale.ts'
 import { compileGuide } from './guideMarkdown.ts'
 
 test('the first visit uses English and a returning visit uses the saved language', () => {
@@ -87,4 +87,50 @@ test('a third registered language uses the same navigation, catalog and document
   assert.equal(localized({ en: 'guide' }, 'pt-BR'), 'guide')
   assert.equal(docPath('api/README.md', 'pt-BR'), 'api/README.pt-BR.md')
   assert.equal(docPath('api/README.md', 'en'), 'api/README.md')
+})
+
+const org = '11111111-2222-3333-4444-555555555555'
+const record = '#record-2-0123456789abcdefabcdefab'
+const site = 'https://app.test/zh/'
+const desk = 'blueprint?studio=1&organization=' + org
+function bookmark(path: string, owner: string | null = 'person-A') {
+  const data = new Map<string, string>()
+  const storage = () => ({
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => { data.set(key, value) },
+    removeItem: (key: string) => { data.delete(key) },
+  })
+  rememberDesk(new URL(site + path), owner, storage, 3000)
+  return { data, read: (user: string | null = 'person-A', path = 'account', now = 4000) =>
+    takeDeskReturn(new URL(site + path), user, storage, now) }
+}
+
+test('a desk sign-in restores only the selected view and row once, with no arbitrary URL or write input', () => {
+  const b = bookmark(desk + '&view=source_1&next=https://wrong.test&text=private&submit=1' + record)
+  assert.doesNotMatch([...b.data.values()].join(''), /wrong|text|private|submit/)
+  assert.equal(b.read(), '/zh/' + desk + '&view=source_1' + record)
+  assert.equal(b.read(), null)
+  for (const section of ['team', 'jobs']) {
+    assert.equal(bookmark(desk + '&section=' + section).read(), '/zh/' + desk + '&section=' + section)
+  }
+  assert.equal(bookmark(desk, null).read(), '/zh/blueprint?studio=1')
+})
+
+test('cancellation, a different identity, expired or corrupted bookmarks never restore the prior desk', () => {
+  for (const [user, path, time] of [['person-B'], [null], ['person-A','account?auth=failed'],
+    ['person-A','account?auth=cancelled'], ['person-A','account#registration-heading'], ['person-A','companies'],
+    ['person-A','account', 1000], ['person-A','account', 610000]] as const) {
+    const b = bookmark(desk)
+    assert.equal(b.read(user, path, time), null)
+    assert.equal(b.read(), null)
+  }
+  for (const bad of ['{', 'null', '{"subject":"person-A","at":3000,"organization":"//wrong.test"}']) {
+    const b = bookmark(desk)
+    b.data.forEach((_, k) => b.data.set(k, bad))
+    assert.equal(b.read(), null)
+  }
+  assert.equal(bookmark(desk + '&view=//bad#record-wrong').read(), '/zh/' + desk)
+  const blocked = () => { throw Error('storage disabled') }
+  rememberDesk(new URL(site + desk), 'person-A', blocked)
+  assert.equal(takeDeskReturn(new URL(site + 'account'), 'person-A', blocked), null)
 })

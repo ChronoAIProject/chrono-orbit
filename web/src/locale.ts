@@ -1,3 +1,4 @@
+import { validServiceAccountSubject as uuid } from './permissions.ts'
 import { localeSource, permissionBookmark, restoreBookmark } from './browserPolicy.ts'
 import registry from '../../locales.json' with { type: 'json' }
 
@@ -77,4 +78,50 @@ export function localized<T>(catalogs: Record<Locale, T>, locale: Locale): T {
 
 export function docPath(path: string, locale: Locale): string {
   return locale === defaultLocale ? path : path.replace(/\.md$/, '.' + locale + '.md')
+}
+
+const deskBookmark = 'orbit:desk-login'
+type TabStorage = () => Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+const tabStorage: TabStorage = () => sessionStorage
+
+// A short-lived navigation hint, never a request, a grant or a return URL.
+function deskSelection(view: unknown, hash: unknown, section: unknown) {
+  if (typeof view === 'string' && /^[a-z][a-z0-9_]{0,47}$/.test(view)) {
+    return { view, hash: typeof hash === 'string' && /^#record-[1-9][0-9]{0,15}-[a-f0-9]{24}$/.test(hash) ? hash : '' }
+  }
+  return { section: section === 'team' || section === 'jobs' ? section : '' }
+}
+
+export function rememberDesk(url: URL, subject: string | null, storage = tabStorage, at = Date.now()) {
+  try {
+    const tab = storage()
+    tab.removeItem(deskBookmark)
+    const q = url.searchParams
+    const organization = subject ? q.get('organization') : null
+    if (organization !== null && !uuid(organization)) return
+    const selection = organization ? deskSelection(q.get('view'), url.hash, q.get('section')) : {}
+    tab.setItem(deskBookmark, JSON.stringify({ at, subject, organization, ...selection }))
+  } catch { /* With storage disabled the regular account page remains the destination. */ }
+}
+
+export function takeDeskReturn(url: URL, subject: string | null, storage = tabStorage, now = Date.now()) {
+  try {
+    const tab = storage()
+    const raw = tab.getItem(deskBookmark)
+    if (!raw) return null
+    tab.removeItem(deskBookmark)
+    const { locale } = resolveRoute(url, null)
+    if (!subject || url.pathname !== pageHref(locale, 'account') || url.search || url.hash) return null
+    const b = JSON.parse(raw)
+    // Same lifetime as the OAuth flow. Rebuild a local path from validated fields only.
+    if (!Number.isSafeInteger(b.at) || b.at > now || now - b.at >= 600_000 ||
+        (b.subject !== subject && b.subject !== null)) return null
+    const base = pageHref(locale, 'blueprint') + '?studio=1'
+    if (b.organization === null) return base
+    if (b.subject !== subject || !uuid(b.organization)) return null
+    const desk = base + '&organization=' + b.organization
+    const { view, hash, section } = deskSelection(b.view, b.hash, b.section)
+    if (view) return desk + '&view=' + view + hash
+    return section ? desk + '&section=' + section : desk
+  } catch { return null }
 }

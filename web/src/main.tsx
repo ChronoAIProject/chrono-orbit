@@ -18,7 +18,7 @@ import { Orbit, Workflow } from 'lucide-react'
 import { DeveloperCenter } from './DeveloperCenter'
 import { configFile, isAppConfig, storedDraft } from './config'
 import type { AppConfig } from './config'
-import { isDeveloperTopic, isPortalPath, languageLocation, navigateTo, navigationEvent, pageHref, resolveRoute } from './locale'
+import { isDeveloperTopic, isPortalPath, languageLocation, navigateTo, navigationEvent, pageHref, resolveRoute, takeDeskReturn } from './locale'
 import type { Locale, Page } from './locale'
 import { resourceLinks, messages } from './messages'
 import './styles.css'
@@ -58,11 +58,20 @@ function Application() {
   const [error, setError] = useState<ConfigError | null>(null)
   const [attempt, setAttempt] = useState(0)
   const t = messages(locale, 'shell')
-  const shell = useAccountShell(page, locale, base)
+  const desk = page === 'blueprint' && new URLSearchParams(location.search).get('studio') === '1'
+  const shell = useAccountShell(page, locale, base, !desk)
   const { account, subject, serviceChat } = shell
   const topic = isDeveloperTopic(page) ? page : undefined
   const section = topic ? 'developers' : page
-  const desk = page === 'blueprint' && new URLSearchParams(location.search).get('studio') === '1'
+  const initialRoute = useRef(location.href)
+  useEffect(() => {
+    if (!initialRoute.current || (!account.session && !account.error && !account.leaving)) return
+    const sameDocument = initialRoute.current === location.href
+    initialRoute.current = ''
+    const target = takeDeskReturn(new URL(location.href), sameDocument && !account.leaving ? subject : null)
+    if (target) location.replace(target)
+  }, [account.session, account.error, account.leaving, subject])
+
   const title = desk ? messages(locale, 'blueprint').studioTitle : shell.title ?? (topic ? messages(locale, 'developers')[topic] : t[page])
   const previousPage = useRef(page)
   const links = resourceLinks(locale)
@@ -206,7 +215,7 @@ function Application() {
     {shell.content ?? (page === 'discussions' ? <Discussions key={account.lastConfirmedSubject} locale={locale} pathname={location.pathname}
       sessionNotice={account.leaving ? 'signingOut' : account.session ? '' : account.error || 'checking'} />
       : page === 'companies' ? <CompaniesPage locale={locale} account={account} />
-      : page === 'blueprint' ? <BlueprintPage locale={locale} subject={account.leaving ? null : subject} hosted={account.session?.hostedNyxID === true} />
+      : page === 'blueprint' ? <BlueprintPage locale={locale} checking={account.leaving || (!account.session && !account.error)} subject={account.leaving ? null : subject} hosted={account.session?.hostedNyxID === true} />
       : section === 'developers' ? <DeveloperCenter locale={locale} topic={topic} onLanguage={selectLanguage} />
       : error !== null ? <main className="shell state-panel" role="alert"><CircleAlert size={25} /><h1>{t.unavailable}</h1>
         <p>{typeof error === 'number' ? t.http.replace('{status}', String(error)) : t[error]}</p>
