@@ -27,6 +27,7 @@ import { Editorial } from './Editorial'
 import { Software } from './Software'
 import { Support, CustomerSupport } from './Support'
 import { Workflow } from './Workflow'
+import { WorkPanel } from './WorkPanel'
 import { Planner } from './Planner'
 import type { Change, Field, Instance, Pending, Preview, Problem, Receipt, Version, Workspace } from './client'
 import './blueprint.css'
@@ -155,7 +156,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   const [problems, setProblems] = useState<Problem[]>([])
   const [receipt, setReceipt] = useState<Receipt>()
   const [pending, setPending] = useState<Pending>()
-  const [tab, setTab] = useState<'model' | 'planner' | 'records' | 'simulate' | 'workflow' | 'desk' | 'upgrades' | 'market' | 'sales' | 'editorial' | 'support' | 'software'>('model')
+  const [tab, setTab] = useState<'model' | 'planner' | 'records' | 'simulate' | 'workflow' | 'work' | 'desk' | 'upgrades' | 'market' | 'sales' | 'editorial' | 'support' | 'software'>('model')
   const [waiting, setWaiting] = useState<number>()
   const [retry, setRetry] = useState(0)
   const pendingKey = 'orbit:blueprint:' + JSON.stringify([subject, org])
@@ -336,8 +337,11 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
         {/^[a-f0-9-]{36}$/.test(org) && <code>sh infra/local/blueprint-plan.sh --job {org} {id}</code>}
         <button disabled={locked || unsaved} onClick={() => void receive(id, false)}>{t.readPlan}</button>
       </section>)}
-      <nav aria-label={t.title} className="bp-tabs">{(['model', 'planner', 'simulate', 'records', 'workflow', 'desk', 'upgrades', 'market', 'sales', 'editorial', 'support', 'software'] as const).map(key =>
+      <nav aria-label={t.title} className="bp-tabs">{(['model', 'planner', 'simulate', 'records', 'workflow', 'work', 'desk', 'upgrades', 'market', 'sales', 'editorial', 'support', 'software'] as const).map(key =>
         <button key={key} disabled={!!waiting} aria-pressed={tab === key} onClick={() => setTab(key)}>{key==='editorial' ? (locale==='zh'?'编辑部':'Newsroom') : t[key]}</button>)}</nav>
+      {tab === 'work' && <WorkPanel key={data.revision} data={data} subject={subject} published={published}
+        locked={locked} t={t} write={write} navigate={setTab}
+        companyHref={pageHref(locale, 'companies') + '/' + encodeURIComponent(org) + '#dispatch'} />}
       {tab === 'software' && <Software data={data} locked={locked} t={t} write={write} report={report}/>}
       {tab === 'support' && <Support data={data} locked={locked} t={t} write={write} report={report}/>}
       {tab === 'sales' && <Sales key={data.revision} data={data} locked={locked} t={t} write={write} report={report}/>}

@@ -56,6 +56,13 @@
 .bp-job p { margin: 0; }
 
 .wf-work { min-inline-size: 0; padding: 0; margin: 0; border: 0; }
+.bp-work .bp-work-fields { padding: 8px 14px; border-left: 3px solid var(--text-accent); background: var(--panel); }
+.bp-work-fields legend { font-weight: 600; }
+.bp-work-fields code { color: var(--muted); }
+.bp-work label { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.bp-work .bp-check span { min-width: 0; }
+.bp-work aside, .bp-work dd, .bp-work summary { overflow-wrap: anywhere; }
+.bp-work .wf-work select { max-width: 100%; }
 .wf-work .bp-toolbar select { padding: 8px; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 7px; max-width: 100%; }
 .wf-work button[aria-pressed=true] { border-color: var(--text-accent); color: var(--text-accent); }
 .wf-nodes { display: grid; gap: 6px; }

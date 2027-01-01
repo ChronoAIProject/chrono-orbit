@@ -185,7 +185,7 @@ export function Workflow({ t, zh, book, locked, committed, committedRun, write, 
     {view === 'design' ? <div className="bp-grid">
       <div>
         <div className="bp-toolbar">
-          {(['blank', 'purchase', 'decision', 'brief'] as const).map(kind =>
+          {(['blank', 'work', 'purchase', 'decision', 'brief'] as const).map(kind =>
             <button key={kind} onClick={() => open(workflowExample(kind, zh))}>{field(t, kind)}</button>)}
           <label className="bp-file">{t.import}<input type="file" accept=".json,application/json" onChange={async e => {
             const file = e.target.files?.[0]

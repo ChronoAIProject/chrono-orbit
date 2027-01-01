@@ -14,6 +14,13 @@ export function DispatchPanel({ company, t, reload }: Props) {
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const active = useRef<AbortController | null>(null)
+  const panel = useRef<HTMLDetailsElement>(null)
+  useEffect(() => {
+    if (location.hash === '#dispatch' && panel.current) {
+      panel.current.open = true
+      panel.current.scrollIntoView()
+    }
+  }, [])
   useEffect(() => () => active.current?.abort(), [])
 
   async function load(op?: Operation, ticket?: Queue['tickets'][number]) {
@@ -76,7 +83,7 @@ export function DispatchPanel({ company, t, reload }: Props) {
   const jobs = new Map(queue?.pending.map(job => [job.key, job]))
   const tickets = new Map(queue?.tickets.map(row => [row.key, row]))
   const keys = new Set([...jobs.keys(), ...tickets.keys()])
-  return <details className="employee-keys chart-panel dispatch-panel" aria-busy={busy}>
+  return <details ref={panel} id="dispatch" className="employee-keys chart-panel dispatch-panel" aria-busy={busy}>
     <summary><ListChecks size={19} />{t.dispatchTitle}<ChevronDown size={18} /></summary>
     <p>{t.dispatchIntro}</p>
     <button className="company-link" disabled={busy} onClick={() => void load()}>{busy ? t.working : t.dispatchRead}</button>

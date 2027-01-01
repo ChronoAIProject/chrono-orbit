@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { softwareStep, supportAction, regulatedInput, salesAction, lifecycleInput, lifecycleMotion, incidentInput, qualityInput, privacyAction, integrityAction, marketAction, foundingTerms, blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, workflowExample, workflowStart, sourceRevision, migrationPlan, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
+import { workInputs, workRequest, workFlows, softwareStep, supportAction, regulatedInput, salesAction, lifecycleInput, lifecycleMotion, incidentInput, qualityInput, privacyAction, integrityAction, marketAction, foundingTerms, blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, workflowExample, workflowStart, sourceRevision, migrationPlan, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
 
 import type { Pending, Version, Workspace } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
@@ -1046,4 +1046,46 @@ test('switching companies during plan decoding discards the old result and stops
     await assert.rejects(client.load(), { name: 'AbortError' })
     assert.deepEqual(paths, ['/api/v1/companies/a/blueprint/plans/1?wait=true'])
   }
+})
+
+test('handoff only offers published fields and selected references, never record contents', () => {
+  const definition = sampleDefinition(false)
+  const item = definition.objects[0]
+  item.fields = [
+    { key:'prompt', label:'Question', fieldType:{kind:'text'}, required:true },
+    { key:'hidden', label:'Hidden', fieldType:{kind:'text'}, required:true },
+    { key:'doc', label:'File', fieldType:{kind:'attachment',media:[],maxBytes:200}, required:false },
+    { key:'empty', label:'Absent', fieldType:{kind:'text'}, required:false },
+  ]
+  definition.views = [{key:'selected',object:item.key,columns:['doc','prompt','empty'],countByState:false}]
+  const record = { id:'source', version:7, state:'draft', history:[], record:{ object:item.key,links:[],values:{prompt:'visible',hidden:'private',doc:'sensitive'} } }
+  const inputs = workInputs({ revision:7, definition }, [record, {...record,id:'old',version:4}], [], 'owner')
+  assert.equal(inputs.length, 1)
+  assert.deepEqual(inputs[0].fields.map(f => f.key), ['prompt'])
+  assert.equal(JSON.stringify(inputs).includes('private'), false)
+  const form = new FormData()
+  for (const [field,value] of [['key','a'],['skill','review'],['skillVersion','v1'],['field','prompt']]) form.append(field,value)
+  const cmd = workRequest(inputs[0], 12, 'out', form)
+  assert.deepEqual(cmd, {kind:'requestWork', request:{source:'source',version:7,workflow:12,fields:['prompt'],
+    key:'a',skill:'review',skillVersion:'v1',view:'selected',output:'out'}})
+  form.append('field','hidden')
+  assert.equal(workRequest(inputs[0],12,'out',form), undefined)
+  form.delete('field')
+  assert.equal(workRequest(inputs[0],12,'out',form), undefined)
+})
+
+test('handoffs use only the initiating account’s completed artifacts and current manual Guild graphs', () => {
+  const definition = sampleDefinition(true)
+  const type = definition.objects[0]
+  definition.views = [{ key:'visible',object:type.key,columns:[type.fields[0].key],countByState:false }]
+  const run = { author:'author',result:true,work:{request:{output:type.key,version:3},artifact:{id:'approved'}} }
+  const sources = workInputs({revision:3,definition},[], [run, {...run,result:null}, {...run,author:'other'},
+    {...run,work:{...run.work,request:{output:type.key,version:2}}}], 'author')
+  assert.deepEqual(sources.map(s => s.id), ['approved'])
+  const graph = workflowExample('work',false)
+  const published = {graph,revision:3,published:true,author:'author',base:null}
+  assert.deepEqual(workFlows([published]).map(x => x.revision),[3])
+  assert.deepEqual(workFlows([published,{...published,revision:5,graph:{...graph,fields:['raw']}}]),[])
+  assert.deepEqual(workFlows([published,{...published,revision:6,published:false}]).map(x=>x.revision),[3])
+  assert.deepEqual(workFlows([{...published, graph: workflowExample('brief',true)}]),[])
 })

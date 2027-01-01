@@ -337,7 +337,7 @@ Guild 领工 -> 当前工单和运行代次 -> brief.sh 核对 -> 本机 Codex �
                       → 新工作按产物 ID 重新选择字段和岗位
 ```
 
-使用 `commitOrbitBlueprint` 的原路径、`Idempotency-Key` 及公司当前修订。示例的版本和 ID 应来自该公司实际记录。
+网页在公司蓝图的「工作交接」中选择来源和字段。先发布含视图的定义、录入记录，在流程设计选「单步交接」并填写目标。创建后到公司派工页核对进度，回到交接历史选取已核产物继续。使用 `commitOrbitBlueprint` 的原路径、`Idempotency-Key` 及公司当前修订。示例的版本和 ID 应来自该公司实际记录。
 
 ```json
 {"expectedRevision":5,"change":{"kind":"requestWork","request":{

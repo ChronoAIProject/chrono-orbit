@@ -377,6 +377,7 @@ export type Workspace = {
   views: { key: string; counts: Record<string, number>; rows: { id: string; state: string; values: Record<string, unknown> }[] }[]
 }
 export type Change =
+  | { kind: 'requestWork'; request: WorkRequest }
   | { kind: 'editorial'; action: Record<string, unknown> }
   | { kind:'software'; step:SoftwareStep }
   | { kind: 'support'; order:number; incident:string; action:SupportAction }
@@ -690,7 +691,17 @@ export type FlowVersion = { revision: number; published: boolean; base: number |
 export type FlowSignal = {kind:'decide';reply:{binding:DecisionBinding;seat:number;approved:boolean}} | { kind: 'event'; name: string } | { kind: 'vote'; branch: string; approved: boolean }
 export type SampleEvent = { kind: 'timeout' } | { kind: 'signal'; subject: string; signal: FlowSignal }
 export type FlowSample = { at?: number; graph: FlowGraph; input: FlowInput; events: SampleEvent[] }
+type WorkRequest = {
+  workflow: number; key: string; version: number; source: string; view: string; fields: string[]
+  output: string; skill: string; skillVersion: string
+}
+type WorkBinding = {
+  request: WorkRequest; sourceRevision: number
+  artifact?: { id: string; source: { id: string; version: number; fields: string[] }
+    holder: string; reviewer: string; run: string; fence: number; approval: string }
+}
 export type FlowRun = {
+  author: string; work?: WorkBinding
   decisions: DecisionRecord[]
   id: string; flow: string; version: number; activation: number; starts: number; spentMinor: number
   key: string; input: FlowInput; trigger: FlowTrigger; sequence: number | null; result: boolean | null
@@ -800,7 +811,7 @@ export function stepRule(kind: StepKind): StepRule {
   }
 }
 
-export function workflowExample(kind: 'decision' | 'purchase' | 'brief' | 'blank', zh: boolean): FlowGraph {
+export function workflowExample(kind: 'decision' | 'purchase' | 'brief' | 'blank' | 'work', zh: boolean): FlowGraph {
   const node = (key: string, action: StepRule): FlowNode => ({ key, costMinor: 0, action })
   const done = node('done', stepRule('exit'))
   const ends = [done, node('refused', { kind: 'exit', ok: false }), node('late', { kind: 'exit', ok: false })]
@@ -808,6 +819,8 @@ export function workflowExample(kind: 'decision' | 'purchase' | 'brief' | 'blank
     limits: { depth: 4, starts: 16, budgetMinor: 5000 }, nodes: [] }
   if (kind === 'decision') return { ...base, nodes: [node('begin', stepRule('decision')), ...ends] }
   if (kind === 'blank') return { ...base, nodes: [node('begin', stepRule('step')), done] }
+  if (kind === 'work') return { ...base, fields: [], triggers: ['manual'],
+    nodes: [node('begin', { ...stepRule('guild'), role: '' }), ...ends] }
   if (kind === 'purchase') return { ...base, nodes: [node('begin', stepRule('condition')), node('review', stepRule('join')), ...ends] }
   const assignment = (key: string, role: string, goal: string, acceptance: string, completed: string, rejected = 'refused') =>
     node(key, { ...stepRule('guild'), role, goal, acceptance, completed, rejected })
@@ -821,6 +834,57 @@ export function workflowExample(kind: 'decision' | 'purchase' | 'brief' | 'blank
     assignment('recheck', 'reviewer', check, signed, 'confirm'),
     node('confirm', stepRule('wait')), ...ends,
   ] }
+}
+
+export function workFlows(versions: FlowVersion[]) {
+  const current = new Map(versions.filter(v => v.published).map(v => [v.graph.key, v]))
+  return [...current.values()].filter(({graph}) => {
+    const entry = graph.nodes.find(n => n.key === graph.entry)?.action
+    if (entry?.kind !== 'guild' || !graph.triggers.includes('manual') || graph.fields.length ||
+        graph.nodes.some(n => n.action.kind === 'call')) return false
+    return ['completed','failed','rejected','canceled','timeout'].every(edge => {
+      const end = graph.nodes.find(n => n.key === entry[edge])?.action
+      return end?.kind === 'exit' && end.ok === (edge === 'completed')
+    })
+  })
+}
+
+type WorkInput = { id: string; version: number; view: string; object: string; artifact: boolean; fields: Field[] }
+type PriorWork = { author: string; result: boolean | null
+  work?: { request: Pick<WorkRequest, 'version' | 'output'>; artifact?: {id: string} } }
+export function workInputs({revision, definition}: Pick<Version, 'revision' | 'definition'>,
+  instances: Instance[], runs: PriorWork[], subject: string): WorkInput[] {
+  const inputs: WorkInput[] = []
+  function add(id: string, object: string, values?: Record<string, unknown>) {
+    const type = definition.objects.find(o => o.key === object)
+    if (!type) return
+    for (const view of definition.views) {
+      if (view.object !== object) continue
+      // Artifact values never enter the workspace snapshot. The API checks optional fields at submission.
+      const fields = type.fields.filter(f => view.columns.includes(f.key) && f.fieldType.kind !== 'reference' &&
+        f.fieldType.kind !== 'attachment' && (!values || Object.hasOwn(values, f.key)))
+      if (fields.length) inputs.push({id, version: revision, view: view.key, object, artifact: !values, fields})
+    }
+  }
+  for (const item of instances) {
+    if (item.version === revision) add(item.id, item.record.object, item.record.values)
+  }
+  for (const { author, result, work } of runs) {
+    if (author === subject && result === true && work?.artifact && work.request.version === revision) {
+      add(work.artifact.id, work.request.output)
+    }
+  }
+  return inputs
+}
+
+export function workRequest(input: WorkInput, workflow: number, output: string, form: FormData): Change | undefined {
+  const fields = form.getAll('field').map(String)
+  const read = (name: string) => String(form.get(name) ?? '').trim()
+  const key = read('key'), skill = read('skill'), skillVersion = read('skillVersion')
+  if (!key || !skill || !skillVersion || !output || !fields.length || fields.length > 16 ||
+      new Set(fields).size !== fields.length || !fields.every(k => input.fields.some(f => f.key === k))) return
+  return {kind: 'requestWork', request: {workflow, key, version: input.version, source: input.id,
+    view: input.view, fields, output, skill, skillVersion}}
 }
 
 export function workflowStart(version: number, input: FlowInput, data: FormData): FlowAction {
