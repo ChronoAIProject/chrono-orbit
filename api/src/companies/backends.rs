@@ -309,7 +309,7 @@ impl Context<'_> {
         }
         Ok(c)
     }
-    // verus-boundary c59f208d0f4a787be80a2b12b92aebe2ee5abe92c01c7bd37479d79ea6330b55 A completed, matching work item with a submitted run proves Guild work only. A model label and an uncorroborated agent name prove no other capability.
+    // verus-boundary 8fceb4f5ac9763c42ef6a4a640a7003b7e22cbbf10084e3f222105af8bac03b7 A completed, matching work item with a submitted run proves Guild work only. A model label and an uncorroborated agent name prove no other capability.
     async fn witness(&self, g: &Guild<'_>, runtime: &str, agent: &str, run: &str) -> Result<Run> {
         let r: Run = g.get(&format!("{}/runs/{run}", self.root)).await?;
         if r.id != run
@@ -330,9 +330,10 @@ impl Context<'_> {
         let item: Work = g
             .get(&format!("{}/work-items/{}", self.root, r.work_item_id))
             .await?;
+        // Guild 1.0 counts failed, expired or released runs in attempts. A first
+        // successful submission has zero attempts and a positive claim fence.
         if item.id != r.work_item_id
             || item.status != "completed"
-            || item.attempts == 0
             || item.revision < 1
             || item.run_id.is_some()
             || item.workspace_id != self.ws

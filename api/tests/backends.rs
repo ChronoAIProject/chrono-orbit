@@ -17,6 +17,7 @@ struct RuntimeState {
     stale: bool,
     expand: bool,
     bad_run: bool,
+    first_success: bool,
     reported: bool,
     backlog: Option<Value>,
 }
@@ -26,6 +27,7 @@ async fn guild(shared: S) -> MockServer {
     let connections = shared.clone();
     let history = shared.clone();
     let runs = shared.clone();
+    let completed = shared.clone();
     let request = shared;
     let agents = get(move |Path((_, id)): Path<(String, String)>| {
         let s = state.lock().unwrap();
@@ -91,10 +93,13 @@ async fn guild(shared: S) -> MockServer {
             "id":id,"visibility":"public","revision":3,"state":"active"
         }))}))
         .route("/v1/workspaces/{ws}/runs/{run}",witness)
-        .route("/v1/workspaces/{ws}/work-items/{item}",get(||async{Json(json!({
-            "id":WORK,"workspace_id":WS,"status":"completed","revision":7,"result":{"summary":"pass"},"fence":1,
-            "resources":[],"attempts":1
-        }))}))
+        .route("/v1/workspaces/{ws}/work-items/{item}",get(move || {
+            let first=completed.lock().unwrap().first_success;
+            async move { Json(json!({
+                "id":WORK,"workspace_id":WS,"status":"completed","revision":if first{3}else{7},
+                "result":{"summary":"pass"},"fence":1,"resources":[],"attempts":if first{0}else{1}
+            })) }
+        }))
         .route("/v1/workspaces/{ws}/work-items",work)
         .route("/v1/workspaces/{ws}/work-items/{item}/history",get(||async{Json(json!({
             "items":[{"sequence":"0000000000000000003"}]
@@ -314,4 +319,20 @@ async fn backends_require_a_matching_witness_and_an_unclaimed_queue_without_reso
     assert_eq!(result["moves"][0]["work"], ready["registration"]["work"]);
     assert_eq!(state.lock().unwrap().posts, 1);
     app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn backends_accept_first_success_at_zero_attempts_but_still_require_the_matching_fence() {
+    let (_n, _g, app, _o, h, state, path) = setup().await;
+    state.lock().unwrap().first_success = true;
+    state.lock().unwrap().bad_run = true;
+    expect(&app, M::PUT, &path, &h, edit(0, register()), 409).await;
+    state.lock().unwrap().bad_run = false;
+    let (code, _, row) = call(&app, M::PUT, &path, h, edit(0, register())).await;
+    app.store.db.drop().await.unwrap();
+    assert_eq!(code, StatusCode::OK, "{row}");
+    assert_eq!(row["registration"]["state"], "ready");
+    assert_eq!(row["registration"]["evidenceWorkId"], WORK);
+    assert_eq!(state.lock().unwrap().posts, 0);
 }
