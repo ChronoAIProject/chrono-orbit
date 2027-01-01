@@ -3,12 +3,15 @@ import { ChartMap } from '../ChartMap'
 import { chartHistory, compareStructure, organizationChart } from '../chart'
 import type { Chart, ChartView, StructureItem } from '../chart'
 import type { CompanyDetail } from '../companies'
-import { CompanyError } from '../companies'
+import { CompanyError, companyCall, companyPath } from '../companies'
+import { employeeKey, type KeyView } from '../employeeKeys'
+import { profileHistory } from '../employeeProfile'
+import { directoryFor, serviceSummary, staffGroups, type Assignment, type Directory, type Group } from '../team'
 import { department, departmentRoster } from '../departments'
 import { readDelivery, submissionCost, submissionTokens } from '../dispatch'
 import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useRef, useState } from 'react'
-import { History as HistoryIcon, GitCompareArrows, ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal, Undo2, ClipboardCheck, CircleX, Play, Timer, Hourglass,
+import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal, Undo2, ClipboardCheck, CircleX, Play, Timer, Hourglass,
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
 import { workFlows, workInputs, workRequest, studioViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field } from './client'
@@ -669,13 +672,117 @@ export function businessRoutes(views: StudioView[], newest: FlowRun[], subject: 
   })
 }
 
+type StaffDetails = { key?: KeyView; snapshot?: {backend:string;model:string} }
+type Staff = Group['staff'][number]
+
+export function executionFor(p: Staff, runs: FlowRun[], roster: Roster) {
+  const e = p.execution
+  if (!e || e.at>Date.now()/1000) return
+  const matches = runs.filter(run=>run.work?.artifact?.run===e.run)
+  if (matches.length!==1) return
+  const a = matches[0].work!.artifact!
+  const ticket = studioTicket(matches[0],roster.queue,roster.company)
+  if (a.holder===p.agentId && a.reviewer!==a.holder && ticket?.workspaceId===p.workspaceId &&
+      ticket.chartVersion===e.version) return e
+}
+
+function AccessRows({person,roster,t}: {person:Staff;roster:Roster;t:Record<string,string>}) {
+  const details = roster.details.get(person.node)
+  const [,expire] = useState(0)
+  const observed = person.readback
+  const now = Date.now()/1000
+  const saved = details?.key && serviceSummary(details.key,roster.directory?.services ?? [],now)
+  const next = Math.min(...[saved?.until,observed?.until].filter((n):n is number=>!!n && n>now))
+  useEffect(()=>{
+    if (!Number.isFinite(next)) return
+    const timer = window.setTimeout(()=>expire(Date.now()),Math.min(2147483647,Math.max(1,next*1000-Date.now()+1)))
+    return ()=>window.clearTimeout(timer)
+  },[next])
+  const services = (saved?.services ?? []).map(s=>({service:s,state:saved!.state,at:0,until:saved!.until}))
+  if (observed && observed.at<=now) services.push({service:observed.service,
+    state:observed.until>now ? 'observed' : 'expired',at:observed.at,until:observed.until})
+  if (!services.length) return <span className="staff-service">
+    <span><Blocks size={14}/>{t.staffService}</span>
+    <b>{details ? t['staffStatus_'+(saved?.state ?? 'unconfirmed')] : t.loading}</b>
+  </span>
+  return <>{services.map(({service,state,at,until})=><span className="staff-service" key={service.id+'-'+at}>
+    <span><Blocks size={14}/>{['unused','verified','observed'].includes(state) ? t.staffBound : t.staffService}</span>
+    <b>{service.label}</b>
+    <span className="staff-scopes"><KeyRound size={13}/>{t.staffScope}
+      {service.operations.map(op=><em key={op.id}>{op.label}</em>)}
+    </span>
+    <small data-state={state} title={until ? t.staffUntil+' '+new Date(until*1000).toLocaleString() : undefined}>
+      {state==='verified' ? <CircleCheck size={13}/> : <Clock3 size={13}/>}
+      {t['staffStatus_'+state]}{at>0 && state==='observed' && ' · '+shortDate(at)}
+    </small>
+  </span>)}</>
+}
+
+function shortDate(at:number) {
+  return new Date(at*1000).toLocaleString(undefined,{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
+}
+
+function DepartmentCards({roster,selected,select,t,runs,name}: {
+  roster:Roster;selected:string;select:(id:string)=>void;t:Record<string,string>;runs:FlowRun[];name:(id:string)=>string
+}) {
+  return <section className="staff-tree" aria-label={t.deskDuties}>
+    <div className="staff-root">
+      <Building2 size={18}/><strong>{roster.company.company.name}</strong>
+      <span>{roster.groups.length} {t.staffDepts}</span>
+    </div>
+    {roster.directory?.purpose && <p>{roster.directory.purpose}</p>}
+    <div className="staff-branches">
+      {roster.groups.map((g,i)=><section key={i} className="staff-unit">
+        <header>
+          <Network size={19}/><h2>{g.name}</h2>
+          <span><Users size={14}/>{g.staff.length}</span>
+        </header>
+        {g.mission && <p>{g.mission}</p>}
+        <div className="staff-people">
+          {g.staff.map(p=>{
+            const execution = executionFor(p,runs,roster)
+            const snapshot = roster.details.get(p.node)?.snapshot
+            const backend = execution?.backend || snapshot?.backend || (p.self ? t.staffSelf : t.staffUnknown)
+            const model = execution?.model || snapshot?.model || t.staffUnknown
+            const owned = runs.filter(r=>r.work?.artifact?.holder===p.agentId)
+            const reviewed = runs.filter(r=>r.work?.artifact?.reviewer===p.agentId)
+            const person = name(p.node)
+            return <button key={p.node} type="button" className="staff-card" aria-pressed={p.node===selected}
+              onClick={()=>select(p.node)} aria-label={person+' · '+p.position+' · '+t.deskJobs}>
+              <span className="staff-name"><Portrait label={person}/><strong>{person}</strong>
+                {p.assigned?.leader && <em>{t.staffLead}</em>}<ArrowUpRight size={15}/>
+              </span>
+              <b className="staff-position">{p.position}</b>
+              <span className="staff-duty">{p.duty}</span>
+              <span className="staff-engine">
+                <span><Bot size={15}/>{t.staffBackend}<b>{backend}</b></span>
+                <span><Cpu size={14}/>{t.staffModel}<b>{model}</b></span>
+                <small>{execution ? t.staffRun+' · '+shortDate(execution.at) : snapshot ? t.staffSnapshot : t.staffNoRun}</small>
+              </span>
+              <AccessRows roster={roster} person={p} t={t}/>
+              <span className="staff-foot">
+                <span>{t.deskOwner} <b>{owned.length}</b>　{t.deskReview} <b>{reviewed.length}</b></span>
+                {p.assigned ? <span>{t.staffOnList}</span> : <span>{t.staffPlan}</span>}
+              </span>
+            </button>
+          })}
+        </div>
+      </section>)}
+    </div>
+  </section>
+}
+
+type Roster = {chart:ChartView;queue?:Queue|null;company:CompanyDetail; data:Workspace
+  people:Map<string,Map<string,string>>; unavailable:string[]; directory?:Directory
+  groups:Group[]; details:Map<string,StaffDetails>}
+
 function useRoster(chart: ChartView | null | undefined, company: CompanyDetail | null | undefined,
-  queue: Queue | null | undefined, data: Workspace, enabled: boolean) {
-  const [checked, setChecked] = useState<{chart:ChartView;queue:Queue;company:CompanyDetail;
-    people:Map<string,Map<string,string>>; unavailable:string[]}>()
+  queue: Queue | null | undefined, data: Workspace, enabled: boolean, accessFailed?: (error:unknown)=>void) {
+  const [checked, setChecked] = useState<Roster>()
   useEffect(()=>{
     setChecked(undefined)
-    if (!enabled || !chart?.active || company?.role!=='admin' || !queue || chart.subject!==company.subject ||
+    if (!enabled || !chart?.active || company?.role!=='admin' || chart.subject!==company.subject ||
+        (queue===undefined && data.workflows.runs.some(r=>r.author===company.subject && r.work)) ||
         chart.issuer!==company.issuer || chart.organizationId!==company.organizationId) return
     const controller = new AbortController()
     const candidates = new Map<string,Queue['tickets']>()
@@ -691,6 +798,8 @@ function useRoster(chart: ChartView | null | undefined, company: CompanyDetail |
     }
     async function read() {
       const people = new Map<string,Map<string,string>>(), unavailable: string[] = []
+      const assignments = new Map<string,Map<string,Assignment>>()
+      const signal = controller.signal
       for (const [role,tickets] of candidates) {
         if (controller.signal.aborted) return
         if (tickets.length!==1) continue
@@ -700,16 +809,49 @@ function useRoster(chart: ChartView | null | undefined, company: CompanyDetail |
           const members = departmentRoster(chart!,ticket,role,snapshot)
           if (members) {
             people.set(role,members)
+            const agents = new Map<string,Assignment>()
+            for (const party of snapshot.mapping!.parties) if (party.id.startsWith('agt_')) {
+              agents.set(party.node,{agentId:party.id,leader:party.id===snapshot.leader!.id,
+                workspaceId:snapshot.workspaceId,departmentId:snapshot.departmentId,revision:snapshot.revision})
+            }
+            assignments.set(role,agents)
             if (!snapshot.ready) unavailable.push(role)
           }
-        } catch { /* Keep chart relationships separate from an unconfirmed department. */ }
+        } catch (error) { if (!signal.aborted) accessFailed?.(error) }
       }
-      if (!controller.signal.aborted) setChecked({company:company!,chart:chart!,queue:queue!,people,unavailable})
+      let directory: Directory | undefined
+      if (import.meta.env.DEV && chart!.version && !signal.aborted) {
+        try {
+          const d = await companyCall(companyPath(company!.organizationId)+'/team/'+chart!.version,company!.subject,signal,fetch)
+          if (directoryFor(d,company!,chart!.version)) directory = d
+        } catch (error) { if (!signal.aborted) accessFailed?.(error) }
+      }
+      const groups = staffGroups(chart!,assignments,directory)
+      const details = new Map<string,StaffDetails>()
+      const publish = ()=>{ if (!signal.aborted) setChecked({company:company!,chart:chart!,queue,data,people,
+        unavailable,directory,groups,details:new Map(details)}) }
+      publish()
+      for (const person of groups.flatMap(g=>g.staff)) {
+        if (signal.aborted) return
+        const {agentId,workspaceId} = person
+        const employee = {...company!,workspaceId,agentId}
+        const row: StaffDetails = {}
+        try {
+          row.key = await employeeKey(employee,signal)
+        } catch (error) { if (!signal.aborted) accessFailed?.(error) }
+        if (!person.execution && !signal.aborted) try {
+          const last = (await profileHistory(employee,signal)).receipts.at(-1)?.edit.change
+          if (last?.kind==='snapshot') row.snapshot = {backend:last.backend,model:last.model}
+        } catch (error) { if (!signal.aborted) accessFailed?.(error) }
+        details.set(person.node,row)
+        publish()
+      }
     }
-    if (candidates.size) void read()
+    void read()
     return ()=>controller.abort()
-  },[chart,company,queue,data,enabled])
-  return enabled && checked && checked.company===company && checked.chart===chart && checked.queue===queue ? checked : undefined
+  },[chart,company,queue,data,enabled,accessFailed])
+  return enabled && checked && checked.company===company && checked.chart===chart && checked.queue===queue &&
+    checked.data===data ? checked : undefined
 }
 
 function TeamMap({ chart, company, node, select, chartCopy, t, accessFailed, roles, roster }: {
@@ -856,7 +998,10 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   const team = page === 'team'
   const jobs = page === 'jobs'
   const roles = published?.definition.roles ?? []
-  const roster = useRoster(chart,company,queue,data, (team || home) && company?.subject===subject && !refreshing && !recordsUnavailable)
+  const roster = useRoster(chart,company,queue,data,(team || home) && company?.subject===subject && !refreshing && !recordsUnavailable,accessFailed)
+  const staff = roster?.groups.flatMap(g=>g.staff) ?? []
+  const activeId = staff.find(p=>p.node===node)?.agentId ?? node
+  const personNode = (id:string)=>staff.find(p=>p.agentId===id)?.node ?? id
   const routes = home ? businessRoutes(views,mine,subject) : []
   const [routeIndex, chooseRoute] = useState(0)
   const route = routes[routeIndex] ?? routes[0]
@@ -871,7 +1016,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   const taskCount = (k: WorkFilter) => k === 'all' ? mine.length : mine.filter(r => workState(r) === k).length
   const visible = mine.filter(r => {
     const a = r.work?.artifact
-    if (team && node && a?.holder !== node && a?.reviewer !== node) {
+    if (team && node && a?.holder !== activeId && a?.reviewer !== activeId) {
       const graph = data.workflows.versions.find(v => v.revision === r.work?.request.workflow)?.graph
       if (graph?.nodes.find(n => n.key === graph.entry)?.action.role !== node) return false
     }
@@ -897,7 +1042,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   }
   const [destination, setDestination] = useState('')
   const chosen = (jobs && visible.find(r => r.id === destination)) || visible[0]
-  const path = (jobs || home) && chosen ? workPath(chosen, views, subject) : []
+  const path = home && route ? route.flatMap(s=>s.run ? [s.run] : []) :
+    (jobs || home) && chosen ? workPath(chosen, views, subject) : []
   const parents = new Map(mine.map(r => [r, inputRow(r, views)?.row.origin]))
   const origin = path.length ? inputRow(path[0], views) : undefined
   // Only preview a field that the current view and the original request both include.
@@ -955,14 +1101,15 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       <button disabled={locked} onClick={() => navigate('model')}><SlidersHorizontal/>{t.studioConfigure}</button>
     </nav>
     <header className="desk-heading">
-      <div><small>{companyName} <ChevronRight size={13}/> {t.deskWork}</small>
-        <h1>{home ? t.deskHome : jobs ? t.deskJobs : team ? t.deskTeam : view?.object.label ?? t.studioViews}</h1>
+      <div><small>{home ? t.deskWork : companyName} <ChevronRight size={13}/> {home ? t.deskHome : t.deskWork}</small>
+        <h1>{home ? companyName : jobs ? t.deskJobs : team ? t.deskTeam : view?.object.label ?? t.studioViews}</h1>
       </div>
       <div className="desk-tools">
         {refresh && <button type="button" title={t.reload} disabled={refreshing} onClick={refresh}><RotateCw size={15}/>{t.deskRefresh}</button>}
         {settings && <details><summary><Settings2 size={16}/>{t.deskOptions}<ChevronDown size={14}/></summary><div>{settings}</div></details>}
       </div>
     </header>
+    {home && roster?.directory && <p className="desk-purpose">{roster.directory.purpose}</p>}
     {home && route && <section className="desk-business">
       <header>
         <h2><Route size={18}/>{t.deskBusiness}</h2>
@@ -991,9 +1138,9 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
               </div>
               {run ? <div className="desk-actors">
                 {a ? <>
-                  <button type="button" onClick={()=>{openPage('team');highlight(a.holder)}}><Portrait label={name(a.holder)}/>{name(a.holder)}<small>{t.deskOwner}</small></button>
+                  <button type="button" onClick={()=>{openPage('team');highlight(personNode(a.holder))}}><Portrait label={name(personNode(a.holder))}/>{name(personNode(a.holder))}<small>{t.deskOwner}</small></button>
                   <ArrowRight size={14}/>
-                  <button type="button" onClick={()=>{openPage('team');highlight(a.reviewer)}}><Portrait label={name(a.reviewer)}/>{name(a.reviewer)}<small>{t.deskReview}</small></button>
+                  <button type="button" onClick={()=>{openPage('team');highlight(personNode(a.reviewer))}}><Portrait label={name(personNode(a.reviewer))}/>{name(personNode(a.reviewer))}<small>{t.deskReview}</small></button>
                 </> : <span>{run.result==null ? t.workPending : t.workStopped}</span>}
                 <button type="button" onClick={()=>{setDestination(run.id);openPage('jobs');setJump(run.id)}}>{t.deskOpen}<ChevronRight size={14}/></button>
               </div> : <small>{t.deskNoRun}</small>}
@@ -1001,6 +1148,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           </div>
         })}
       </div>
+      {preview && <p className="desk-preview" dir="auto">{preview}</p>}
       {route[0].run && <footer><Clock3 size={14}/>{t.deskRunNote}
         {route[0].run.trace[0] && <time>{new Date(route[0].run.trace[0].at*1000).toLocaleString()}</time>}
         {recordLink(route[0].view,route[0].run.work!.request.source,t.deskSource,true)}
@@ -1043,7 +1191,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       <input type="search" aria-label={t.deskSearch} placeholder={t.deskSearch} value={query} onChange={e=>search(e.target.value)}/>
       {stats.map(({key,label})=><button key={key} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{label} · {taskCount(key)}</button>)}
     </div>}
-    {(home || jobs) && !!path.length && <section className="desk-handoff">
+    {((home && !route) || jobs) && !!path.length && <section className="desk-handoff">
       <header>
         <h2><Route size={17}/>{t.deskPath}</h2>
         {home ? <button type="button" className="desk-more" onClick={()=>{setDestination(chosen.id); openPage('jobs')}}>
@@ -1077,11 +1225,20 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         })}
       </div>
     </section>}
+    {!!roster?.groups.length && <DepartmentCards roster={roster} selected={node} name={name} runs={mine} t={t}
+      select={id=>{
+        if (home) openPage('team')
+        highlight(node===id ? '' : id)
+      }}/>}
     {!jobs && <div className="bp-studio-content" ref={content}>
-      <details className="bp-studio-chart" ref={map} open={home || team} onToggle={event => {
-        if (event.target === event.currentTarget && !event.currentTarget.open) highlight('')
-      }}>
-        <summary><Network size={17}/>{chartCopy.chartMap}{chart?.version && <small>v{chart.version}</small>}<ChevronDown size={16}/></summary>
+      {team && node && <div className="desk-row-count desk-person">
+            <strong>{name(node)} · {t.deskAll} {visible.length}</strong>
+            {mine.some(r=>r.work?.artifact?.holder===activeId || r.work?.artifact?.reviewer===activeId) &&
+              <span>{t.deskOwner} {mine.filter(r=>r.work?.artifact?.holder===activeId).length} · {t.deskReview} {mine.filter(r=>r.work?.artifact?.reviewer===activeId).length}</span>}
+            <button onClick={()=>highlight('')}>{t.deskClear}</button>
+          </div>}
+      <details className="bp-studio-chart" ref={map} open={(home || team) && !staff.length}>
+        <summary><Network size={17}/>{staff.length ? t.staffRelations : chartCopy.chartMap}{chart?.version && <small>v{chart.version}</small>}<ChevronDown size={16}/></summary>
         {chart && current ? <>
           {team && company ? <TeamMap key={chart.revision + '-' + chart.at} chart={chart} company={company}
             roles={roles} roster={roster?.people ?? new Map()}
@@ -1090,11 +1247,6 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
             if (home) openPage('team')
             highlight(node === id ? '' : id)
           }} />}
-          {node && <div className="desk-row-count">
-            <strong>{name(node)} · {t.deskOwner} {mine.filter(r=>r.work?.artifact?.holder===node).length} · {t.deskReview} {mine.filter(r=>r.work?.artifact?.reviewer===node).length}</strong>
-            <button onClick={()=>highlight('')}>{t.deskClear}</button>
-          </div>}
-          {roster?.unavailable.map(role=><p key={role}>{name(role)} · {t.deskUnavailable}</p>)}
           <small>{chartCopy.chartActive} · {new Date(chart.at * 1000).toLocaleString()} · {t.studioMapHint}</small>
         </> : <section className="desk-placeholder">
           <Network size={38} aria-hidden="true" />
@@ -1103,6 +1255,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
             {chartCopy.chartTitle}<ArrowUpRight size={15}/></a>}
         </section>}
       </details>
+      {roster?.unavailable.map(role=><p key={role}>{name(role)} · {t.deskUnavailable}</p>)}
       {team && current && <p>{t.deskHint}</p>}
       {!team && <div>
       {missingRecord ? <p role="status" className="bp-problems">{t.studioMissingRecord}</p> :
@@ -1183,7 +1336,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       </div>}
     </div>}
     <aside className="desk-inbox">
-      <header><h2><Inbox size={17}/>{t.studioTrail}</h2>
+      <header><h2><Inbox size={17}/>{team && node ? name(node)+' · ' : ''}{t.studioTrail}</h2>
         {!jobs && <button onClick={()=>openPage('jobs')}>{t.deskAllActivity}<ArrowUpRight size={14}/></button>}</header>
       {queue === null && <p role="status">{chartCopy.dispatch_unconfirmed}</p>}
       {!mine.length && <section className="desk-placeholder">

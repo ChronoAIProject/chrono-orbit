@@ -18,6 +18,11 @@ export function ChartMap({ chart, t, selected, select, changes, roles, roster }:
   const [choice, setChoice] = useState('')
   const nodes = new Map(chart.nodes.map(n => [n.id, n]))
   const id = selected ?? choice
+  useLayoutEffect(() => {
+    const box = viewport.current
+    const active = box?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')
+    if (box && active) box.scrollLeft = active.offsetLeft - box.clientWidth/2
+  },[id,available,chart])
   const levels = chartLevels(chart)
   // Place each independent root just above its earliest destination. Peers
   // connecting to a later row then share a tier without implied reporting lines.
@@ -40,7 +45,9 @@ export function ChartMap({ chart, t, selected, select, changes, roles, roster }:
   for (const edge of chart.edges) if (nodes.has(edge.target)) duties.get(edge.source)?.push(edge)
   const primary = (key:string) => {
     const edges = duties.get(key)!
-    return edges.find(e=>roster?.get(e.target)?.get(key)===e.kind) ?? edges.find(e=>roles?.includes(e.target)) ?? edges[0]
+    return edges.find(e=>roster?.get(e.target)?.get(key)===e.kind)
+      ?? edges.find(e=>roles?.includes(e.target))
+      ?? (edges.length===1 ? edges[0] : undefined)
   }
   const cell = Math.max(144, Math.min(206, Math.floor((available || columns * 206) / columns)))
   const width = columns * cell
@@ -105,7 +112,7 @@ export function ChartMap({ chart, t, selected, select, changes, roles, roster }:
               <small className="org-role">{role}{total>1 && ' +'+(total-1)}</small>
               <span className="org-group" data-assigned={assigned || undefined}>{group}</span>
               <span className="org-duty">{duty.scope || t.chartDutyUnknown}</span>
-            </> : <small>{n.kind}</small>}
+            </> : <small>{n.kind}{total>1 && ' · '+t.chartEdges+' '+total}</small>}
           </button>
         })}
       </div>

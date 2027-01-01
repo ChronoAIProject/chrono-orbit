@@ -83,3 +83,78 @@ test('rotate per connection, skip a stopped replica, then use it after recovery'
   await Promise.all(servers.map(server => new Promise(resolve => server.close(resolve))))
   await assert.rejects(read(), { code: 'ECONNREFUSED' })
 })
+
+import { teamDirectory } from './vite.config.ts'
+import { serviceSummary, staffGroups } from './src/team.ts'
+
+const org='12345678-1234-1234-1234-123456789abc'
+const identity={subject:'viewer',issuer:'issuer',organizationId:org,role:'admin'}
+const workspaceId='wsp_00000000000000000000000001'
+const agentId='agt_00000000000000000000000002'
+const node='editor'
+const employee={agentId,node,position:'Edit',duty:'Check the evidence'}
+const directory={...identity,role:undefined,version:7,workspaceId,purpose:'Journal',
+  departments:[{name:'Newsroom',mission:'Research',staff:[employee]}],services:[]}
+
+test('local staff directory requires a live company admin and never passes through raw records',async()=>{
+  let reads=0
+  async function visit({viewer=identity,data=directory,headers={},method='GET',version=7,dir='/local',url=''}={}){
+    const handler=teamDirectory(dir, async(id,sub,cookie)=>{
+      assert.deepEqual([id,sub,cookie],[org,'viewer','session'])
+      return viewer
+    },async path=>{
+      reads++
+      assert.equal(path,'/local/'+org+'.json')
+      return JSON.stringify(data)
+    })
+    const res=Object.assign(new EventEmitter(),{statusCode:200,cache:'',body:'',
+      setHeader(k,v){if (k==='Cache-Control') this.cache=v},end(value){this.body=value}})
+    await handler({method,url:url||'/api/v1/companies/'+org+'/team/'+version,
+      headers:{'x-orbit-subject':'viewer',cookie:'session',...headers}},res,()=>{res.statusCode=0})
+    if(res.statusCode){
+      assert.match(res.cache,/no-store/)
+      if(res.statusCode===200)assert.deepEqual(JSON.parse(res.body),JSON.parse(JSON.stringify(directory)))
+      else assert.equal(res.body,'{}')
+    }
+    return res.statusCode
+  }
+  for(const patch of [{role:'member'},{subject:'other'},{organizationId:'other'}])
+    assert.equal(await visit({viewer:{...identity,...patch}}),403)
+  for(const patch of [{method:'POST'},{headers:{cookie:''}},{headers:{'sec-fetch-site':'cross-site'}}])
+    assert.equal(await visit(patch),403)
+  assert.equal(await visit({url:'/api/v1/companies/../team/7'}),0)
+  assert.equal(await visit({dir:''}),0)
+  assert.equal(reads,0)
+  assert.equal(await visit({version:9}),404)
+  assert.equal(await visit({data:{...directory,issuer:'other'}}),404)
+  for(const person of [{...employee,secret:'private'},{...employee,execution:{run:'r',version:7,at:123,model:'m',backend:'b',token:'private'}}]){
+    assert.equal(await visit({data:{...directory,departments:[{...directory.departments[0],staff:[person]}]}}),404)
+  }
+  assert.equal(await visit(),200)
+})
+
+test('names never extend the granted service scope and a stale read cannot keep access current',()=>{
+  const names=[{id:'s',label:'Channel',operations:[{id:'read',label:'Read'},{id:'send',label:'Send'}]}]
+  const grant={validUntil:30,access:[{serviceId:'s',endpointIds:['read']}]}
+  const view={receipt:{update:{change:{kind:'assign',grant}}},state:'unused'}
+  const before=serviceSummary(view,names,10)
+  assert.equal(before.state,'unused')
+  assert.deepEqual(before.services[0].operations,[names[0].operations[0]])
+  assert.equal(serviceSummary({...view,state:'verified'},names,30).state,'expired')
+  assert.equal(serviceSummary({...view,state:'revoked'},names,10).services.length,0)
+  assert.equal(serviceSummary(view,[{...names[0],id:'other'}],10).services[0].operations[0].label,'read')
+})
+
+test('department and agent identity constrain local reads even if display names match',()=>{
+  const chart={active:{nodes:[{id:node,label:'Editor'},{id:'group',label:'Department'}],edges:[]}}
+  const readback={departmentId:'d',revision:3}
+  const group=directory.departments[0]
+  const data={...directory,departments:[{...group,staff:[{...employee,readback}]}]}
+  const linked=(patch={},source=data)=>staffGroups(chart,new Map([['group',new Map([[node,
+    {...readback,workspaceId,agentId,...patch}]])]]),source)
+  assert.deepEqual(linked()[0].staff[0].readback,readback)
+  for(const patch of [{revision:4},{agentId:'other'},{workspaceId:'other'},{departmentId:'other'}])
+    assert.equal(linked(patch)[0].staff[0].readback,undefined)
+  assert.equal(staffGroups(chart,new Map(),data)[0].staff[0].readback,undefined)
+  assert.equal(linked({},null)[0].name,'Department')
+})

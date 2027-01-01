@@ -44,7 +44,7 @@ fi
 export APP_DEV_STATE
 export APP_DEV_SOURCE="$PWD"
 export COMPOSE_FILE="$PWD/infra/local/compose.yaml" COMPOSE_PROJECT_NAME="chrono-app-$project"
-mkdir -p "$APP_DEV_STATE/keys"
+mkdir -p "$APP_DEV_STATE/keys" "$APP_DEV_STATE/team"
 if [ -f "$APP_DEV_STATE/context" ]; then
     DOCKER_CONTEXT=$(cat "$APP_DEV_STATE/context")
     export DOCKER_CONTEXT

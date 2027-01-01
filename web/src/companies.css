@@ -187,7 +187,7 @@ main.companies[tabindex="-1"]:focus { outline: none; }
 .dispatch-delivery section { padding-block: 0.75rem; border-top: 1px solid currentColor; }
 .dispatch-delivery section > p { white-space: pre-wrap; line-height: 1.65; }
 
-.org-map { min-width: 0; margin-block: 18px; color: var(--text-accent); }
+.org-map { min-width: 0; margin-block: 18px; color: var(--text-accent); display:flex; flex-direction:column; }
 .org-scroll { overflow: auto; max-height: 540px; border-radius: 14px; border: 1px solid var(--line); background: radial-gradient(var(--line) 1px, transparent 1px) center/16px 16px; padding: 18px 4px; }
 .org-stage { position: relative; margin: auto; }
 .org-stage > svg { position: absolute; inset: 0; }
@@ -200,7 +200,8 @@ main.companies[tabindex="-1"]:focus { outline: none; }
 .org-group { font-size:11px; color:#525b72; background:#eef1f6; border-radius:5px; padding:3px 4px; margin-block:3px; }
 .org-group[data-assigned] { color:#086858; background:#dff5ed; }
 .org-stage button .org-duty { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; white-space:normal; font-size:12px; line-height:1.45; color:var(--muted); overflow-wrap:anywhere; }
-.org-connections { padding: 12px 4px; line-height: 1.8; overflow-wrap: anywhere; color: var(--fg); }
+.org-connections { order:-1; padding: 4px 0 10px; line-height: 1.6; overflow-wrap: anywhere; color: var(--fg); }
+.org-connections > details { display:inline-block; margin-top:3px; }
 .org-connections > div { padding:9px 12px; margin-top:6px; border-left:3px solid var(--accent); background:var(--wash); border-radius:5px; font-size:13px; }
 .org-connections > div > span { display:block; font-size:12px; font-weight:600; color:var(--text-accent); }
 .org-connections details { font-size:12px; color:var(--muted); }

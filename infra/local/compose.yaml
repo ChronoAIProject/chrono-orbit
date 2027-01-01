@@ -181,10 +181,12 @@ services:
       - ${APP_DEV_SOURCE}/web:/app/web:ro
       - ${APP_DEV_SOURCE}/docs:/app/docs:ro
       - ${APP_DEV_SOURCE}/locales.json:/app/locales.json:ro
+      - ${APP_DEV_STATE}/team:/run/orbit-team:ro
       - modules:/app/web/node_modules
     environment:
       OPENUI_TELEMETRY_DISABLED: "1"
       APP_DEV_API_PORTS: 3001,3002,3003
+      APP_DEV_TEAM_DIR: /run/orbit-team
       # One delivery needs several live checks against the same 10 requests/s provider.
       APP_DEV_DELIVERY_INTERVAL_MS: "700"
     command: [sh, -ec, "npm ci --no-audit --no-fund && exec npm run dev -- --host 0.0.0.0 --strictPort"]
