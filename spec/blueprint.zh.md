@@ -1080,3 +1080,9 @@ openchrono:interrogate 在真实副本集的写入前挂起已经通过预检的
 openchrono:architect、openchrono:implement 把这些新命令的蓝图、效果和回执条件写与本公司营业检查放入同一笔多数提交事务。范围沿用原先的营业预检，包含新计划、认领、流程启动、纠偏立项和模拟付款请求。先按主体、原键与摘要查回，未决不换键。合同暂停与终止按同版报价识别，停止营业也能办。资金保护、补偿及原件核实仍走原路径。只有明确独立可写单机沿用预检后单文档条件写，拓扑未知不降级。
 
 openchrono:verify 用 pause_before_journal 核对 409 company_paused 与整份蓝图不变，客服两轮均核。editorial_tenant_journal_and_review_are_shared_between_clients 还在首笔事务已写未提交时发同键。第二笔发生版本竞争后只订阅本公司一次，等候事件最多 500 毫秒。事件和超时均不代表结果，依多数读取的原键回执判断，缺证保持冲突或未决。两端各得 r11、仅一份模拟效果，暂停中原键可读且可查证。未覆盖独立外部服务的原子停发、分片、切主或生产。
+
+### 暂停或复业时已在处理的旧时段（#35、#75）
+
+openchrono:interrogate 在真实副本集的定时器预检后、蓝图条件写前分别插入暂停和暂停后复业。原来两种情况各启动一次。openchrono:architect、openchrono:implement 让定时任务在同一事务内按原时段与最近复业秒复核 company_operating。所有公司状态决议在 Cabinet::persist 中先写公司蓝图版本，蓝图提交已占住同一行，因此在这笔事务中只读该公司状态即可，不会为普通蓝图额外创建生命周期集合。独立月账与采购仍使用各自的事务保护。
+
+openchrono:verify 的 clock_must_not_launch_a_slot_across_pause_or_resume 使用时段和暂停投影夹具。两种交错都只消费一次原时段，r4、consumed=1、runs=0。原流程到期收尾和服务升级不因停业丢失。未覆盖远程发送或多节点切主。

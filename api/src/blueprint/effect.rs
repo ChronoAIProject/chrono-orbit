@@ -557,7 +557,7 @@ impl Ledger<'_> {
             .transpose()
     }
 
-    // verus-boundary c421800107a99c0c9fe41ea29cbfee8266d40ac9027fb5fa8ee9ff1c71141377 Serializes original step or proof and applies advance_effect through the tenant revision CAS.
+    // verus-boundary a53ece410f2d4c303b30a5b853a1bfb771f3df810d54cc7466edd776dad432ce Serializes original step or proof and applies advance_effect through the tenant revision CAS.
     pub(super) async fn effect_transition(
         &self,
         item: &EffectIntent,
@@ -596,7 +596,7 @@ impl Ledger<'_> {
                 } else {
                     super::storage::Hold::Protect
                 },
-                |_| false,
+                |_| super::storage::Admission::Existing,
                 |w| {
                     let revision =
                         policy::next_revision(w.revision, w.revision).ok_or(Failure::Capacity)?;

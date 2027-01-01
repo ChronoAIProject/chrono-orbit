@@ -179,7 +179,7 @@ impl Workspace {
 }
 
 // One subscription and one deadline per replica. Subscribe before loading pending work on restart.
-// verus-boundary 09df1ce43bbb1f2634a7e1784dbd4ccb7069cafe67d06798182949307715d6a1 Subscribes to MongoDB changes before loading deadlines and passes each elapsed Tokio timer to the journaled CAS.
+// verus-boundary 3ec708ff8970b55d32ada45244d224752cb7f0a1533fab7bf82b26bfa9ff7a43 Subscribes to MongoDB changes before loading deadlines and passes each elapsed Tokio timer to the journaled CAS.
 pub(super) async fn clock(app: &App) -> Outcome<()> {
     let collection = app.store.durable_collection("orbitBlueprints");
     // Only workspaces with outstanding deadlines participate in the ordered lookup.
@@ -232,14 +232,33 @@ pub(super) async fn clock(app: &App) -> Outcome<()> {
         }
         let key = format!("clock-{expected}-{due}");
         let allowed = tenant.operating(Some(due)).await?;
-        let result = tenant
-            .transact(&key, key.as_bytes(), |workspace| {
-                if let Some(receipt) = workspace.skip_paused_slot(expected, due, now(), allowed)? {
-                    return Ok(receipt);
-                }
-                workspace.fire_once(expected, due, now())
-            })
-            .await;
+        let result =
+            tenant
+                .transact_funded(
+                    &key,
+                    key.as_bytes(),
+                    super::storage::Hold::None,
+                    |workspace| {
+                        if allowed
+                            && workspace.workflows.schedules.iter().any(|s| {
+                                !s.paused && s.slots.get(s.consumed as usize) == Some(&due)
+                            })
+                        {
+                            super::storage::Admission::Scheduled(due)
+                        } else {
+                            super::storage::Admission::Existing
+                        }
+                    },
+                    |workspace| {
+                        if let Some(receipt) =
+                            workspace.skip_paused_slot(expected, due, now(), allowed)?
+                        {
+                            return Ok(receipt);
+                        }
+                        workspace.fire_once(expected, due, now())
+                    },
+                )
+                .await;
         match result {
             Ok(_) | Err(Failure::Conflict(_)) => {}
             Err(err) => return Err(err),

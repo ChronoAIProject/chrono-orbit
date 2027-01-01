@@ -38,6 +38,13 @@ fn version_roles(document: &mut Document, encode: bool) -> Outcome<()> {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum Admission {
+    Existing,
+    New,
+    Scheduled(u64),
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum Hold {
     None,
     Check,
@@ -97,7 +104,7 @@ impl Ledger<'_> {
     }
 
     /// A single majority-acknowledged CAS includes the new version and original receipt.
-    // verus-boundary 92338f76801218cf3665b26f0a04e9af22d27d9d34c4695e2dd4aa99fdb72d9e mechanical: serializes the administrator command for the shared MongoDB transaction and receipt lookup.
+    // verus-boundary 192dbb5b08310175258cb99e9c27bb000959b236f59139bf63e44d33e350fe89 mechanical: serializes the administrator command for the shared MongoDB transaction and receipt lookup.
     pub async fn commit(&self, key: &str, command: Command) -> Outcome<Receipt> {
         let bytes = serde_json::to_vec(&command).map_err(|_| Failure::Unavailable)?;
         let new_work = matches!(
@@ -136,7 +143,13 @@ impl Ledger<'_> {
                 key,
                 &bytes,
                 hold,
-                |_| new_work,
+                |_| {
+                    if new_work {
+                        Admission::New
+                    } else {
+                        Admission::Existing
+                    }
+                },
                 |book| {
                     let recover = match &command.change {
                         Change::Flow {
@@ -189,7 +202,7 @@ impl Ledger<'_> {
             .await
             .map(|(receipt, _)| receipt)
     }
-    // verus-boundary b7be5dc6bc173b095dd5e81bacf911fbfb390b70e95297cc880e66f90fa26d26 Forwards the positive acknowledgement flag for non-funded commands that may initiate a bank simulation.
+    // verus-boundary 9250f91dc8ae66abfe9487c503b13a0c51bbb9261588e6ab9f5bc15db1a6a03b Forwards the positive acknowledgement flag for non-funded commands that may initiate a bank simulation.
     pub(super) async fn transact_fresh(
         &self,
         key: &str,
@@ -197,8 +210,20 @@ impl Ledger<'_> {
         new_work: bool,
         mutate: impl FnOnce(&mut Workspace) -> Outcome<Receipt>,
     ) -> Outcome<(Receipt, bool)> {
-        self.transact_funded(key, bytes, Hold::None, |_| new_work, mutate)
-            .await
+        self.transact_funded(
+            key,
+            bytes,
+            Hold::None,
+            |_| {
+                if new_work {
+                    Admission::New
+                } else {
+                    Admission::Existing
+                }
+            },
+            mutate,
+        )
+        .await
     }
 
     // verus-boundary 6252be50e8b935bdb2280ad23d9884836c44d00188a44c5fbcf4b3ebf8663ed1 Performs version-conditional writes of the scoped reservation guard and the tenant blueprint in one journaled majority transaction. No provider operation occurs inside it.
@@ -243,8 +268,14 @@ impl Ledger<'_> {
         Ok(())
     }
 
-    // verus-boundary 3f77b0a890beae10e90ddea213d370626a4656133c964517fe3902914a3da053 Stages a single tenant replacement and verifies guard_ledger_operating in the same majority transaction. A failed guard cannot publish either the operation or its receipt.
-    async fn persist_operating(&self, filter: Document, row: Document, first: bool) -> Outcome<()> {
+    // verus-boundary c00d19d06a75753d2be818e6b623346c93d89b37c4c3008818435ac74ed4af19 Stages a single tenant replacement and verifies check_staged_work in the same majority transaction. A failed guard cannot publish either the operation or its receipt.
+    async fn persist_operating(
+        &self,
+        filter: Document,
+        row: Document,
+        first: bool,
+        due: Option<u64>,
+    ) -> Outcome<()> {
         use mongodb::options::{Acknowledgment, WriteConcern};
         let db = &self.store.db;
         let mut session = db.client().start_session().await?;
@@ -272,9 +303,7 @@ impl Ledger<'_> {
             }
             #[cfg(test)]
             super::effect_tests::checkpoint(super::effect_tests::Cut::JournalStaged).await;
-            super::lifecycle::guard_ledger_operating(self, &mut session)
-                .await
-                .map_err(Failure::Auth)
+            self.check_staged_work(&mut session, due).await
         }
         .await;
         if let Err(error) = result {
@@ -320,13 +349,13 @@ impl Ledger<'_> {
         Ok(confirmed)
     }
 
-    // verus-boundary b43fe639b836e87c2af0941fde4350505c8559e1ef132f551a45aa5fa094c335 Replays the original receipt before any fresh-work checks. Applies fits_workspace and local_delivery_transaction to select a guarded replacement, retaining the funded reservation and recovery paths.
+    // verus-boundary 14c3791445e01b0e80143f8fc672caba09716568648183a1b9f4db31813cfff0 Replays the original receipt before any fresh-work checks. Applies fits_workspace and local_delivery_transaction to select a guarded replacement, retaining the funded reservation and recovery paths.
     pub(super) async fn transact_funded(
         &self,
         key: &str,
         bytes: &[u8],
         hold: Hold,
-        requires_open: impl FnOnce(&Workspace) -> bool,
+        admission: impl FnOnce(&Workspace) -> Admission,
         mutate: impl FnOnce(&mut Workspace) -> Outcome<Receipt>,
     ) -> Outcome<(Receipt, bool)> {
         let fingerprint = digest(&SHA256, bytes)
@@ -338,8 +367,12 @@ impl Ledger<'_> {
         if let Some(receipt) = ledger.replay(self.author, key, &fingerprint)? {
             return Ok((receipt, false));
         }
-        let new_work = requires_open(&ledger);
-        if new_work && !self.operating(None).await? {
+        let (new_work, due) = match admission(&ledger) {
+            Admission::Existing => (false, None),
+            Admission::New => (true, None),
+            Admission::Scheduled(slot) => (true, Some(slot)),
+        };
+        if new_work && !self.operating(due).await? {
             return Err(Failure::Conflict("company_paused"));
         }
         let previous = ledger.revision;
@@ -410,7 +443,10 @@ impl Ledger<'_> {
         if super::policy::local_delivery_transaction(new_work, topology)
             .ok_or(Failure::Unavailable)?
         {
-            return match self.persist_operating(filter, row, previous == 0).await {
+            return match self
+                .persist_operating(filter, row, previous == 0, due)
+                .await
+            {
                 Ok(()) => Ok((receipt, true)),
                 Err(error) => {
                     let current = if matches!(error, Failure::Conflict("revision_conflict")) {

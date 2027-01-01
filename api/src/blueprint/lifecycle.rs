@@ -313,6 +313,31 @@ pub(crate) async fn admit_new(
     }
 }
 impl Ledger<'_> {
+    // verus-boundary a9cd03723377a0560f361eefa30464ba488246d46232e40e58c4615369680788 Reads the exact gate and evaluates company_operating under a staged replacement of the charter document that every lifecycle decision must write first.
+    pub(super) async fn check_staged_work(
+        &self,
+        session: &mut mongodb::ClientSession,
+        due: Option<u64>,
+    ) -> Outcome<()> {
+        // Cabinet::persist writes the same orbitBlueprints key via guard_revision
+        // even for a company's first pause. This transaction already owns it.
+        // A read here also avoids creating an empty lifecycle collection.
+        let gate = self
+            .store
+            .db
+            .collection::<bson::Document>(COLLECTION)
+            .find_one(doc! {"_id":lifecycle_id(self.issuer,self.organization)})
+            .projection(doc! {"records.mode":1,"records.resumed":1})
+            .session(session)
+            .await?;
+        if let Some(row) = gate {
+            if !gate_allows(&row, due).map_err(Failure::Auth)? {
+                return Err(Failure::Conflict("company_paused"));
+            }
+        }
+        Ok(())
+    }
+
     // verus-boundary 4b8b4b94a39e6c2948546167401d08e45b2b501ef6391ac2a2607f464134373b Gets the same live admission decision at the actual timer slot or provider send.
     pub(super) async fn operating(&self, at: Option<u64>) -> Outcome<bool> {
         allows(self.store, self.issuer, self.organization, at)

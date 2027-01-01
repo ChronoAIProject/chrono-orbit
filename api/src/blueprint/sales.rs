@@ -713,7 +713,7 @@ impl Workspace {
  security(("NyxIDProxy"=[]),("BrowserSession"=[])),
  params(("organization"=String,Path),("Idempotency-Key"=String,Header)),
  request_body=SalesCommand,responses((status=200,body=Receipt),(status=401,description="Sign in"),(status=403,description="Manager required"),(status=404,description="Unavailable"),(status=409,description="Stale, unapproved or unsigned"),(status=422,description="Invalid command"),(status=503,description="Reconcile by original key")))]
-// verus-boundary 41032b2dc6159c5037dd885b857e5b4fc8de7b9aad8ed728fb290150b55dcbba Authenticate once at the existing management boundary and commit using the company-scoped idempotency ledger.
+// verus-boundary c66d4f37ae4a6dde73d42b0b5cd03dae72df9b0bfcab44bde41cd63da72c600b Authenticate once at the existing management boundary and commit using the company-scoped idempotency ledger.
 pub(super) async fn sales_write(
     State(a): State<App>,
     Path(org): Path<String>,
@@ -753,13 +753,18 @@ pub(super) async fn sales_write(
         &bytes,
         super::storage::Hold::None,
         |w| {
-            new_work
+            if new_work
                 && !execution.is_some_and(|quote| {
                     w.sales.quotes.iter().any(|q| {
                         q.revision == quote
                             && matches!(q.terms.kind, QuoteKind::Pause | QuoteKind::Terminate)
                     })
                 })
+            {
+                super::storage::Admission::New
+            } else {
+                super::storage::Admission::Existing
+            }
         },
         |w| w.sales_change(&db, &a.signatories, cmd, crate::identity::now()),
     )
