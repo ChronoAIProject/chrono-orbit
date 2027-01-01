@@ -373,3 +373,32 @@
 .desk-directory a > svg:nth-child(3) { margin-left:auto; }
 .desk-directory small { display:block; font-size:12px; margin-top:3px; }
 .orbit-site .desk-directory a.desk-add:not(.primary-button) { border-style:dashed; color:var(--text-accent); }
+
+.desk-handoff { grid-column:1/-1; border:1px solid var(--line); border-radius:10px; padding:16px 20px 20px; }
+.desk-handoff h2 svg { color:var(--accent); }
+.desk-handoff select { min-width:0; max-width:100%; background:var(--panel); padding:6px 10px; font-size:13px; border:1px solid var(--line); border-radius:7px; color:var(--fg); }
+.desk-route { display:flex; align-items:stretch; margin-top:16px; overflow-x:auto; padding:4px; background:radial-gradient(#e7e8f0 .85px, transparent 1px) center/16px 16px; }
+.desk-route .desk-origin,.desk-route .desk-hop { display:flex; flex:1 0 190px; min-width:190px; align-items:center; }
+.desk-route .desk-origin { flex-direction:column; justify-content:center; gap:6px; flex:0.65 0 132px; min-width:132px; border:1px dashed #c3bae2; border-radius:9px; padding:10px; background:#f7f6ff; }
+.desk-origin>svg,.desk-hop>svg { color:var(--accent); }
+.desk-route .desk-hop:first-child > svg { display:none; }
+.desk-hop>svg { flex:0 0 38px; }
+.desk-route .desk-hop button:not(.primary-button) {
+  flex:1; min-width:0; align-self:stretch; flex-direction:column; align-items:stretch; text-align:left;
+  border-radius:9px; gap:8px; padding:12px 14px; box-shadow:0 2px 4px #25203a08;
+}
+.desk-hop strong,.desk-hop button>span { display:flex; align-items:center; gap:7px; flex-wrap:wrap; }
+.desk-hop strong:before { content:""; width:7px; height:7px; border-radius:50%; background:var(--tone); }
+.desk-hop strong svg { margin-left:auto; color:var(--muted); }
+.desk-hop button > span { color:var(--muted); font-size:13px; }
+.desk-hop .desk-face { width:24px; height:24px; font-size:12px; }
+.desk-jobs .desk-inbox article:focus { background:#f7f6ff; outline:2px solid #cec6ff; outline-offset:3px; }
+@media(max-width:760px) {
+  .desk-handoff { padding:14px; }
+  .desk-route,.desk-route .desk-hop { flex-direction:column; }
+  .desk-route .desk-origin,.desk-route .desk-hop { flex:0 0 auto; min-width:0; }
+  .desk-route .desk-origin { flex-direction:row; flex-wrap:wrap; justify-content:start; }
+  .desk-origin a { margin-left:auto; }
+  .desk-hop>svg { flex-basis:30px; transform:rotate(90deg); }
+  .desk-route .desk-hop button:not(.primary-button) { gap:4px; padding:10px 12px; }
+}

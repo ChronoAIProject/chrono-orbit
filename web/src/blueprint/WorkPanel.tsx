@@ -341,6 +341,34 @@ function Portrait({label}: {label: string}) {
     {Array.from(label)[0] || '·'}</span>
 }
 
+// Only follow unique rows in the caller's published projection. A raw record
+// of the same type, a shared label or a nearby timestamp cannot join two jobs.
+function inputRow(run: FlowRun, views: StudioView[]) {
+  const binding = run.work
+  if (!binding) return
+  const {request, artifact} = binding
+  if (artifact && (artifact.source.id !== request.source || artifact.source.version !== request.version)) return
+  const view = views.find(v => v.key === request.view && v.version === request.version)
+  if (!view) return
+  const rows = view.rows.filter(row => row.id === request.source)
+  if (rows.length === 1) return {view, row:rows[0]}
+}
+
+export function workPath(last: FlowRun, views: StudioView[], subject: string) {
+  const path: FlowRun[] = []
+  const seen = new Set<string>()
+  let run: FlowRun | undefined = last
+  while (run?.work && run.author === subject) {
+    if (seen.has(run.id)) return []
+    seen.add(run.id)
+    path.push(run)
+    const parent: FlowRun | undefined = inputRow(run, views)?.row.origin
+    if (!parent?.result || !parent.work?.artifact?.approval) break
+    run = parent
+  }
+  return path.reverse()
+}
+
 function TeamMap({ chart, company, node, select, chartCopy, t, accessFailed }: {
   chart: ChartView; company: CompanyDetail; node: string; select: (id:string) => void
   chartCopy: Record<string,string>; t: Record<string,string>; accessFailed?: (error:unknown) => void
@@ -516,6 +544,21 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     search('')
     window.scrollTo(0,0)
   }
+  const [destination, setDestination] = useState('')
+  const chosen = visible.find(r => r.id === destination) ?? visible[0]
+  const path = jobs && chosen ? workPath(chosen, views, subject) : []
+  const parents = new Map(mine.map(r => [r, inputRow(r, views)?.row.origin]))
+  const origin = path.length ? inputRow(path[0], views) : undefined
+  const [jump, setJump] = useState('')
+  useEffect(() => {
+    if (!jump) return
+    const row = document.getElementById('work-' + jump)
+    if (row) {
+      row.focus({preventScroll:true})
+      row.scrollIntoView({block:'center'})
+    }
+    setJump('')
+  }, [jump])
   const recent = mine.filter(r => workState(r) === 'active')
   const attention = (recent.length ? recent : mine.filter(r => workState(r) === 'completed')).slice(0,2)
   const companyName = company?.company?.name ?? t.company
@@ -600,6 +643,36 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       <input type="search" aria-label={t.deskSearch} placeholder={t.deskSearch} value={query} onChange={e=>search(e.target.value)}/>
       {stats.map(({key,label})=><button key={key} aria-pressed={filter===key} onClick={()=>setFilter(key)}>{label} · {taskCount(key)}</button>)}
     </div>}
+    {jobs && !!path.length && <section className="desk-handoff">
+      <header>
+        <h2><Route size={17}/>{t.deskPath}</h2>
+        <select aria-label={t.deskTraceJob} value={chosen.id} onChange={e=>setDestination(e.target.value)}>
+          {visible.map(r => <option key={r.id} value={r.id}>{titleOf(r)} · {r.id.slice(-6)}</option>)}
+        </select>
+      </header>
+      <div className="desk-route">
+        {origin && !origin.row.origin && <div className="desk-origin">
+          <Layers3 size={19}/><strong>{origin.view.object.label}</strong>
+          {recordLink(origin.view, origin.row.id, t.deskSource, true)}
+        </div>}
+        {path.map(r=>{
+          const owner = r.work!.artifact
+          const started = r.trace?.[0]?.at
+          return <div key={r.id} className="desk-hop">
+            <ArrowRight size={18}/>
+            <button type="button" className={'is-'+workState(r)} onClick={()=>{
+              if (!visible.includes(r)) { search(''); setFilter('all') }
+              setJump(r.id)
+            }}>
+              <strong>{titleOf(r)}<ArrowUpRight size={14}/></strong>
+              {owner ? <span><Portrait label={name(owner.holder)}/>{name(owner.holder)}
+                <ArrowRight size={14}/>{name(owner.reviewer)}</span> : <span>{r.result == null ? t.workPending : t.workStopped}</span>}
+              <small>{started != null ? new Date(started*1000).toLocaleString() : r.id.slice(-6)}</small>
+            </button>
+          </div>
+        })}
+      </div>
+    </section>}
     {!jobs && <div className="bp-studio-content" ref={content}>
       <details className="bp-studio-chart" ref={map} open={home || team} onToggle={event => {
         if (event.target === event.currentTarget && !event.currentTarget.open) highlight('')
@@ -698,13 +771,13 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         const { request, artifact } = run.work!
         const flow = data.workflows.versions.find(v => v.revision === request.workflow)
         const step = flow?.graph.nodes.find(n => n.key === flow.graph.entry)
-        const source = mine.find(r => r.work?.artifact?.id === request.source)
+        const source = parents.get(run)
         const title = data.versions.find(v => v.revision === request.version)?.definition.objects.find(o => o.key === request.output)?.label
         const input = views.find(v => v.key === request.view && v.version === request.version)
         const targets = views.filter(v => v.version === request.version && v.rows.some(r => r.origin === run))
         const ticket = studioTicket(run, queue, company)
-        const linked = artifact ? mine.filter(r => r.work?.request.source === artifact.id && r.work.request.version === request.version) : []
-        return <article key={run.id} id={'work-' + run.id}>
+        const linked = artifact?.approval ? mine.filter(r => r !== run && parents.get(r) === run) : []
+        return <article tabIndex={-1} key={run.id} id={'work-' + run.id}>
           <header><h3>{title ?? request.output}</h3>
             <strong className={'desk-badge is-' + workState(run)}>{artifact ? t.deskCompleted : run.result == null ? (ticket ? movement(ticket.status) : t.workPending) : t.workStopped}</strong>
           </header>

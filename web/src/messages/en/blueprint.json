@@ -1,4 +1,6 @@
 {
+  "deskPath": "Handoff path",
+  "deskTraceJob": "Select a task to trace",
   "deskChoose": "Choose a company to view its team and work.",
   "deskStart": "Start a company or connect an existing organization in My companies.",
   "deskNewCompany": "Start a company",
