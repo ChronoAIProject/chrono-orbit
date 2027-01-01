@@ -379,6 +379,51 @@ export function workInputs({revision, definition}: Pick<Version, 'revision' | 'd
   return inputs
 }
 
+// Optional display text belongs to the publication. Never take an operation,
+// target, input or extra column from a caption or from the layout.
+type Captions = {
+  states: Map<string,string>; transitions: Map<string,string>; edges: Map<string,string>
+  options: Map<string,Map<string,string>>
+}
+export function viewPresentation(view: Definition['views'][number], object: ObjectType, edges: Definition['edges']):
+  {openUi?: string | null; captions?: Captions} {
+  const source = view.openUi
+  if (!source?.trimStart().startsWith('{')) return {openUi:source}
+  function entries(value: unknown, keys: string[]): [string,unknown][] {
+    if (!value || typeof value !== 'object' || Array.isArray(value) ||
+        Object.keys(value).some(k => !keys.includes(k))) throw Error()
+    return Object.entries(value)
+  }
+  function labels(value: unknown, keys: string[]) {
+    const result = new Map<string,string>()
+    for (const [key,text] of entries(value === undefined ? {} : value,keys)) {
+      if (typeof text !== 'string' || !text.trim() || text.length > 80 ||
+          /[\p{Cc}\p{Cf}<>]/u.test(text)) throw Error()
+      result.set(key,text)
+    }
+    return result
+  }
+  try {
+    if (source.length > 4096 || view.object !== object.key) throw Error()
+    const envelope = JSON.parse(source)
+    entries(envelope,['layout','captions'])
+    if (typeof envelope.layout !== 'string' || !envelope.layout) throw Error()
+    const c = envelope.captions
+    entries(c,['states','transitions','edges','options'])
+    const options: Captions['options'] = new Map()
+    for (const [key,choices] of entries(c.options === undefined ? {} : c.options,view.columns)) {
+      const type = object.fields.find(f=>f.key===key)?.fieldType
+      if (type?.kind !== 'choice') throw Error()
+      options.set(key,labels(choices,type.options))
+    }
+    return {openUi:envelope.layout,captions:{
+      states:labels(c.states,object.states.map(s=>s.key)),
+      transitions:labels(c.transitions,object.transitions.map(s=>s.key)),
+      edges:labels(c.edges,edges.filter(e=>e.from===object.key).map(e=>e.key)), options,
+    }}
+  } catch { return {openUi:''} }
+}
+
 // Compute available work from the current publications, never from a saved tab or a display label.
 // Only the server can verify the original values behind a reviewed artifact.
 export function studioViews(data: Workspace, subject: string) {
@@ -410,11 +455,95 @@ export function studioViews(data: Workspace, subject: string) {
         rows.push({ id: binding.artifact.id, state: '', values: undefined, origin: run })
       }
     }
-    return [{ ...view, object, columns, rows, actions, version: version.revision }]
+    return [{ ...view, ...viewPresentation(view,object,definition.edges), object, columns, rows, actions, version: version.revision }]
   })
 }
 
 export type StudioView = ReturnType<typeof studioViews>[number]
+
+// Build both directions once per loaded workspace. Only ordinary records with
+// an unambiguous, matching projection may be changed or used as link targets.
+type RecordLink = { view: StudioView; id: string; title: string; via: string }
+type RecordContext = {
+  instance: Instance; outgoing: RecordLink[]; incoming: RecordLink[]
+}
+function uniqueBy<T>(items: T[], key: (item:T)=>string) {
+  const index = new Map<string,T | null>()
+  for (const item of items) {
+    const k = key(item)
+    index.set(k,index.has(k) ? null : item)
+  }
+  return index
+}
+
+export function studioRecords(data: Workspace, views: StudioView[]) {
+  const records = new Map<StudioView,Map<string,RecordContext>>()
+  const versions = data.versions.filter(v=>v.revision===data.published)
+  if (versions.length!==1 || versions[0].draft==null) return records
+  const {definition} = versions[0]
+  const edges = uniqueBy(definition.edges,e=>e.key)
+  const instances = uniqueBy(data.instances,i=>i.id)
+  const snapshots = uniqueBy(data.views,v=>v.key)
+  const artifacts = new Set(data.workflows.runs.map(r=>r.work?.artifact?.id))
+  type Location = {view: StudioView; title:string; context: RecordContext}
+  const targets = new Map<string, Location | null>()
+  for (const view of views) {
+    const raw = snapshots.get(view.key)
+    if (!raw || view.version!==data.published) continue
+    const projected = uniqueBy(raw.rows,r=>r.id)
+    const contexts = new Map<string,RecordContext>()
+    records.set(view,contexts)
+    for (const [id,row] of uniqueBy(view.rows,r=>r.id)) {
+      const instance = instances.get(id)
+      const snapshot = projected.get(id)
+      if (!row?.values || row.origin || artifacts.has(id) || !instance || instance.version!==view.version ||
+          !view.object.states.some(s=>s.key===row.state) ||
+          instance.record.object!==view.object.key || instance.state!==row.state || snapshot?.state!==row.state) continue
+      const {values} = row
+      if (view.columns.some(({key})=>{
+        const has = Object.hasOwn(instance.record.values,key)
+        return Object.hasOwn(snapshot.values,key)!==has || Object.hasOwn(values,key)!==has ||
+          has && (changedPaths(instance.record.values[key],snapshot.values[key]).length ||
+            changedPaths(snapshot.values[key],values[key]).length)
+      })) continue
+      const context = {instance,outgoing:[],incoming:[]}
+      contexts.set(id,context)
+      const lead = view.columns.find(f=>f.fieldType.kind==='text' && Object.hasOwn(values,f.key))
+      const title = lead ? formatField(values[lead.key]).slice(0,64) : id.slice(-6)
+      targets.set(id,targets.has(id) ? null : {view,title,context})
+    }
+  }
+  for (const source of targets.values()) {
+    if (!source) continue
+    const {view,context,title} = source
+    const {id,record} = context.instance
+    function link(target: unknown, object:string, via:string) {
+      if (typeof target!=='string' || target===id) return
+      const to = targets.get(target)
+      if (!to || to.view.object.key!==object) return
+      context.outgoing.push({view:to.view,id:target,title:to.title,via})
+      to.context.incoming.push({view,id,title,via})
+    }
+    for (const field of view.columns) {
+      if (field.fieldType.kind==='reference' && Object.hasOwn(record.values,field.key)) {
+        link(record.values[field.key],field.fieldType.object,field.label)
+      }
+    }
+    const groups = new Map<string,string[]>()
+    for (const {edge,target} of record.links) {
+      const group = groups.get(edge) ?? []
+      group.push(target)
+      groups.set(edge,group)
+    }
+    for (const [key,ids] of groups) {
+      const edge = edges.get(key)
+      if (!edge || edge.from!==view.object.key || !Number.isSafeInteger(edge.maxTargets) ||
+          ids.length>edge.maxTargets || edge.maxTargets>64 || new Set(ids).size!==ids.length) continue
+      for (const target of ids) link(target,edge.to,view.captions?.edges.get(key) ?? key)
+    }
+  }
+  return records
+}
 
 // Only for the signed-in administrator's history and output reader. Keep the
 // current forms and actions on studioViews. Never join a migrated row by ID.

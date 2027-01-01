@@ -4,8 +4,60 @@ import { createServer, get } from 'node:http'
 import test from 'node:test'
 import { apiProxy, deliveryReads, teamDirectory } from './vite.config.ts'
 import { serviceSummary, staffGroups, staffAt, staffIdentity, directoryFor } from './src/team.ts'
-import { approvedWork, citesInput, deliveryViews, studioRequest, studioViews } from './src/blueprint/client.ts'
+import { approvedWork, citesInput, deliveryViews, studioRequest, studioViews, studioRecords, viewPresentation } from './src/blueprint/client.ts'
 import { department, departmentRoster, mappedRoster, rosterTarget } from './src/departments.ts'
+
+test('display names are scoped to a publication and never change the operation',()=>{
+  const object:any = {key:'item',fields:[{key:'size',fieldType:{kind:'choice',options:['m']}}],
+    states:[{key:'new'}],transitions:[{key:'check'}]}
+  const spec:any = {key:'items',object:'item',columns:['size']}
+  const layout = 'root = Card([Badge("size")])'
+  const parse = (captions:unknown)=>viewPresentation({...spec,openUi:JSON.stringify({layout,captions})},object,[])
+  const result = parse({states:{new:'Received'},transitions:{check:'Inspect'},options:{size:{m:'Medium'}}})
+  assert.equal(result.openUi,layout)
+  assert.equal(result.captions?.transitions.get('check'),'Inspect')
+  assert.equal(result.captions?.options.get('size')?.get('m'),'Medium')
+  for(const invalid of [{states:{other:'Unknown'}},{transitions:{check:{to:'final'}}},{options:{size:{x:'X'}}},
+    {options:{hidden:{}}},{edges:{other:'Title'}},{states:{new:'<button>'}},{action:'check'}]) {
+    assert.deepEqual(parse(invalid),{openUi:''})
+  }
+  assert.deepEqual(object.transitions,[{key:'check'}])
+})
+
+test('current links in both directions require unique matching rows and visible reference columns',()=>{
+  const field = {key:'ref',fieldType:{kind:'reference',object:'item'}}
+  const object = {key:'item',fields:[field],states:[{key:'open'}],transitions:[]}
+  const spec = {key:'items',object:'item',columns:['ref']}
+  const edge = {key:'uses',from:'item',to:'item',maxTargets:1}
+  const definition = {objects:[object],views:[spec],edges:[edge]}
+  const rows = [{id:'one',state:'open',values:{ref:'two'}},{id:'two',state:'open',values:{}}]
+  const data:any = {versions:[{revision:8,draft:7,definition}],published:8,workflows:{runs:[],versions:[]},
+    instances:rows.map(r=>({id:r.id,state:r.state,version:8,record:{object:'item',values:r.values,links:[]}})),
+    views:[{key:spec.key,rows}]}
+  const read=(source=data)=>{
+    const views=studioViews(source,'reader')
+    const records=studioRecords(source,views).get(views[0])
+    return [records?.get('one')?.outgoing[0]?.id, records?.get('two')?.incoming[0]?.id]
+  }
+  assert.deepEqual(read(),['two','one'])
+  for(const alter of [
+    (d:any)=>d.instances.push(d.instances[1]),
+    (d:any)=>d.instances[1].version=3,
+    (d:any)=>d.views[0].rows.push(d.views[0].rows[0]),
+    (d:any)=>d.views[0].rows[0].values={ref:'one'},
+    (d:any)=>d.versions[0].definition.views[0].columns=[],
+    (d:any)=>d.workflows.runs.push({work:{artifact:{id:'two'}}}),
+  ]) {
+    const copy=structuredClone(data)
+    alter(copy)
+    assert.deepEqual(read(copy),[undefined,undefined])
+  }
+  spec.columns=[]
+  data.instances[0].record.links=[{edge:'uses',target:'two'}]
+  assert.deepEqual(read(),['two','one'])
+  edge.to='different'
+  assert.deepEqual(read(),[undefined,undefined])
+})
 
 test('space local delivery reads across tabs without delaying a write or retaining a disconnected reader', t => {
   t.mock.timers.enable({apis: ['setTimeout']})

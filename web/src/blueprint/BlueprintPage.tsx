@@ -9,7 +9,7 @@ import { dispatches } from '../dispatch'
 import type { Queue } from '../dispatch'
 import { organizationChart } from '../chart'
 import type { ChartView } from '../chart'
-import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, recordInput, emptyDefinition } from './client'
+import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, recordInput, emptyDefinition, viewPresentation } from './client'
 import { Lifecycle } from './Lifecycle'
 import { Controls } from './Controls'
 import { Governance } from './Governance'
@@ -375,7 +375,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
           company={company} queue={queue} accessFailed={accessFailed} recordsUnavailable={!!problems.length}
           initialSection={new URLSearchParams(location.search).get('section')} initialView={new URLSearchParams(location.search).get('view') ?? ''} initialHash={location.hash}
           chart={company === null ? null : chart} chartCopy={messages(locale, 'companies')}
-          recordForm={key => published && <RecordForm key={key + ':' + data.revision} version={published} only={key}
+          recordForm={(key,viewKey) => published && <RecordForm key={viewKey + ':' + data.revision} version={published} only={key} viewKey={viewKey}
             data={data} t={t} locked={locked} write={write} />}
           companyHref={pageHref(locale, 'companies') + '/' + encodeURIComponent(org) + '#dispatch'} />}
       {tab === 'work' && published?.definition.handoffs == null && <WorkPanel key={data.revision} data={data} subject={subject} published={published}
@@ -485,15 +485,15 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   </>
 }
 
-function control(field: Field, instances: Instance[], t: Copy) {
+function control(field: Field, instances: Instance[], t: Copy, label: (item: Instance)=>string, choices?: Map<string,string>) {
   const { fieldType: type, key: name, required } = field
   switch (type.kind) {
     case 'choice': return <select name={name} required={required}>
-      <option value="">—</option>{type.options.map(o => <option key={o}>{o}</option>)}</select>
+      <option value="">—</option>{type.options.map(o => <option key={o} value={o}>{choices?.get(o) ?? o}</option>)}</select>
     case 'localized': return type.languages.map(lang =>
       <input key={lang} name={name + ':' + lang} required={required} aria-label={field.label + ' ' + lang} placeholder={lang} />)
     case 'reference': return <select name={name} required={required}>
-      <option value="">—</option>{instances.filter(item => item.record.object === type.object).map(item => <option key={item.id}>{item.id}</option>)}</select>
+      <option value="">—</option>{instances.filter(item => item.record.object === type.object).map(item => <option key={item.id} value={item.id}>{label(item)}</option>)}</select>
     case 'attachment': return <textarea name={name} required={required} placeholder={'text/plain · ' + type.maxBytes + ' B'} />
     case 'dateTime': return <input name={name} required={required} placeholder="2027-01-01T09:00:00+08:00" />
     case 'money': return <input name={name} inputMode="numeric" required={required} placeholder={type.currency + ' · ' + t.minor} />
@@ -501,13 +501,26 @@ function control(field: Field, instances: Instance[], t: Copy) {
   }
 }
 
-function RecordForm({ version, data, locked, write, t, only }: {
-  version: Version; data: Workspace; locked: boolean; write: (change: Change) => void; t: Copy; only?: string
+function RecordForm({ version, data, locked, write, t, only, viewKey }: {
+  version: Version; data: Workspace; locked: boolean; write: (change: Change) => void; t: Copy; only?: string; viewKey?: string
 }) {
   const { objects, edges } = version.definition
   const [key, setKey] = useState(only ?? objects[0].key)
   const object = objects.find(o => o.key === key)!
   const instances = data.instances.filter(item => item.version === version.revision)
+  const spec = version.definition.views.find(v=>v.key===viewKey && v.object===key)
+  const captions = spec && viewPresentation(spec,object,edges).captions
+  const labels = new Map<string,string>()
+  for (const target of version.definition.views) {
+    const type = objects.find(o=>o.key===target.object)
+    const heading = target.columns.find(k=>type?.fields.some(f=>f.key===k && f.fieldType.kind==='text'))
+    if (!heading) continue
+    for (const row of data.views.find(v=>v.key===target.key)?.rows ?? []) {
+      const title = row.values[heading]
+      if (typeof title==='string' && title.trim() && !labels.has(row.id)) labels.set(row.id,title.slice(0,64))
+    }
+  }
+  const label = (item: Instance) => labels.has(item.id) ? labels.get(item.id)+' · '+item.id.slice(-6) : item.id
   return <form key={key + ':' + data.revision} onSubmit={event => {
       event.preventDefault()
       write({ kind: 'create', version: version.revision, record: recordInput(version.definition, object, new FormData(event.currentTarget)) })
@@ -515,10 +528,10 @@ function RecordForm({ version, data, locked, write, t, only }: {
       <h2>{t.newRecord} · v{version.revision}</h2>
       {!only && <label>{t.type}<select value={key} onChange={event => setKey(event.target.value)}>
         {objects.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}</select></label>}
-      {object.fields.map(field => <label key={field.key}>{field.label}{field.required && ' *'}{control(field, instances, t)}</label>)}
-      {edges.filter(edge => edge.from === key).map(edge => <label key={edge.key}>{edge.key} (≤ {edge.maxTargets})
+      {object.fields.map(field => <label key={field.key}>{field.label}{field.required && ' *'}{control(field, instances, t,label,captions?.options.get(field.key))}</label>)}
+      {edges.filter(edge => edge.from === key).map(edge => <label key={edge.key}>{captions?.edges.get(edge.key) ?? edge.key} (≤ {edge.maxTargets})
         <select name={'edge:' + edge.key} multiple={edge.maxTargets > 1}>
-          <option value="">—</option>{instances.filter(item => item.record.object === edge.to).map(item => <option key={item.id}>{item.id}</option>)}
+          <option value="">—</option>{instances.filter(item => item.record.object === edge.to).map(item => <option key={item.id} value={item.id}>{label(item)}</option>)}
         </select></label>)}
       <button className="primary-button" disabled={locked}>{t.create}</button>
     </form>
