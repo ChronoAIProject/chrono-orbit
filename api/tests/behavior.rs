@@ -796,6 +796,27 @@ async fn alias_login_begins_at_the_callback_origin() {
 }
 
 #[tokio::test]
+async fn sign_out_pins_the_browser_account_with_a_non_hosted_provider() {
+    let mut env = settings();
+    env.insert(
+        "NYXID_OAUTH_DISCOVERY_URL".into(),
+        "https://identity.example.test/.well-known/openid-configuration".into(),
+    );
+    let app = Application::new(defaults(), &env).await.unwrap();
+    assert!(!app.browser.as_ref().unwrap().hosted());
+    let mut headers = browser(&app, "Ada/甲", None);
+    let path = "/api/auth/nyxid/logout";
+    let key = "x-chrono-expected-subject";
+    headers.insert(key, "other".parse().unwrap());
+    expect(&app, M::POST, path, &headers, Value::Null, 409).await;
+    headers.insert(key, "Ada%2F%E7%94%B2".parse().unwrap());
+    let reply = expect(&app, M::POST, path, &headers, Value::Null, 200).await;
+    assert_eq!(reply["user"], Value::Null);
+    headers.insert("origin", "https://different.test".parse().unwrap());
+    expect(&app, M::POST, path, &headers, Value::Null, 403).await;
+}
+
+#[tokio::test]
 async fn session_purpose_authority_expiry_and_write_origin() {
     let a = Application::new(defaults(), &settings()).await.unwrap();
     let b = a.browser.as_ref().unwrap();
