@@ -406,6 +406,7 @@ async fn nyxid_catalog_and_router_expose_the_same_protected_blueprint_operations
         ("/preview", "post", "previewOrbitBlueprint"),
         ("/flows/preview", "post", "previewOrbitFlow"),
         ("/desk", "get", "getOrbitDesk"),
+        ("/sales", "post", "commitOrbitSales"),
         ("/improvement", "get", "getOrbitImprovement"),
         ("/improvement", "post", "commitOrbitImprovement"),
         ("/improvement/preview", "post", "previewOrbitImprovement"),

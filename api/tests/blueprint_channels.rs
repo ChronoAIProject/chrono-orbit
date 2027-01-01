@@ -57,6 +57,20 @@ async fn bound(
     Writes,
     Arc<tokio::sync::Notify>,
 ) {
+    bound_with(uri, crate::Settings::default()).await
+}
+
+async fn bound_with(
+    uri: String,
+    extra: crate::Settings,
+) -> (
+    App,
+    MockServer,
+    Arc<Mutex<&'static str>>,
+    Calls,
+    Writes,
+    Arc<tokio::sync::Notify>,
+) {
     use mongodb::{
         event::{command::CommandEvent, EventHandler},
         options::ClientOptions,
@@ -102,7 +116,7 @@ async fn bound(
                     if (org != ORG && org!=TWO) || (org==TWO && role=="peer-revoked") || (subject != ACCOUNT && subject != REVIEWER && subject != CHECK) {
                         return StatusCode::NOT_FOUND.into_response();
                     }
-                    Json(json!({"membership_id":"m","user_id":subject,"role":if subject!=ACCOUNT || role=="peer-revoked" {"member"}else{role},"revoked_at":null,
+                    Json(json!({"membership_id":"m","user_id":subject,"role":if role=="sales-team" && (subject==ACCOUNT || subject==REVIEWER) {"admin"}else if subject!=ACCOUNT || role=="peer-revoked" {"member"}else{role},"revoked_at":null,
                         "scope_source":"role","allowed_service_ids":null,"effective_allowed_service_ids":[],
                         "created_at":"then"})).into_response()
                 }
@@ -113,6 +127,7 @@ async fn bound(
         }))).await;
 
     let mut env = settings();
+    env.extend(extra);
     env.extend([
         ("NYXID_SERVICE_ID".into(), SERVICE.into()),
         ("NYXID_JWT_ISSUER".into(), ISSUER.into()),
@@ -3491,4 +3506,375 @@ async fn blueprint_improvement_two_rounds_across_channels() {
         expect(&app, M::GET, &url, &h(), Value::Null, 403).await;
     }
     app.store.db.drop().await.unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_sales_requires_exact_current_bilateral_evidence() {
+    use crate::blueprint::decision_tests::{row, table_graph};
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let new_key = || {
+        let der = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        Ed25519KeyPair::from_pkcs8(der.as_ref()).unwrap()
+    };
+    let (seller, buyer) = (new_key(), new_key());
+    let grant = |party: &str, subject: &str, key: &Ed25519KeyPair| json!({"issuer":ISSUER,"organization":ORG,"party":party,"subject":subject,"start":0,"until":now()+5000,"publicKey":STANDARD.encode(key.public_key().as_ref())});
+    let env = crate::Settings::from([(
+        "ORBIT_CONTRACT_SIGNERS".into(),
+        json!([
+            grant(ORG, "seller", &seller),
+            grant("buyer", "buyer-sign", &buyer)
+        ])
+        .to_string(),
+    )]);
+    let (app, _provider, role, _, _, _) =
+        bound_with(std::env::var("TEST_MONGODB_URI").unwrap(), env).await;
+    *role.lock().unwrap() = "sales-team";
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let root = format!("/api/v1/companies/{ORG}/blueprint");
+    let url = format!("{root}/sales");
+    let cmd = |version, action: Value| json!({"expectedRevision":version,"action":action});
+    let seal = cmd(
+        0,
+        json!({"kind":"execute","quote":7,"seller":"verbal","buyer":"internal"}),
+    );
+    for h in [web(), proxy()] {
+        expect(&app, M::POST, &url, &keyed(h, "verbal"), seal.clone(), 409).await;
+    }
+    let mut allow = row("allow", "permit");
+    let mut high = row("high", "deny");
+    allow["conditions"] = json!([{"field":"risk","test":{"kind":"equal","value":"normal"}}]);
+    high["conditions"] = json!([{"field":"risk","test":{"kind":"equal","value":"review"}}]);
+    high["verdict"] = json!({"kind":"review","serial":false,"veto":true,"quorum":1,"seats":[{"role":"finance","principal":REVIEWER}]});
+    let mut graph = table_graph(json!([allow, high]));
+    graph["nodes"][0]["action"]["table"]["action"] = json!("quote");
+    expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(web(), "draft"),
+        flow_change(0, json!({"kind":"save","graph":graph})),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(proxy(), "publish"),
+        flow_change(1, json!({"kind":"publish","draft":1})),
+        200,
+    )
+    .await;
+    let rates = json!({"kind":"publish","currency":"USD","source":"approved schedule","rates":[
+        {"sku":"analysis","unit":"slot","price":101,"floor":80,"taxBps":750,"discountLimitBps":1000},
+        {"sku":"support","unit":"call","price":25,"floor":0,"taxBps":0,"discountLimitBps":0}]});
+    expect(
+        &app,
+        M::POST,
+        &url,
+        &keyed(proxy(), "rates"),
+        cmd(2, rates),
+        200,
+    )
+    .await;
+    let start = now();
+    let mut terms = json!({"agreement":"service","kind":"initial","catalog":3,"policy":2,"customer":"buyer","sellerSigner":"seller","buyerSigner":"buyer-sign","scope":"monthly review","obligation":"supply report","capacity":"three slots","delivery":start+2000,"expires":start+1000,"lines":[
+       {"sku":"analysis","mode":"once","quantity":1,"periods":1,"discountBps":1000},
+       {"sku":"analysis","mode":"recurring","quantity":2,"periods":3,"discountBps":500},
+       {"sku":"support","mode":"metered","quantity":7,"periods":1,"discountBps":0}]});
+    let proposal = |r, t: &Value| cmd(r, json!({"kind":"propose","terms":t}));
+    for (ptr, bad) in [
+        ("/expires", json!(start)),
+        ("/lines/0/discountBps", json!(3000)),
+        ("/lines/2/periods", json!(2)),
+        ("/buyerSigner", json!("seller")),
+    ] {
+        let mut invalid = terms.clone();
+        *invalid.pointer_mut(ptr).unwrap() = bad;
+        expect(
+            &app,
+            M::POST,
+            &url,
+            &keyed(web(), "invalid"),
+            proposal(3, &invalid),
+            409,
+        )
+        .await;
+    }
+    expect(
+        &app,
+        M::POST,
+        &url,
+        &keyed(web(), "propose"),
+        proposal(3, &terms),
+        200,
+    )
+    .await;
+    let first = expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await;
+    let offer = &first["sales"]["quotes"][0];
+    assert_eq!(offer["elevated"], false);
+    assert_eq!(
+        offer["amounts"],
+        json!([
+      {"gross":101,"discount":10,"net":91,"tax":7,"total":98},
+      {"gross":606,"discount":30,"net":576,"tax":43,"total":619},
+      {"gross":175,"discount":0,"net":175,"tax":0,"total":175}])
+    );
+    assert_eq!(offer["total"], 892);
+    let sign = |key: &Ed25519KeyPair, q: &Value| {
+        STANDARD.encode(key.sign(q["payload"].as_str().unwrap().as_bytes()).as_ref())
+    };
+    let execute = |rev, q: &Value| {
+        cmd(
+            rev,
+            json!({"kind":"execute","quote":q["revision"],"seller":sign(&seller,q),"buyer":sign(&buyer,q)}),
+        )
+    };
+    let agreed = execute(4, offer);
+    for forged in [json!(""), json!("verbal"), json!(sign(&seller, offer))] {
+        let mut invalid = agreed.clone();
+        invalid["action"]["buyer"] = forged;
+        let denial = expect(
+            &app,
+            M::POST,
+            &url,
+            &keyed(proxy(), "unsigned"),
+            invalid,
+            409,
+        )
+        .await;
+        assert_eq!(denial["error"], "external_signatures_required");
+    }
+    for h in [web(), proxy()] {
+        expect(
+            &app,
+            M::POST,
+            &url.replace(ORG, OTHER),
+            &keyed(h, "other"),
+            agreed.clone(),
+            404,
+        )
+        .await;
+    }
+    let maker = keyed(web(), "signed");
+    let delegated = keyed(proxy(), "signed");
+    let (ok, second) = tokio::join!(
+        expect(&app, M::POST, &url, &maker, agreed.clone(), 200),
+        expect(&app, M::POST, &url, &delegated, agreed.clone(), 200)
+    );
+    assert_eq!(ok, second);
+    assert_eq!(
+        ok,
+        expect(
+            &app,
+            M::GET,
+            &format!("{root}/operations/signed"),
+            &web(),
+            Value::Null,
+            200
+        )
+        .await
+    );
+    let mut changed = agreed.clone();
+    changed["action"]["seller"] = json!("other");
+    expect(&app, M::POST, &url, &keyed(web(), "signed"), changed, 409).await;
+    expect(
+        &app,
+        M::POST,
+        &url,
+        &keyed(proxy_until(now() - 120), "expired"),
+        agreed,
+        401,
+    )
+    .await;
+    use crate::blueprint::{pending_dispatches, record_dispatch, DispatchReport, DispatchState};
+    use crate::companies::{authorize, CompanyAction};
+    let member = authorize(&app, &web(), &M::GET, ORG, CompanyAction::Manage)
+        .await
+        .unwrap();
+    let graphs: Value = serde_json::from_str(include_str!("blueprint_flows.json")).unwrap();
+    expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(web(), "work-draft"),
+        flow_change(5, json!({"kind":"save","graph":graphs[9]})),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(proxy(), "work-publish"),
+        flow_change(6, json!({"kind":"publish","draft":6})),
+        200,
+    )
+    .await;
+    let assign = |rev, order| cmd(rev, json!({"kind":"assign","order":order,"workflow":7}));
+    expect(
+        &app,
+        M::POST,
+        &url,
+        &keyed(web(), "unbound-order"),
+        assign(7, 4),
+        409,
+    )
+    .await;
+    let assigned = expect(
+        &app,
+        M::POST,
+        &url,
+        &keyed(web(), "assign"),
+        assign(7, 5),
+        200,
+    )
+    .await;
+    let pending = pending_dispatches(&app, &member).await.unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].values["brief"], "supply report");
+    let report = DispatchReport {
+        key: pending[0].key.clone(),
+        ticket: "synthetic-sale".into(),
+        state: DispatchState::Completed,
+        evidence: "synthetic review".into(),
+    };
+    let done = record_dispatch(&app, &member, report).await.unwrap();
+    assert_eq!(done.revision, 9);
+    let mut rev = 9;
+    let mut latest_order = 5;
+    let mut prior = offer.clone();
+    let mut originals = Value::Null;
+    for kind in ["amend", "pause", "renew", "terminate"] {
+        let before = expect(&app, M::GET, &root, &web(), Value::Null, 200).await;
+        if rev == 9 {
+            originals = before["sales"]["orders"][0].clone()
+        }
+        terms["kind"] = json!(kind);
+        terms["replaces"] = prior["revision"].clone();
+        terms["delivery"] = json!(start + 2000 + rev as u64);
+        terms["lines"] = if matches!(kind, "pause" | "terminate") {
+            json!([])
+        } else {
+            json!([{"sku":"analysis","mode":"once","quantity":1,"periods":1,"discountBps":1500}])
+        };
+        let r = expect(
+            &app,
+            M::POST,
+            &url,
+            &keyed(proxy(), kind),
+            proposal(rev, &terms),
+            200,
+        )
+        .await;
+        rev += 1;
+        let after = expect(&app, M::GET, &root, &web(), Value::Null, 200).await;
+        let q = after["sales"]["quotes"].as_array().unwrap().last().unwrap();
+        assert_eq!(q["elevated"], true);
+        assert_eq!(q["basis"], latest_order);
+        let check = &after["workflows"]["runs"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["decisions"][0];
+        assert_eq!(check["status"], "waiting");
+        expect(
+            &app,
+            M::POST,
+            &url,
+            &keyed(web(), "pending"),
+            execute(rev, q),
+            409,
+        )
+        .await;
+        let vote = flow_change(
+            rev,
+            json!({"kind":"signal","run":r["instance"],"activation":1,"key":"vote","signal":{"kind":"decide","reply":{"binding":check["binding"],"seat":0,"approved":true}}}),
+        );
+        expect(
+            &app,
+            M::POST,
+            &root,
+            &keyed(web(), "self"),
+            vote.clone(),
+            409,
+        )
+        .await;
+        let reviewer = browser(&app, REVIEWER, Some("review".into()));
+        expect(
+            &app,
+            M::POST,
+            &root,
+            &keyed(reviewer, &format!("vote-{kind}")),
+            vote,
+            200,
+        )
+        .await;
+        rev += 1;
+        let mut rebound = execute(rev, q);
+        rebound["action"]["buyer"] = json!(sign(&buyer, &prior));
+        expect(&app, M::POST, &url, &keyed(web(), "old"), rebound, 409).await;
+        expect(
+            &app,
+            M::POST,
+            &url,
+            &keyed(proxy(), &format!("sign-{kind}")),
+            execute(rev, q),
+            200,
+        )
+        .await;
+        rev += 1;
+        latest_order = rev;
+        prior = q.clone();
+    }
+    terms["replaces"] = prior["revision"].clone();
+    expect(
+        &app,
+        M::POST,
+        &url,
+        &keyed(web(), "ended"),
+        proposal(rev, &terms),
+        409,
+    )
+    .await;
+    let last = expect(&app, M::GET, &root, &web(), Value::Null, 200).await;
+    assert_eq!(
+        last,
+        expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await
+    );
+    assert_eq!(last["sales"]["orders"][0], originals);
+    assert_eq!(
+        last["sales"]["orders"][1]["affectedTickets"],
+        json!(["synthetic-sale"])
+    );
+    assert_eq!(
+        last["sales"]["orders"][1]["affectedRuns"],
+        json!([assigned["instance"]])
+    );
+    assert_eq!(last["sales"]["orders"][2]["affectedTickets"], json!([]));
+    expect(
+        &app,
+        M::POST,
+        &url,
+        &keyed(proxy(), "old-order"),
+        assign(rev, 5),
+        409,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        &url,
+        &keyed(proxy(), "ended-order"),
+        assign(rev, rev),
+        409,
+    )
+    .await;
+    assert_eq!(last["sales"]["orders"].as_array().unwrap().len(), 5);
+    assert_eq!(last["sales"]["quotes"][0], *offer);
+    *role.lock().unwrap() = "viewer";
+    expect(&app, M::POST, &url, &keyed(web(), "no-grant"), seal, 403).await;
+    app.store.db.drop().await.unwrap();
 }

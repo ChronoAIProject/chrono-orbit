@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { marketAction, foundingTerms, blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, workflowExample, workflowStart, sourceRevision, migrationPlan, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
+import { salesAction, marketAction, foundingTerms, blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, workflowExample, workflowStart, sourceRevision, migrationPlan, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
 import type { Pending, Version, Workspace } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
 
@@ -594,4 +594,38 @@ test('a retest submits only the observation and decision and recovers a lost rec
   await assert.rejects(client.improve('study-key',input),/lost/)
   assert.equal((await client.improve('study-key',input)).revision,11)
   assert.equal(writes,2)
+})
+
+test('sales preserves exact version, UTC dates, decimal-safe minor inputs and the original receipt key', async () => {
+  const form = new FormData()
+  for(const [k,v] of Object.entries({kind:'propose',type:'amend',agreement:'alpha',customer:'buyer',scope:'report',
+    sellerSigner:'seller',buyerSigner:'signer',capacity:'schedule',obligation:'handover',policy:'4',catalog:'7',
+    delivery:'2028-01-30T12:00',expires:'2028-01-28T12:00',replaces:'10'})) form.set(k,v)
+  for(const mode of ['once','recurring','metered']) {
+    form.append('mode',mode)
+    form.append('sku','item')
+    form.append('quantity','2')
+    form.append('periods',mode==='recurring'?'3':'1')
+    form.append('discountBps','0')
+  }
+  const action=salesAction(form)
+  assert.equal(action.kind,'propose')
+  if(action.kind!=='propose') throw Error()
+  assert.equal(action.terms.replaces,10)
+  assert.equal(action.terms.delivery,Date.UTC(2028,0,30,12)/1000)
+  assert.deepEqual(action.terms.lines.map(x=>x.periods),[1,3,1])
+  for(const n of ['1.1','1e2','9007199254740992','']) {
+    form.set('quantity',n)
+    assert.throws(()=>salesAction(form),BlueprintError)
+  }
+  const request=blueprintClient('maker','first/second',new AbortController().signal,async (path,init)=>{
+    if(init?.method==='POST'){
+      assert.equal(String(path),'/api/v1/companies/first%2Fsecond/blueprint/sales')
+      assert.equal(new Headers(init.headers).get('Idempotency-Key'),'offer-a')
+      assert.deepEqual(JSON.parse(String(init.body)),{expectedRevision:12,action})
+    } else assert.equal(String(path),'/api/v1/companies/first%2Fsecond/blueprint/operations/offer-a')
+    return Response.json({revision:13,version:13,instance:'one'})
+  })
+  const ack=await request.commit({key:'offer-a',body:{expectedRevision:12,change:{kind:'sales',action}}})
+  assert.deepEqual(await request.reconcile('offer-a'),ack)
 })

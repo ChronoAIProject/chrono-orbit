@@ -118,6 +118,8 @@ pub struct Workspace {
     #[serde(default)]
     pub market: super::MarketBook,
     #[serde(default)]
+    pub sales: super::SalesBook,
+    #[serde(default)]
     pub governance: super::governance::Governance,
     #[serde(default)]
     pub controls: super::ControlBook,
@@ -149,6 +151,7 @@ pub struct Workspace {
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BlueprintSnapshot {
+    sales: super::SalesBook,
     market: super::MarketBook,
     templates: TemplateBook,
     workflows: FlowBook,
@@ -469,7 +472,7 @@ impl Workspace {
         Ok(receipt)
     }
 
-    // verus-boundary 95a5e35ceca122929be25493064d02c8289668c50ad9c768942b792cd2a06b3f Maps policy::open_plan to owned pending request ids, and policy::view_member to the rows and state counts.
+    // verus-boundary 3691f7acd45683f77540e5914d4c2c110b41afaed663b25ffccaaec62481457a Maps policy::open_plan to owned pending request ids, and policy::view_member to the rows and state counts.
     pub fn snapshot(self, author: &str) -> BlueprintSnapshot {
         let published = self.published();
         let mut views = Vec::new();
@@ -522,6 +525,7 @@ impl Workspace {
                 .collect(),
             published: published.map(|v| v.revision),
             market: self.market,
+            sales: self.sales,
             workflows: self.workflows,
             templates: self.templates,
             versions: self.versions,

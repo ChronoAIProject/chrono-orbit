@@ -1829,3 +1829,110 @@ pub fn trial_input(ordered: bool, end: u64, evidence: bool, minimum: u32, limit:
 pub fn trial_dispatch(decided: bool, correct: bool, bound: bool) -> bool {
     decided && correct && bound
 }
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures
+    ok == (quantity > 0 && periods > 0 && (recurring || periods == 1) &&
+        discount <= 10000 && tax <= 10000 && floor <= price && price > 0)
+))]
+pub fn rate_terms(
+    quantity: u32,
+    periods: u32,
+    recurring: bool,
+    discount: u32,
+    tax: u32,
+    floor: u32,
+    price: u32,
+) -> bool {
+    quantity > 0
+        && periods > 0
+        && (recurring || periods == 1)
+        && discount <= 10000
+        && tax <= 10000
+        && floor <= price
+        && price > 0
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(amount=>ensures
+    amount.is_some() == (gross <= 9_007_199_254_740_991 && discount <= gross &&
+        gross as int - discount >= floor && gross as int - discount + tax <= 9_007_199_254_740_991),
+    amount matches Some(v) ==> v as int == gross as int - discount + tax
+))]
+pub fn priced_total(gross: u64, discount: u64, tax: u64, floor: u64) -> Option<u64> {
+    if !safe_minor(gross) || discount > gross {
+        return None;
+    }
+    let net = gross - discount;
+    if net < floor || tax > 9_007_199_254_740_991 - net {
+        return None;
+    }
+    Some(net + tax)
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures
+    ok == (latest && same_party && !ended && (if initial { !signed } else { signed }) && (!paused || resume_or_end))
+))]
+pub fn offer_chain(
+    latest: bool,
+    same_party: bool,
+    ended: bool,
+    initial: bool,
+    signed: bool,
+    paused: bool,
+    resume_or_end: bool,
+) -> bool {
+    latest && same_party && !ended && initial != signed && (!paused || resume_or_end)
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(result=>ensures
+    result.is_some() == (den > 0 && (value as int * num as int + den as int / 2) / den as int <= 9_007_199_254_740_991),
+    result matches Some(v) ==> den > 0 && v as int == (value as int * num as int + den as int / 2) / den as int
+))]
+pub fn price_round(value: u64, num: u32, den: u32) -> Option<u64> {
+    if den > 0 && num == 0 {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(0 <= den as int / 2 < den as int);
+            assert((den as int / 2) / den as int == 0) by(nonlinear_arith)
+                requires den > 0, 0 <= den as int / 2 < den as int;
+        }
+        Some(0)
+    } else {
+        journal_round(value, num, den)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures
+   ok == (latest && live && catalog_current && (!risk || reviewed) && issued && unexpired)
+))]
+pub fn order_allowed(
+    latest: bool,
+    live: bool,
+    catalog_current: bool,
+    risk: bool,
+    reviewed: bool,
+    issued: bool,
+    unexpired: bool,
+) -> bool {
+    latest && live && catalog_current && (!risk || reviewed) && issued && unexpired
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures
+    ok == (distinct && seller && buyer && start <= now && now < end)
+))]
+pub fn signed_order(
+    distinct: bool,
+    seller: bool,
+    buyer: bool,
+    start: u64,
+    end: u64,
+    now: u64,
+) -> bool {
+    distinct && seller && buyer && start <= now && now < end
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures
+    ok == (current && active && signed_at <= at && at < due)
+))]
+pub fn obligation_live(current: bool, active: bool, signed_at: u64, due: u64, at: u64) -> bool {
+    current && active && signed_at <= at && at < due
+}
