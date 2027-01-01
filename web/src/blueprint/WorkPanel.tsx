@@ -1,4 +1,6 @@
 import { createParser, isElementNode } from '@openuidev/lang-core'
+import { ChartMap } from '../ChartMap'
+import type { ChartView } from '../chart'
 import { useRef, useState } from 'react'
 import { ArrowRight, ArrowUpRight, Layers3, Route, Inbox } from 'lucide-react'
 import { workFlows, workInputs, workRequest, studioViews, studioRequest, formatField } from './client'
@@ -174,14 +176,29 @@ export function studioLayout(view: Pick<StudioView, 'columns' | 'openUi'>) {
   } catch { return null }
 }
 
-export function StudioPanel({data, subject, published, companyHref, locked, t, write, navigate, recordForm}:
-  Props & {recordForm: (object: string) => React.ReactNode}) {
+export function StudioPanel({data, subject, published, companyHref, locked, t, write, navigate, recordForm, chart, chartCopy}:
+  Props & {chart: ChartView | null | undefined; chartCopy: Record<string, string>; recordForm: (object: string) => React.ReactNode}) {
   const [selected, select] = useState('')
+  const [node, highlight] = useState('')
+  const map = useRef<HTMLDetailsElement>(null)
   const views = studioViews(data, subject)
   const view = views.find(v => v.key === selected) ?? views[0]
   const mine = data.workflows.runs.filter(r => r.author === subject && r.work).reverse()
   const layout = view && studioLayout(view)
   const configured = published?.definition.handoffs != null
+  const current = chart?.active
+  function roleLink(id: string) {
+    const target = current?.nodes.find(n => n.id === id)
+    if (!target) return <span>{id}{chart && ' · ' + t.studioNoRole}</span>
+    return <button type="button" className="bp-locate" onClick={() => {
+      highlight(id)
+      if (map.current) {
+        map.current.open = true
+        map.current.scrollIntoView({block: 'nearest'})
+        map.current.querySelector('summary')?.focus({preventScroll:true})
+      }
+    }}>{target.label} · {id}<ArrowUpRight size={14}/></button>
+  }
   const byKey = (key: string) => published?.definition.objects.find(o => o.key === key)?.label ?? key
   return <div className="bp-studio">
     <nav aria-label={t.studioViews}>
@@ -192,6 +209,15 @@ export function StudioPanel({data, subject, published, companyHref, locked, t, w
       <button disabled={locked} onClick={() => navigate('model')}>{t.studioConfigure} <ArrowUpRight size={16}/></button>
     </nav>
     <div className="bp-studio-content">
+      <details className="bp-studio-chart" ref={map} onToggle={event => {
+        if (event.target === event.currentTarget && !event.currentTarget.open) highlight('')
+      }}>
+        <summary>{chartCopy.chartMap}{chart?.version && ' · v' + chart.version}</summary>
+        {chart && current ? <>
+          <small>{chartCopy.chartActive} · {new Date(chart.at * 1000).toLocaleString()} · {t.studioMapHint}</small>
+          <ChartMap chart={current} t={chartCopy} selected={node} select={highlight} />
+        </> : <p>{chart === undefined ? t.loading : chart === null ? chartCopy.chartUnknown : chartCopy.chartNone}</p>}
+      </details>
       {!view ? <section><h2>{t.studioEmpty}</h2><p>{t.workNeed_model}</p>
         <button className="primary-button" disabled={locked} onClick={() => navigate('model')}>{t.model} <ArrowRight size={16}/></button></section>
       : <section key={view.key}>
@@ -207,7 +233,7 @@ export function StudioPanel({data, subject, published, companyHref, locked, t, w
         {view.actions.map(({spec:a,workflow,output,task}) =>
           <div className="bp-studio-route" key={a.label}>
             <h3><Route size={16}/>{a.label}</h3>
-            <p>{a.role} → {output?.label ?? a.output} · {a.skill} / {a.skillVersion}</p>
+            <p>{roleLink(a.role)} → {output?.label ?? a.output} · {a.skill} / {a.skillVersion}</p>
             {a.fromWorkflow && <small>{t.studioFrom} · {a.fromWorkflow}</small>}
             {workflow && task ? <details>
               <summary>{a.workflow} · v{workflow}</summary>
@@ -271,7 +297,10 @@ export function StudioPanel({data, subject, published, companyHref, locked, t, w
         return <article key={run.id}>
           <small>{source?.flow ?? request.view} → {run.flow} · v{request.workflow}</small>
           <h3>{title ?? request.output}</h3>
-          <p>{t.studioRole} · {String(step?.action.role ?? '—')}</p>
+          <p>{t.studioRole} · {roleLink(String(step?.action.role ?? '—'))}</p>
+          {flow && <p>{t.workLimit} · {flow.graph.limits.budgetMinor}</p>}
+          {run.result == null && run.deadline != null &&
+            <p>{t.deadline} · <time dateTime={new Date(run.deadline * 1000).toISOString()}>{new Date(run.deadline * 1000).toLocaleString()}</time></p>}
           <strong>{artifact ? t.workArtifact : run.result == null ? t.workPending : t.workStopped}</strong>
           <details><summary>{t.studioTrace}</summary>
             <p>{t.workInput} · v{request.version} <code>{request.source}</code></p>

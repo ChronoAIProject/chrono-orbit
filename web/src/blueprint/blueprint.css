@@ -100,6 +100,10 @@
 .bp-studio header { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
 .bp-studio header h2 { margin:4px 0; font-size:24px; }
 .bp-studio header span, .bp-studio header code { font-size:12px; color:var(--muted); }
+.bp-studio-chart { padding:0 12px; background:var(--panel); border:1px solid var(--line); border-radius:10px; margin-bottom:15px; }
+.bp-studio-chart .org-stage button { display:grid; gap:3px; }
+.bp-studio-chart .org-stage small { min-width:0; }
+.bp-studio .bp-locate:not(.primary-button) { padding:2px 5px; gap:3px; color:var(--text-accent); font:inherit; }
 .bp-studio summary { cursor:pointer; color:var(--text-accent); padding-block:6px; }
 .bp-studio summary:hover { text-decoration:underline; }
 .bp-studio :is(article, .bp-entry, .bp-studio-route) { margin:14px 0; padding:16px; border:1px solid var(--line); border-radius:12px; background:var(--panel); }

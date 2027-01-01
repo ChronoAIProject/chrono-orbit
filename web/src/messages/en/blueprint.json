@@ -4,6 +4,8 @@
   "studioConfigure": "Edit definition",
   "studioEmpty": "No published views yet",
   "studioNoRows": "There are no records in this view yet.",
+  "studioMapHint": "Chart links do not grant service or claim access. Receipts identify the actual worker.",
+  "studioNoRole": "Role absent from the current chart",
   "studioRole": "Target role",
   "studioFrom": "Requires an accepted result from",
   "studioUnbound": "Check the published workflow and role",

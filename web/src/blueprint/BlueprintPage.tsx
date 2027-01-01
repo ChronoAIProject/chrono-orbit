@@ -3,7 +3,9 @@ import { FileDown, FileUp, GitBranch, Play, RotateCw } from 'lucide-react'
 import { messages } from '../messages'
 import { pageHref } from '../locale'
 import { listCompanies, readCompany } from '../companies'
-import type { Organization } from '../companies'
+import type { CompanyDetail, Organization } from '../companies'
+import { organizationChart } from '../chart'
+import type { ChartView } from '../chart'
 import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, recordInput, emptyDefinition } from './client'
 import { Lifecycle } from './Lifecycle'
 import { Controls } from './Controls'
@@ -79,7 +81,8 @@ function Problems({ items, t }: { items: Problem[]; t: Copy }) {
 
 function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: boolean; org: string; locale: string; t: Copy }) {
   const client = useRef<ReturnType<typeof blueprintClient> | null>(null)
-  const [companyName, setCompanyName] = useState('')
+  const [company, setCompany] = useState<CompanyDetail | null>()
+  const [chart, setChart] = useState<ChartView | null>()
   const [data, setData] = useState<Workspace>()
   const [selected, setSelected] = useState<number>()
   const [definition, setDefinition] = useState('')
@@ -129,9 +132,10 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     const controller = new AbortController()
     const session = blueprintClient(subject, org, controller.signal, fetch, hosted)
     client.current = session
+    setCompany(undefined)
     readCompany(subject, org, controller.signal).then(detail => {
-      if (!controller.signal.aborted) setCompanyName(detail.company.name)
-    }).catch(() => { if (!controller.signal.aborted) setCompanyName('') })
+      if (!controller.signal.aborted) setCompany(detail)
+    }).catch(() => { if (!controller.signal.aborted) setCompany(null) })
     setBusy(true)
     setProblems([])
     session.load().then(workspace => {
@@ -142,6 +146,18 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       .finally(() => { if (!controller.signal.aborted) setBusy(false) })
     return () => controller.abort()
   }, [subject, hosted, org, retry])
+
+  const published = data?.versions.find(v => v.revision === data.published)
+  const studioActive = tab === 'studioTitle' || (tab === 'work' && published?.definition.handoffs != null)
+  useEffect(() => {
+    setChart(undefined)
+    if (!studioActive || !company) return
+    const controller = new AbortController()
+    organizationChart(company, controller.signal)
+      .then(view => { if (!controller.signal.aborted) setChart(view) })
+      .catch(() => { if (!controller.signal.aborted) setChart(null) })
+    return () => controller.abort()
+  }, [company, studioActive])
 
   async function receive(id: number, wait: boolean) {
     const session = client.current
@@ -234,7 +250,6 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
 
   const version = data?.versions.find(v => v.revision === selected)
   const latest = data?.versions.at(-1)
-  const published = data?.versions.find(v => v.revision === data.published)
   const locked = busy || Boolean(unresolved) || Boolean(waiting)
   const pristine = version && portable(version) === definition && !importing
   const unsaved = version ? !pristine : importing || definition !== initial()
@@ -242,7 +257,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     ? changedPaths(published.definition, version.definition) : null
   return <>
     <div className="bp-toolbar">
-      <span><strong>{data && companyName || t.company}</strong> <code>{org}</code></span>
+      <span><strong>{data && company?.company.name || t.company}</strong> <code>{org}</code></span>
       <a href={'?organization='+encodeURIComponent(org)+'&lifecycle=1'}>{t.lifecycle}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&controls=1'}>{t.controls}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&governance=1'}>{t.governance}</a>
@@ -267,9 +282,10 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       <nav aria-label={t.title} className="bp-tabs">{(['studioTitle', 'model', 'planner', 'simulate', 'records', 'workflow', 'work', 'upgrades'] as const).filter(k => k !== 'work' || published?.definition.handoffs == null).map(key =>
         <button key={key} disabled={!!waiting} aria-pressed={tab === key} onClick={() => setTab(key)}>{t[key]}</button>)}</nav>
       <Suspense fallback={<p role="status">{t.loading}</p>}>
-      {(tab === 'studioTitle' || (tab === 'work' && published?.definition.handoffs != null)) &&
+      {studioActive &&
         <StudioPanel key={published?.revision ?? 'none'} data={data} subject={subject} published={published}
           locked={locked} t={t} write={write} navigate={setTab}
+          chart={company === null ? null : chart} chartCopy={messages(locale, 'companies')}
           recordForm={key => published && <RecordForm key={key + ':' + data.revision} version={published} only={key}
             data={data} t={t} locked={locked} write={write} />}
           companyHref={pageHref(locale, 'companies') + '/' + encodeURIComponent(org) + '#dispatch'} />}
