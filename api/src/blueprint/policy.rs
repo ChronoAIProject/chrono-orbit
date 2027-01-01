@@ -532,6 +532,11 @@ pub fn merge_side(local_same: bool, target_same: bool, agree: bool, structured: 
         3
     }
 }
+#[cfg_attr(verus_keep_ghost, verus_spec(direct => ensures direct == (manual && child_of_local)))]
+pub fn direct_edit(manual: bool, child_of_local: bool) -> bool {
+    manual && child_of_local
+}
+
 #[cfg_attr(verus_keep_ghost,verus_spec(ok=> ensures ok == (published && lineage && latest && !retired && distinct)))]
 pub fn upgrade_source(
     published: bool,

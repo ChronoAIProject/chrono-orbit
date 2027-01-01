@@ -463,7 +463,7 @@ impl Workspace {
         }
     }
 
-    // verus-boundary a86f72563b0281bd25a847144c77227e29450859b927acf6316ac37f5b6f48f9 Maps the three immutable revisions to policy::upgrade_source, policy::merge_side and policy::valid_reference over the projected inventory.
+    // verus-boundary 63c9858186ac95340fb2df15c92ae1073576dc0692894e0e6f48c45470fdfb38 Maps the three immutable revisions to policy::upgrade_source, policy::direct_edit, policy::merge_side and policy::valid_reference over the projected inventory.
     pub(super) fn upgrade_report(&self, plan: &UpgradePlan) -> Outcome<UpgradeReport> {
         let local = self.published().ok_or(Failure::Conflict("not_published"))?;
         let base = self.version(plan.base)?;
@@ -484,7 +484,18 @@ impl Workspace {
         ) {
             return Err(Failure::Conflict("upgrade_source_changed"));
         }
-        let [a, b, c] = [base, local, target]
+        // An edit made directly against this publication has only one branch.
+        // Its immutable parent is the merge base. Independent imports and edits
+        // from older revisions still require the full three-way comparison.
+        let ancestor = if policy::direct_edit(
+            target.source == "manual",
+            target.parent == Some(local.revision),
+        ) {
+            local
+        } else {
+            base
+        };
+        let [a, b, c] = [ancestor, local, target]
             .map(|v| serde_json::to_value(&v.definition).expect("serializable definition"));
         let mut changes = vec![];
         let merged =

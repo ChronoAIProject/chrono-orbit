@@ -67,6 +67,39 @@ fn stage(w: &mut Workspace, plan: &Value) -> i64 {
         .revision
 }
 #[test]
+fn direct_edit_uses_its_actual_parent_without_reclassifying_an_external_change() {
+    let mut w = Workspace::default();
+    change(&mut w, json!({"kind":"import","definition":graph()})).unwrap();
+    change(&mut w, json!({"kind":"publish","draft":1})).unwrap();
+    let mut local = graph();
+    local["objects"][0]["label"] = json!("local");
+    change(&mut w, json!({"kind":"edit","base":2,"definition":local})).unwrap();
+    change(&mut w, json!({"kind":"publish","draft":3})).unwrap();
+    local["objects"][0]["label"] = json!("next");
+    for (input, conflict) in [
+        (json!({"kind":"edit","base":2,"definition":local}), true),
+        (json!({"kind":"import","definition":local}), true),
+        (json!({"kind":"edit","base":4,"definition":local}), false),
+    ] {
+        let target = change(&mut w, input).unwrap().version;
+        let p = json!({"base":1,"local":4,"target":target,"choices":[]});
+        let r = preview(&w, &p);
+        assert_eq!(
+            r.problems.iter().any(|e| e.code == "override_conflict"),
+            conflict
+        );
+        if !conflict {
+            assert!(r.problems.is_empty());
+            assert_eq!(r.definition.objects[0].label, "next");
+            let fake = json!({"base":4,"local":4,"target":target,"choices":[]});
+            assert!(w
+                .upgrade_report(&serde_json::from_value(fake).unwrap())
+                .is_err());
+        }
+    }
+}
+
+#[test]
 fn conflict_counts_missing_fields_referenced_roles_and_silent_state_jumps() {
     let mut w = setup(2);
     let mut next = incoming();

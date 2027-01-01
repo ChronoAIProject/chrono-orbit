@@ -1460,8 +1460,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       const first = inputRow(line[0],documents)
       if (!input || !first?.row.values || first.row.origin) return []
       if (first.view.version!==data.published) {
-        const root = data.instances.find(i=>i.id===first.row.id && i.version===first.view.version)
-        if (!root || (root.history.at(-1)?.revision ?? 0)!==line[0].work?.sourceRevision ||
+        if (first.row.historyRevision===undefined || first.row.historyRevision!==line[0].work?.sourceRevision ||
             line.slice(1).some(r=>r.work?.sourceRevision!==0)) return []
       }
       const view = documents.find(v=>v.rows.some(row=>row.origin===run && row.id===artifact.id) &&
@@ -1504,6 +1503,13 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           <ArrowRight size={16} aria-hidden="true"/><div className="desk-lineage-branches">{next.map(step)}</div>
         </div>}
       </div>
+      {first.view.version!==data.published && first.row.values && <details className="desk-source-history">
+        <summary>{t.deskSource} · {first.view.object.label} v{first.view.version}</summary>
+        <dl className="bp-slots">
+          {first.view.columns.filter(f=>path[0]?.run.work?.request.fields.includes(f.key)).map(field=>
+            <div key={field.key}><dt>{field.label}</dt><dd>{displayValue(first.view,field,first.row.values?.[field.key])}</dd></div>)}
+        </dl>
+      </details>}
     </nav>
   }
   function fieldLink(v: StudioView, row: StudioView['rows'][number], field: Field) {

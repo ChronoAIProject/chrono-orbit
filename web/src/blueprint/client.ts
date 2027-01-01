@@ -541,12 +541,13 @@ export function studioViews(data: Workspace, subject: string) {
     const rows = current.rows.map(r => ({
       id: r.id, state: r.state, values: r.values as Record<string, unknown> | undefined,
       origin: undefined as FlowRun | undefined,
+      historyRevision: undefined as number | undefined,
     }))
     for (const run of data.workflows.runs) {
       const binding = run.work
       if (run.author === subject && binding?.artifact && approvedWork(run) &&
           binding.request.version === version.revision && binding.request.output === object.key) {
-        rows.push({ id: binding.artifact.id, state: '', values: undefined, origin: run })
+        rows.push({ id: binding.artifact.id, state: '', values: undefined, origin: run, historyRevision:undefined })
       }
     }
     return [{ ...view, ...viewPresentation(view,object,definition.edges), object, columns, rows, actions, version: version.revision }]
@@ -667,8 +668,29 @@ export function linkedLists(records: ReturnType<typeof studioRecords>, target: S
     })))
 }
 
+// Read a migrated source only from its own completed checkpoint. The current
+// instance can establish uniqueness, but cannot supply the old column values.
+function historicalInputs(data: Workspace, publication: number) {
+  const live = uniqueBy(data.instances,r=>r.id)
+  const versions = uniqueBy(data.versions,v=>String(v.revision))
+  const rows = data.instances.filter(r=>r.version===publication)
+  for (const job of data.templates.jobs) {
+    if (job.phase!=='finished' || job.plan.local!==publication || !job.publication || !job.closed ||
+        !(publication<job.id && job.id<job.publication && job.publication<job.closed && job.closed<=data.revision)) continue
+    const published = versions.get(String(job.publication))
+    if (published?.source!=='upgrade' || published.draft!==job.id || published.parent!==job.id) continue
+    const choices = uniqueBy(job.plan.choices,c=>c.id)
+    for (const old of job.before) {
+      const now = live.get(old.id)
+      if (old.version===publication && choices.get(old.id)?.disposition==='map' &&
+          now && now.version>=job.publication && now.record.object===old.record.object) rows.push(old)
+    }
+  }
+  return uniqueBy(rows,r=>r.id)
+}
+
 // Only for the signed-in administrator's history and output reader. Keep the
-// current forms and actions on studioViews. Never join a migrated row by ID.
+// current forms and actions on studioViews.
 export function deliveryViews(data: Workspace, subject: string, current: StudioView[]): StudioView[] {
   const revisions = new Set(data.workflows.runs.flatMap(run=>run.author===subject && approvedWork(run)
     ? [run.work!.request.version] : []))
@@ -692,15 +714,18 @@ export function deliveryViews(data: Workspace, subject: string, current: StudioV
       })
       return columns.length ? [{...v,columns,openUi:null}] : []
     })
+    const sources = historicalInputs(data,old.revision)
+    const original = [...sources.values()].filter((i): i is Instance=>!!i && counts.get(i.id)===1)
     const views = definitions.map(v=>({
       key:v.key, counts:{},
-      rows:data.instances.filter(i=>i.version===old.revision && i.record.object===v.object && counts.get(i.id)===1)
+      rows:original.filter(i=>i.record.object===v.object)
         .map(i=>({id:i.id,state:i.state,values:Object.fromEntries(v.columns.filter(k=>Object.hasOwn(i.record.values,k))
           .map(k=>[k,i.record.values[k]]))})),
     }))
     const version = {...old,definition:{...old.definition,views:definitions}}
     return studioViews({...data,versions:[version],published:old.revision,views},subject).map(view=>({
-      ...view,object:{...view.object,fields:view.columns},rows:view.rows.filter(r=>counts.get(r.id)===1),
+      ...view,object:{...view.object,fields:view.columns},rows:view.rows.filter(r=>counts.get(r.id)===1)
+        .map(r=>r.origin ? r : {...r,historyRevision:sources.get(r.id)?.history.at(-1)?.revision ?? 0}),
       // Retain the original handoff constraints for source checks, never enable submission.
       actions:view.actions.map(a=>({...a,workflow:undefined})),
     }))

@@ -4,7 +4,7 @@ import { workInputs, workRequest, workFlows, softwareStep, supportAction, regula
 
 import type { Pending, Version, Workspace } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
-import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers } from './blueprint/client.ts'
+import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers, deliveryViews } from './blueprint/client.ts'
 
 test('a transition needs all projected fields and an allowed choice, never a caption or hidden value', () => {
   const columns = [
@@ -116,6 +116,46 @@ function linkedWorkspace(edge = 'contains') {
     .map(i=>({id:i.id,state:i.state,values:{name:i.record.values.name}}))}))
   return {published:2,views,instances,versions:[{revision:2,draft:1,definition}],workflows:{versions:[],runs:[]}} as unknown as Workspace
 }
+
+test('a completed migration keeps the exact source from the original publication, without granting a new action', () => {
+  const data = linkedWorkspace()
+  const old = structuredClone(data.instances[0])
+  old.history.push({author:'reader',transition:'move',revision:3,state:'new'})
+  data.instances[0].record.values.name='Changed later'
+  data.views[0].rows[0].values.name='Changed later'
+  data.instances[0].version=6
+  data.published=6
+  data.revision=8
+  data.versions.push({...structuredClone(data.versions[0]),revision:6,parent:5,draft:5,source:'upgrade'})
+  data.templates={origins:[],retired:[],paused:[],jobs:[{
+    id:5,phase:'finished',publication:6,closed:8,author:'reader',copies:[],before:[old],
+    plan:{local:2,base:1,target:4,choices:[{id:old.id,disposition:'map',state:old.state}]}
+  }]}
+  data.workflows.runs.push({author:'reader',version:1,result:true,work:{sourceRevision:3,
+    request:{version:2,source:old.id,fields:['name'],workflow:1,output:'bundle'},
+    artifact:{id:'output',holder:'a',reviewer:'b',approval:'ok',run:'run',fence:1,
+      source:{id:old.id,version:2,fields:['name']}}
+  }} as unknown as Workspace['workflows']['runs'][number])
+  const find=(d:Workspace,user='reader')=>deliveryViews(d,user,studioViews(d,user))
+    .find(v=>v.key==='event' && v.version===2)?.rows.find(r=>r.id===old.id)
+  assert.deepEqual(find(data)?.values,{name:'Item a'})
+  assert.equal(find(data)?.historyRevision,3)
+  assert.equal(find(data,'other'),undefined)
+  for (const change of [
+    (d:Workspace)=>d.templates.jobs[0].phase='active',
+    (d:Workspace)=>d.templates.jobs[0].before.push(old),
+    (d:Workspace)=>d.templates.jobs[0].plan.choices[0].disposition='keep',
+    (d:Workspace)=>d.templates.jobs[0].before[0].version++,
+    (d:Workspace)=>d.versions[1].definition.views[0].columns=[],
+    (d:Workspace)=>d.versions[1].draft=4,
+    (d:Workspace)=>d.instances.push(d.instances[0]),
+    (d:Workspace)=>d.templates.jobs[0].before=[]
+  ]) {
+    const copy=structuredClone(data)
+    change(copy)
+    assert.equal(find(copy),undefined)
+  }
+})
 
 function reopen(data: Workspace) {
   const copy = JSON.parse(JSON.stringify(data))
