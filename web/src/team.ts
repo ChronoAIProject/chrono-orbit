@@ -16,6 +16,7 @@ export type Person = {
 }
 export type Directory = Pick<CompanyDetail,'issuer'|'subject'|'organizationId'> & {
   version: number; workspaceId: string; purpose: string; services: Service[]
+  desk?: {label:string;port:number}
   departments: { name: string; mission: string; staff: Person[] }[]
 }
 
@@ -36,7 +37,9 @@ function service(s: Service) {
 // records, work content and model credentials never belong in this schema.
 export function directoryFor(d: Directory, company: CompanyDetail, version: number): boolean {
   try {
-    if (company.role !== 'admin' || !fields(d,'issuer subject organizationId version workspaceId purpose services departments') ||
+    if (company.role !== 'admin' || !fields(d,'issuer subject organizationId version workspaceId purpose services departments desk') ||
+        (d.desk!==undefined && (!fields(d.desk,'label port') || !label(d.desk.label) ||
+          !Number.isSafeInteger(d.desk.port) || d.desk.port<1024 || d.desk.port>65535)) ||
         d.subject !== company.subject || d.organizationId !== company.organizationId || d.issuer !== company.issuer ||
         !positive(version) || d.version !== version || !label(d.purpose) || !label(d.workspaceId) ||
         !/^wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$/.test(d.workspaceId) ||

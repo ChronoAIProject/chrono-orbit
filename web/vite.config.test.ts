@@ -3,7 +3,8 @@ import { EventEmitter, once } from 'node:events'
 import { createServer, get } from 'node:http'
 import test from 'node:test'
 import { apiProxy, deliveryReads, teamDirectory } from './vite.config.ts'
-import { serviceSummary, staffGroups, staffAt, staffIdentity } from './src/team.ts'
+import { serviceSummary, staffGroups, staffAt, staffIdentity, directoryFor } from './src/team.ts'
+import { approvedWork, citesInput } from './src/blueprint/client.ts'
 import { department, departmentRoster, mappedRoster, rosterTarget } from './src/departments.ts'
 
 test('space local delivery reads across tabs without delaying a write or retaining a disconnected reader', t => {
@@ -161,6 +162,28 @@ test('a suggested workspace cannot break a tie or replace an existing binding',(
   for(const patch of [{departmentId:b.departmentId},{chartVersion:6},{departmentId:''}])
     assert.equal(rosterTarget([a,{...a,...patch}],workspaceId,workspaceId),undefined)
   assert.equal(rosterTarget([{...a,departmentId:''}],workspaceId),undefined)
+})
+
+test('the optional local desk can supply a label and port only',()=>{
+  const desk = {label:'Daily operations',port:4200}
+  const data = JSON.parse(JSON.stringify(directory))
+  assert.equal(directoryFor({...data,desk},identity,7),true)
+  for(const patch of [{port:0},{port:80},{port:1.5},{port:65536},{port:'4200'},{label:''},{url:'https://example.org'},{token:'private'}])
+    assert.equal(directoryFor({...data,desk:{...desk,...patch}},identity,7),false)
+})
+
+test('the approved output cites a non-empty subset of this request, independent of field order',()=>{
+  const request = {source:'origin',version:4,fields:['first','second','third'],workflow:8}
+  const source = {id:request.source,version:request.version,fields:['third','first']}
+  const artifact = {id:'product',source,reviewer:'reviewer',holder:'author',fence:2,run:'run',approval:'decision'}
+  const run = {version:8,result:true,work:{request,artifact}}
+  assert.equal(approvedWork(run),artifact)
+  for(const patch of [{version:1},{id:'other'},{fields:[]},{fields:['first','first']},{fields:['hidden']}])
+    assert.equal(citesInput(request,{...source,...patch}),false)
+  for(const patch of [{fence:0},{fence:1.5},{holder:'reviewer'},{approval:''},{run:''}])
+    assert.equal(approvedWork({...run,work:{request,artifact:{...artifact,...patch}}}),undefined)
+  for(const patch of [{result:null},{result:false},{version:9}])
+    assert.equal(approvedWork({...run,...patch}),undefined)
 })
 
 test('local staff directory requires a live company admin and never passes through raw records',async()=>{

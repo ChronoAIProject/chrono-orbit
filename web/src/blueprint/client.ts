@@ -276,7 +276,7 @@ export type FlowRun = {
   deadline: number | null; reason: string | null; paused: string[]; stack: { version: number; step: string }[]
   votes: { subject: string; branch: string; approved: boolean }[]
   trace: { version: number; activation: number; step: string; at: number; outcome: string; author: string }[]
-  reports: { ticket: string; state: string; evidence: string }[]
+  reports: { key?: string; ticket: string; state: string; evidence: string }[]
 }
 type Calendar = { zone: string; first: string; days: number; hour: number; minute: number }
 type EffectFunding = {period:number; currency:string; reservation:string}
@@ -405,7 +405,7 @@ export function studioViews(data: Workspace, subject: string) {
     }))
     for (const run of data.workflows.runs) {
       const binding = run.work
-      if (run.author === subject && run.result === true && binding?.artifact &&
+      if (run.author === subject && binding?.artifact && approvedWork(run) &&
           binding.request.version === version.revision && binding.request.output === object.key) {
         rows.push({ id: binding.artifact.id, state: '', values: undefined, origin: run })
       }
@@ -415,6 +415,21 @@ export function studioViews(data: Workspace, subject: string) {
 }
 
 export type StudioView = ReturnType<typeof studioViews>[number]
+
+// A request identifies the intended input. Only the approved output identifies
+// which fields the author actually cited. They may be a subset in any order.
+export function citesInput(request: WorkRequest, source: {id:string;version:number;fields:string[]}) {
+  return !!request.source && source?.id===request.source && source.version===request.version &&
+    Array.isArray(source.fields) && source.fields.length>0 && new Set(source.fields).size===source.fields.length &&
+    source.fields.every(key=>request.fields.includes(key))
+}
+
+export function approvedWork(run: FlowRun) {
+  const work = run.work, a = work?.artifact
+  if (work && a && run.result===true && work.request.workflow===run.version &&
+      a.id && a.holder && a.reviewer && a.holder!==a.reviewer && a.approval && a.run &&
+      Number.isSafeInteger(a.fence) && a.fence>0 && citesInput(work.request,a.source)) return a
+}
 
 type ListRow = { id: string; values: Record<string, unknown> }
 type RecordList = { scope: string; rows: Map<string, ListRow> }
@@ -451,8 +466,10 @@ export function compareLists(first: RecordList, second: RecordList) {
 
 export function studioRequest(view: StudioView, id: string, label: string, key: string): Change | undefined {
   const action = view.actions.find(a => a.spec.label === label)
-  const row = view.rows.find(r => r.id === id)
-  if (!action?.workflow || !row || !key.trim()) return
+  const rows = view.rows.filter(r => r.id === id)
+  if (!action?.workflow || rows.length!==1 || !key.trim()) return
+  const row = rows[0]
+  if (row.origin && approvedWork(row.origin)?.id!==id) return
   const a = action.spec
   if ((a.fromWorkflow ?? undefined) !== row.origin?.flow ||
       !a.fields.every(k => view.columns.some(f => f.key === k) &&
