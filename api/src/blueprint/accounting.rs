@@ -24,6 +24,8 @@ pub struct JournalSettings {
     pub revenue: String,
     pub tax: String,
     pub loss: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub charges: Option<super::ChargeCodes>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -95,6 +97,20 @@ pub struct JournalInput {
     rename_all_fields = "camelCase"
 )]
 pub enum JournalEvent {
+    Charge {
+        field: String,
+        currency: String,
+        gross: u64,
+        category: super::ChargeKind,
+        beneficiary: String,
+        account: String,
+        document: String,
+        contract: String,
+    },
+    Payout {
+        charge: i64,
+        amount: u64,
+    },
     Sale {
         field: String,
         currency: String,
@@ -204,8 +220,8 @@ pub struct AccountingView {
 fn conflict() -> Failure {
     Failure::Conflict("journal_conflict")
 }
-// verus-boundary a8bdce40b66810fdbd964b0e7a16b4eec378bbe8a16da14c9da0392c44ea4b7d Trims event and evidence keys before the registered label length check.
-fn check_text(s: &str) -> bool {
+// verus-boundary 5a33e6dbb8f74875f31d6f815f7afe818f3ca6084eb5c1736c6b39561f4b8f74 Trims event and evidence keys before the registered label length check.
+pub(super) fn check_text(s: &str) -> bool {
     label(s) && s.trim() == s
 }
 // verus-boundary 1921588610d0bf4b2d136bdb0adb88c5592e4698273bd33aef6e32b6775a0e30 Maps UTF-8 currency bytes to currency_code.
@@ -213,18 +229,28 @@ fn currency(c: &str) -> bool {
     policy::currency_code(c.len(), c.bytes().all(|b| b.is_ascii_uppercase()))
 }
 impl JournalSettings {
-    // verus-boundary 5eb3da8b29d11dac2ea73db3b55b52072eb2b3f59a89963182599bae82c8f2ba Enumerates chart account names in fixed semantic order for chart_change.
-    fn codes(&self) -> [&String; 6] {
-        [
+    // verus-boundary 118a0556e8beb0cf8ca3e72044b64c123eaafde0e3f55e52bbeff565e25a79b3 Enumerates chart account names in fixed semantic order for chart_change.
+    fn codes(&self) -> Vec<&String> {
+        let mut keys = vec![
             &self.cash,
             &self.receivable,
             &self.liability,
             &self.revenue,
             &self.tax,
             &self.loss,
-        ]
+        ];
+        if let Some(x) = &self.charges {
+            keys.extend([
+                &x.payable,
+                &x.supplier,
+                &x.reimbursement,
+                &x.incentive,
+                &x.wages,
+            ])
+        }
+        keys
     }
-    // verus-boundary f21a89526402ada7fcd2a9e671666950ac64ab8314f4b87d54cc872a53e58e2b Indexes distinct account codes and cost centers to evaluate journal_terms.
+    // verus-boundary f8fa4f50f4d78948c2600bc85372d4e10878ab5283328e0d316dcca2c37ca04f Indexes distinct account codes and cost centers to evaluate journal_terms.
     fn validate_settings(&self) -> Outcome<()> {
         let accounts = self.codes();
         if policy::journal_terms(
@@ -232,7 +258,11 @@ impl JournalSettings {
             !self.centers.is_empty()
                 && self.centers.iter().all(|x| check_text(x))
                 && self.centers.iter().collect::<BTreeSet<_>>().len() == self.centers.len(),
-            accounts.iter().all(|c| check_text(c))
+            self.charges.as_ref().is_none_or(|x| {
+                check_text(&x.payroll_policy)
+                    && check_text(&x.incentive_policy)
+                    && x.payroll_policy != x.incentive_policy
+            }) && accounts.iter().all(|c| check_text(c))
                 && accounts.iter().collect::<BTreeSet<_>>().len() == accounts.len(),
             self.tax_bps,
             check_text(&self.basis) && self.jurisdiction.as_deref().is_none_or(check_text),
@@ -248,11 +278,11 @@ impl JournalSettings {
 }
 use JournalEvent::*;
 impl Voucher {
-    // verus-boundary c1746cb9efe50a99ffec503d86f9b872d0f70fdc97c64f03330871abeef762ed Reads the immutable preparation revision from an entry.
-    fn id(&self) -> i64 {
+    // verus-boundary ccc28ba28e4bc6843b9d4bb0c01571f733e1e1bfdeb11cf910defbc3782979bf Reads the immutable preparation revision from an entry.
+    pub(super) fn id(&self) -> i64 {
         self.prepared.revision
     }
-    // verus-boundary e62d74ae2951163c40fccd9d6e54dc8478314a052ad6d8202a42f1122bc6bc96 Resolves typed obligation references to the original voucher number.
+    // verus-boundary 1e892d8c06d3ef5909fd30d75690099902f482261c7969520f9eb253bc496af3 Resolves typed obligation references to the original voucher number.
     fn related(&self, sale: i64) -> bool {
         match self.input.entry {
             Sale { .. } => self.id() == sale,
@@ -260,7 +290,7 @@ impl Voucher {
             | Return { sale: s, .. }
             | BadDebt { sale: s, .. }
             | Collect { sale: s, .. } => s == sale,
-            Reverse { .. } => false,
+            Reverse { .. } | Charge { .. } | Payout { .. } => false,
         }
     }
 }
@@ -303,8 +333,8 @@ fn applied_tax(net: u64, bps: u32) -> Outcome<u64> {
     policy::journal_round(net, bps, 10000).ok_or_else(conflict)
 }
 impl FiscalJournal {
-    // verus-boundary a730028e37e1b643412cfe575078b9b50c6c1d5e66145af977d2c7782c78c856 Resolves an immutable account edition by its journal stamp.
-    fn settings(&self, version: i64) -> Outcome<&JournalSettings> {
+    // verus-boundary 2e889c28cf5558b5191eb5485ec4db45250d1ecd1465277478e1ecf1737b3996 Resolves an immutable account edition by its journal stamp.
+    pub(super) fn settings(&self, version: i64) -> Outcome<&JournalSettings> {
         self.charts
             .iter()
             .find(|x| x.stamp.revision == version)
@@ -315,8 +345,8 @@ impl FiscalJournal {
     fn posted(&self) -> impl Iterator<Item = &Voucher> {
         self.vouchers.iter().filter(|v| v.posted.is_some())
     }
-    // verus-boundary 17be00bbcceec848484ce0b81c36a55cc1592ce383f74cf2488c81a6d31318e5 Joins original and reversed voucher references within posted entries.
-    fn active_entries(&self) -> impl Iterator<Item = &Voucher> {
+    // verus-boundary 244e90583ab0573e7d5f467d68669a7b4e50c057dea04ee67ede0c19ff93a0db Joins original and reversed voucher references within posted entries.
+    pub(super) fn active_entries(&self) -> impl Iterator<Item = &Voucher> {
         let reversed: BTreeSet<_> = self
             .posted()
             .filter_map(|v| match v.input.entry {
@@ -422,7 +452,7 @@ impl FiscalJournal {
         Ok((trial.into_values().collect(), debit, credit))
     }
 
-    // verus-boundary a9988ab3fb75c7b4ed53e61e74bc35fba984872d3586d5c0884df544ebd0efe1 Binds contract, chart and historical lines to sale_terms, journal_round, delivery_slot, adjustment, refund_credits and reversal_allowed.
+    // verus-boundary 75936a99e5497e631b8a2abba2173b3435291469e0b3254ab509ea43ed27f861 Binds contract, chart and historical lines to sale_terms, journal_round, delivery_slot, adjustment, refund_credits and reversal_allowed.
     fn build_lines(&self, input: &JournalInput) -> Outcome<Vec<JournalLine>> {
         let s = self.settings(input.chart)?;
         if !s.centers.contains(&input.center)
@@ -450,6 +480,53 @@ impl FiscalJournal {
             return Err(conflict());
         }
         match &input.entry {
+            Charge {
+                currency,
+                gross,
+                category,
+                beneficiary,
+                account,
+                document,
+                contract,
+                ..
+            } => {
+                let codes = s.charges.as_ref().ok_or_else(conflict)?;
+                if !policy::charge_allowed(
+                    *currency == s.currency,
+                    !self
+                        .active_entries()
+                        .any(|v| v.input.instance == input.instance),
+                    check_text(beneficiary) && check_text(account),
+                    check_text(document) && check_text(contract),
+                    *gross,
+                ) || self.charts.last().map(|c| c.stamp.revision) != Some(input.chart)
+                {
+                    return Err(conflict());
+                }
+                let expense = match category {
+                    super::ChargeKind::Supplier => &codes.supplier,
+                    super::ChargeKind::Expense => &codes.reimbursement,
+                    super::ChargeKind::Incentive => &codes.incentive,
+                    super::ChargeKind::Payroll => &codes.wages,
+                };
+                pair(&mut lines, expense, &codes.payable, *gross)
+            }
+            Payout { charge, amount } => {
+                let original = origin(*charge)?;
+                if !matches!(original.input.entry,Charge{gross,..} if gross==*amount)
+                    || self
+                        .active_entries()
+                        .any(|v| matches!(v.input.entry,Payout{charge:n,..} if n==*charge))
+                {
+                    return Err(conflict());
+                }
+                pair(
+                    &mut lines,
+                    &s.charges.as_ref().ok_or_else(conflict)?.payable,
+                    &s.cash,
+                    *amount,
+                )
+            }
             Sale {
                 currency: code,
                 gross,
@@ -567,7 +644,7 @@ impl FiscalJournal {
 }
 
 impl Workspace {
-    // verus-boundary 6ad5aee7b3094fd860bdac2f8e6851ae83831bc5f3125f0f5350f085cbbb96c5 Resolves tenant instance, definition and immutable money field for source_money.
+    // verus-boundary e9334d5e95139cece1d7d0fb497821b65e2bd174a325ff6bbf4b9f04d4d29b17 Resolves tenant instance, definition and immutable money field for source_money.
     fn verify_origin(&self, x: &JournalInput) -> Outcome<()> {
         let source = self
             .instances
@@ -580,7 +657,13 @@ impl Workspace {
                 "journal_evidence",
             )]));
         }
-        if let Sale {
+        if let Charge {
+            field,
+            gross,
+            currency,
+            ..
+        }
+        | Sale {
             field,
             gross,
             currency,
@@ -609,8 +692,23 @@ impl Workspace {
         }
         Ok(())
     }
-    // verus-boundary db8ab425706ecca9877bba55529275cb8eb0db5b2a3194bc939fa76b08101b29 Collects year, stamp and ledger indexes for journal_unique, journal_decision, journal_final and month_closable in a revision-scoped mutation.
+    // verus-boundary 906fd6a9aeab698dc33edd961944cd408254195d2522be883999c89d45728bd8 Guards settlement-controlled sources and payout vouchers at the public journal entry point.
     pub(super) fn adjust_journal(
+        &mut self,
+        subject: &str,
+        membership: &str,
+        c: JournalCommand,
+        at: u64,
+    ) -> Outcome<Receipt> {
+        if let JournalAction::Prepare { input } = &c.action {
+            if matches!(input.entry, Payout { .. }) || self.payment_guard(input) {
+                return Err(Failure::Conflict("bank_evidence_required"));
+            }
+        }
+        self.record_journal(subject, membership, c, at)
+    }
+    // verus-boundary bb571ebe64afb467e9654243c26a69b0dcda64e48c643b16747518a71fc7ea1f Collects year, stamp and ledger indexes for journal_unique, journal_decision, journal_final and month_closable in a revision-scoped mutation.
+    pub(super) fn record_journal(
         &mut self,
         subject: &str,
         membership: &str,
@@ -704,6 +802,11 @@ impl Workspace {
                             continue;
                         }
                         evidence &= v.input.evidence != input.evidence;
+                        if let (Charge { document: a, .. }, Charge { document: b, .. }) =
+                            (&input.entry, &v.input.entry)
+                        {
+                            evidence &= a != b;
+                        }
                         if v.input.instance == input.instance
                             && (v.posted.is_none() || journal.year != year)
                         {
@@ -798,6 +901,9 @@ impl Workspace {
             }
             JournalAction::Close { month, evidence } => {
                 let stamp = stamp(DutyRole::Review, 0)?;
+                if self.bank_pending(year, month) {
+                    return Err(Failure::Conflict("bank_unsettled"));
+                }
                 if !policy::month_closable(
                     !book.charts.is_empty(),
                     check_text(&evidence),

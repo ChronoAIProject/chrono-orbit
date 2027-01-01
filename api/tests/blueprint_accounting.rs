@@ -42,7 +42,7 @@ pub(crate) fn prepare(instance: &str, event: &str, month: u32, entry: Value) -> 
 pub(crate) fn decide(id: i64) -> Value {
     json!({"kind":"decide","voucher":id,"accept":true,"evidence":"reconciled"})
 }
-fn apply(w: &mut Workspace, subject: &str, action: Value) -> Outcome<Receipt> {
+pub(super) fn apply(w: &mut Workspace, subject: &str, action: Value) -> Outcome<Receipt> {
     let c = JournalCommand {
         expected_revision: w.revision,
         year: 2027,
@@ -64,7 +64,7 @@ fn init(d: Value, code: &str, gross: u64, tax: u32) -> (Workspace, String) {
     let id = w.instances[0].id.clone();
     (w, id)
 }
-fn post(w: &mut Workspace, cmd: Value) -> i64 {
+pub(super) fn post(w: &mut Workspace, cmd: Value) -> i64 {
     let id = apply(w, OWNER, cmd).unwrap().revision;
     apply(w, R, decide(id)).unwrap();
     id

@@ -464,3 +464,31 @@ test('journal retries keep the controlling charter, year, source event and key, 
   view.organizationId='other'
   await assert.rejects(c.accounting(2027),/account_changed/)
 })
+
+test('settlement recovery is the same order and key, never a new bank instruction',async()=>{
+  const writes:string[]=[]
+  const view={issuer:'trusted',subject:'me',organizationId:'org',year:2027,revision:13,paymentsEnabled:false}
+  const cmd={year:2027,edition:4,expectedRevision:12,action:{kind:'send',order:11,account:'alias',party:'supplier',month:1}}
+  const c=blueprintClient('me','org',new AbortController().signal,async(path,init)=>{
+    assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'),'me')
+    if(init?.method==='GET'){
+      assert.equal(path,'/api/v1/companies/org/blueprint/settlements?year=2027')
+      return Response.json(view)
+    }
+    assert.equal(path,'/api/v1/companies/org/blueprint/settlements')
+    assert.equal(new Headers(init?.headers).get('Idempotency-Key'),'original')
+    writes.push(String(init?.body))
+    if(writes.length===1)throw Error('ack lost')
+    return Response.json({revision:13,version:11,instance:null})
+  },false)
+  await assert.rejects(c.settle('original',cmd),/ack lost/)
+  assert.equal((await c.settle('original',cmd)).version,11)
+  assert.deepEqual(writes,[JSON.stringify(cmd),JSON.stringify(cmd)])
+  assert.deepEqual(await c.settlement(2027),view)
+  for(const field of ['subject','organizationId','year','issuer']){
+    const before=view[field]
+    view[field]=field==='year'?2028:''
+    await assert.rejects(c.settlement(2027),/account_changed/)
+    view[field]=before
+  }
+})

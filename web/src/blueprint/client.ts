@@ -148,6 +148,8 @@ export function blueprintClient(subject: string, organization: string, signal: A
     return view
   }
   return {
+    settlement:(year:number)=>annual<SettlementView>('/settlements',year),
+    settle:(key:string,cmd:SettlementCommand)=>send<Receipt>('/settlements',cmd,key),
     accounting:(year:number)=>annual<AccountingView>('/accounting',year),
     journal:(key:string,cmd:JournalCommand)=>send<Receipt>('/accounting',cmd,key),
     strategy:(year:number)=>annual<StrategyView>('/strategy',year),
@@ -592,9 +594,13 @@ export type PlanEvaluation={
 export type PlanEdition={version:number;baseline:number;parent:number|null;edition:number;author:string;at:number;authority:DutyGrant[];plan:AnnualPlan;evaluation:PlanEvaluation}
 export type StrategyView=AnnualView&{versions:PlanEdition[]}
 
-export type JournalSettings={currency:string;basis:string;jurisdiction:string|null;centers:string[];taxBps:number;cash:string;receivable:string;liability:string;revenue:string;tax:string;loss:string}
+export type ChargeKind='supplier'|'expense'|'payroll'|'incentive'
+export type ChargeCodes={payable:string;supplier:string;reimbursement:string;wages:string;incentive:string;incentivePolicy:string;payrollPolicy:string}
+export type JournalSettings={charges?:ChargeCodes;currency:string;basis:string;jurisdiction:string|null;centers:string[];taxBps:number;cash:string;receivable:string;liability:string;revenue:string;tax:string;loss:string}
 type JournalStamp={revision:number;edition:number;subject:string;at:number;chain:DutyGrant[]}
 export type JournalEvent=
+ | {kind:'charge';field:string;currency:string;gross:number;category:ChargeKind;beneficiary:string;account:string;document:string;contract:string}
+ | {kind:'payout';charge:number;amount:number}
  | {kind:'sale';field:string;currency:string;gross:number;discount:number;numerator:number;denominator:number;periods:number;obligation:string;prepaid:boolean}
  | {kind:'deliver';sale:number}
  | {kind:'return'|'badDebt'|'collect';sale:number;amount:number}
@@ -612,4 +618,25 @@ export type AccountingView=AnnualView&{
   deferred:{sale:number;instance:string;currency:string;net:number;tax:number;recognized:number;remaining:number;cash:number;receivable:number;badDebt:number;returned:number;periods:number;fulfilled:number}[]
   trial:{account:string;debit:number;credit:number;vouchers:number[]}[]
   debit:number;credit:number;complianceVerified:boolean;externalEvidenceVerified:boolean
+}
+
+export type BankRoute='application'|'syntheticDebit'|'syntheticBounce'|'syntheticRefund'
+type StatementInput={order:number;account:string;party:string;amount:number;currency:string;reference:string;month:number}
+export type SettlementAction=
+ | {kind:'request';invoice:number;due:string;party:string;account:string;route:BankRoute}
+ | {kind:'approve';order:number;party:string;account:string;evidence:string}
+ | {kind:'send';order:number;party:string;account:string;month:number}
+ | {kind:'probe';order:number}
+ | {kind:'import';line:StatementInput}
+ | {kind:'apply';reference:string}
+export type SettlementCommand={year:number;expectedRevision:number;edition:number;action:SettlementAction}
+type PayOrder={
+ maker:JournalStamp;invoice:number;party:string;account:string;currency:string;inbound:boolean;route:BankRoute;due:string;amount:number
+ reviewRequired:boolean;review:{stamp:JournalStamp;evidence:string}|null
+ approval:{stamp:JournalStamp;evidence:string}|null;sent:JournalStamp|null;checked:JournalStamp|null
+}
+export type SettlementView=AnnualView&{
+ asOf:string;paymentsEnabled:boolean;unmatched:string[];differences:{reference:string;status:string}[]
+ book:{year:number;orders:PayOrder[];statements:{imported:JournalStamp;line:{data:StatementInput;kind:string;original:string|null};voucher:number|null}[]}
+ aging:{order:number;open:number;state:string;days:number;collection:boolean;expectedIn:number;expectedOut:number}[]
 }

@@ -120,6 +120,8 @@ pub struct Workspace {
     #[serde(default)]
     pub journals: Vec<super::FiscalJournal>,
     #[serde(default)]
+    pub settlements: Vec<super::SettlementBook>,
+    #[serde(default)]
     pub templates: TemplateBook,
     #[serde(default)]
     pub workflows: FlowBook,

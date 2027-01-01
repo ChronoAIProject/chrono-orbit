@@ -1,5 +1,6 @@
 use super::*;
 use crate::blueprint::governance_tests::{document, R as REVIEWER};
+use crate::blueprint::settlement_tests::CHECK;
 use crate::blueprint::tests::{graph, scenario};
 use axum::extract::Path;
 
@@ -58,12 +59,15 @@ async fn bound(
     let calls: Calls = Arc::default();
     let observed = calls.clone();
     let reviewer_grant = grant(ISSUER, REVIEWER);
+    let checker_grant = grant(ISSUER, CHECK);
+    let checker_header = format!("Bearer {checker_grant}");
     let reviewer_header = format!("Bearer {reviewer_grant}");
     let provider = MockServer::start(Router::new()
         .route("/keys", get(jwks))
         .route("/oauth/userinfo", get(move |h:HeaderMap|{
             let reviewer=h.get("authorization").is_some_and(|v|v==reviewer_header.as_str());
-            async move {Json(json!({"sub":if reviewer{REVIEWER}else{ACCOUNT}}))}
+            let checker=h.get("authorization").is_some_and(|v|v==checker_header.as_str());
+            async move {Json(json!({"sub":if reviewer{REVIEWER}else if checker{CHECK}else{ACCOUNT}}))}
         }))
         .route("/api/v1/users/me", get(|| async {
             Json(json!({"id":ACCOUNT,"user_type":"person","is_active":true,
@@ -86,10 +90,10 @@ async fn bound(
                     } else { *current }
                 };
                 async move {
-                    if org != ORG || (subject != ACCOUNT && subject != REVIEWER) {
+                    if org != ORG || (subject != ACCOUNT && subject != REVIEWER && subject != CHECK) {
                         return StatusCode::NOT_FOUND.into_response();
                     }
-                    Json(json!({"membership_id":"m","user_id":subject,"role":if subject==REVIEWER{"member"}else{role},"revoked_at":null,
+                    Json(json!({"membership_id":"m","user_id":subject,"role":if subject!=ACCOUNT{"member"}else{role},"revoked_at":null,
                         "scope_source":"role","allowed_service_ids":null,"effective_allowed_service_ids":[],
                         "created_at":"then"})).into_response()
                 }
@@ -168,6 +172,17 @@ async fn bound(
         .insert_one(doc! {
             "_id":"review","subject":REVIEWER,
             "ciphertext":config.seal(&format!("grant:{REVIEWER}:review"),reviewer_grant,expires),
+            "expiresAt":DateTime::from_millis(expires as i64*1000)
+        })
+        .await
+        .unwrap();
+    app.store
+        .grants()
+        .await
+        .unwrap()
+        .insert_one(doc! {
+            "_id":"check","subject":CHECK,
+            "ciphertext":config.seal(&format!("grant:{CHECK}:check"),checker_grant,expires),
             "expiresAt":DateTime::from_millis(expires as i64*1000)
         })
         .await
@@ -2438,4 +2453,283 @@ async fn funded_order(scenario: &str) {
         book["receipts"][3]["balance"]["held"], pending["phase"], pending["proofs"]
     );
     app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_settlements_discover_reconcile_and_close_once_across_channels() {
+    use crate::blueprint::{
+        accounting_tests::{decide, prepare, source},
+        settlement_tests::{allocate, chart, invoice, request, rules, statement},
+    };
+    let (app, _provider, role, _, _, _) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let review = || browser(&app, REVIEWER, Some("review".into()));
+    let path = annual_path(&app, "getOrbitSettlements", "commitOrbitSettlements", None).await;
+    let root = path.trim_end_matches("/settlements");
+    let journal = format!("{root}/accounting");
+    let url = format!("{path}?year=2027");
+    expect(&app, M::GET, &url, &web(), Value::Null, 403).await;
+    annual_foundation(&app, rules()).await;
+    let mut instance = Value::Null;
+    for (i, change) in source("USD", 1000).into_iter().enumerate() {
+        instance = expect(
+            &app,
+            M::POST,
+            root,
+            &keyed(web(), &format!("input-{i}")),
+            json!({"expectedRevision":4+i,"change":change}),
+            200,
+        )
+        .await["instance"]
+            .clone();
+    }
+    *role.lock().unwrap() = "member";
+    let id = instance.as_str().unwrap();
+    let make = |r: i64, a: Value| json!({"year":2027,"expectedRevision":r,"edition":4,"action":a});
+    for (rev, h, a) in [
+        (7, review(), chart()),
+        (8, proxy(), prepare(id, "invoice", 1, invoice())),
+        (9, review(), decide(9)),
+    ] {
+        expect(
+            &app,
+            M::POST,
+            &journal,
+            &keyed(h, &format!("journal-{rev}")),
+            make(rev, a),
+            200,
+        )
+        .await;
+    }
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(web(), "request"),
+        make(10, request("application")),
+        200,
+    )
+    .await;
+    for (r, key, n, expected) in [(11, "s1", 600, 400), (14, "s2", 400, 0)] {
+        let same = make(r, statement(key, n));
+        let receipt = expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(proxy(), key),
+            same.clone(),
+            200,
+        )
+        .await;
+        assert_eq!(
+            receipt,
+            expect(&app, M::POST, &path, &keyed(web(), key), same, 200).await
+        );
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(proxy(), "duplicate"),
+            make(r + 1, statement(key, n)),
+            409,
+        )
+        .await;
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(web(), &format!("match-{r}")),
+            make(r + 1, allocate(key)),
+            200,
+        )
+        .await;
+        let before = expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await;
+        assert_eq!(before["aging"][0]["open"], n + expected);
+        expect(
+            &app,
+            M::POST,
+            &journal,
+            &keyed(review(), &format!("post-{r}")),
+            make(r + 2, decide(r + 2)),
+            200,
+        )
+        .await;
+        let result = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
+        assert_eq!(
+            result,
+            expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await
+        );
+        assert_eq!(result["aging"][0]["open"], expected);
+        assert_eq!(result["paymentsEnabled"], false);
+        println!("settlement channels {result}");
+    }
+    let mut unknown = statement("unknown", 500);
+    unknown["line"]["order"] = json!(900);
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(proxy(), "orphan"),
+        make(17, unknown),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(web(), "no-offset"),
+        make(18, allocate("unknown")),
+        409,
+    )
+    .await;
+    let result = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
+    assert_eq!(result["unmatched"], json!(["unknown"]));
+    let balances = expect(
+        &app,
+        M::GET,
+        &format!("{journal}?year=2027"),
+        &proxy(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(balances["deferred"][0]["cash"], 1000);
+    assert_eq!(balances["deferred"][0]["receivable"], 0);
+    println!("settlement unmatched {result}");
+    expect(
+        &app,
+        M::GET,
+        &url,
+        &proxy_until(now() - 120),
+        Value::Null,
+        401,
+    )
+    .await;
+    for h in [proxy(), web()] {
+        expect(&app, M::GET, &url.replace(ORG, OTHER), &h, Value::Null, 404).await;
+    }
+    *role.lock().unwrap() = "viewer";
+    for h in [proxy(), web()] {
+        expect(&app, M::GET, &url, &h, Value::Null, 403).await;
+    }
+    app.store.db.drop().await.unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_payable_approval_send_inquiry_and_bounce_use_three_identities() {
+    use crate::blueprint::{
+        accounting_tests::{decide, prepare, source},
+        settlement_tests::{allocate, approve, chart, expense, request, rules, send},
+    };
+    let (app, _provider, role, _, _, _) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let review = || browser(&app, REVIEWER, Some("review".into()));
+    let check = || browser(&app, CHECK, Some("check".into()));
+    let path = annual_path(&app, "getOrbitSettlements", "commitOrbitSettlements", None).await;
+    let root = path.trim_end_matches("/settlements");
+    let journal = format!("{root}/accounting");
+    let url = format!("{path}?year=2027");
+    annual_foundation(&app, rules()).await;
+    let mut instance = Value::Null;
+    for (i, change) in source("USD", 1000).into_iter().enumerate() {
+        instance = expect(
+            &app,
+            M::POST,
+            root,
+            &keyed(web(), &format!("input-{i}")),
+            json!({"expectedRevision":4+i,"change":change}),
+            200,
+        )
+        .await["instance"]
+            .clone();
+    }
+    *role.lock().unwrap() = "member";
+    let id = instance.as_str().unwrap();
+    let make = |r: i64, a: Value| json!({"year":2027,"expectedRevision":r,"edition":4,"action":a});
+    let mut changed = send();
+    changed["account"] = json!("changed");
+    let probe = json!({"kind":"probe","order":11});
+    for (r, endpoint, h, key, action, status) in [
+        (7, &journal, review(), "chart", chart(), 200),
+        (
+            8,
+            &journal,
+            proxy(),
+            "expense",
+            prepare(id, "claim", 1, expense("expense")),
+            200,
+        ),
+        (9, &journal, review(), "post", decide(9), 200),
+        (
+            10,
+            &journal,
+            web(),
+            "reclaim",
+            prepare(id, "again", 1, expense("expense")),
+            409,
+        ),
+        (10, &path, web(), "order", request("syntheticBounce"), 200),
+        (11, &path, proxy(), "self", approve(), 409),
+        (11, &path, review(), "authorize", approve(), 200),
+        (12, &path, web(), "tamper", changed, 409),
+        (12, &path, proxy(), "dispatch", send(), 200),
+        (12, &path, web(), "dispatch", send(), 200),
+        (13, &path, review(), "own-check", probe.clone(), 409),
+        (13, &path, check(), "verify", probe, 200),
+        (14, &path, web(), "early", allocate("bank:11:return"), 409),
+        (14, &path, web(), "clear", allocate("bank:11:debit"), 200),
+        (15, &journal, review(), "confirm", decide(15), 200),
+        (
+            16,
+            &journal,
+            review(),
+            "premature",
+            json!({"kind":"close","month":1,"evidence":"due"}),
+            409,
+        ),
+        (16, &path, proxy(), "undo", allocate("bank:11:return"), 200),
+        (17, &journal, review(), "return", decide(17), 200),
+    ] {
+        let result = expect(
+            &app,
+            M::POST,
+            endpoint,
+            &keyed(h, key),
+            make(r, action),
+            status,
+        )
+        .await;
+        println!("settlement decision {key} {status} {result}");
+        if key == "dispatch" {
+            assert_eq!(result["revision"], 13)
+        }
+        if key == "confirm" {
+            let pending = expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await;
+            assert_eq!(pending["aging"][0]["state"], "reversalPending");
+            assert_eq!(pending["differences"][0]["reference"], "bank:11:return");
+            println!("settlement reversing {pending}")
+        }
+    }
+    let result = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
+    assert_eq!(
+        result,
+        expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await
+    );
+    assert_eq!(result["aging"][0]["state"], "bounced");
+    assert_eq!(result["aging"][0]["open"], 1000);
+    assert_eq!(result["differences"], json!([]));
+    assert_eq!(result["book"]["orders"][0]["checked"]["subject"], CHECK);
+    assert_eq!(
+        app.store
+            .durable_collection("orbitSyntheticBank")
+            .count_documents(doc! {})
+            .await
+            .unwrap(),
+        1
+    );
+    println!("settlement bounce {result}");
+    app.store.db.drop().await.unwrap()
 }

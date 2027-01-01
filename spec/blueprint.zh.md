@@ -449,3 +449,34 @@ verify.blueprint 严格根包含 finance_duty、plan_ready、goal_path、project
 | 5 | openchrono:verify、openchrono:ship-change | 发现接口、越组织 404、失效 401、降权 403、伪造行 422、关账后 409、同键恢复，真实 MongoDB 配合合成身份，Chrome 回放。真实双端、外部证据、生产和多副本仍待复验 |
 
 verify.blueprint 新增 period_open、journal_terms、journal_unique、voucher_balanced、debit_side、sale_terms、journal_decision、adjustment、delivery_slot、reversal_allowed、journal_round、delivery_amount、source_money、chart_change、journal_final、month_closable、schedule_complete、refund_credits。交易与税额按非负整数、四舍五入和安全整数上限执行。账套索引、序列化、凭证行映射、时钟及数据库操作另有源码摘要和行为测试，未证明完整账务系统。
+
+#44 和 #46 已追加第四公司隔离验收。[年度计划](https://github.com/ChronoAIProject/chrono-orbit/issues/44#issuecomment-8270393243)在 823f64a5 冻结 v71、v72。[总账](https://github.com/ChronoAIProject/chrono-orbit/issues/46#issuecomment-8270454164)在 a1107216 首月过账八张凭证，借贷各 1730，关账至 r101。关账备注中的 nine 是输入笔误，按不可变的过账数组计数。
+
+## #47 收付款和差异
+
+最小反例是模拟银行已扣款但未回包，经办再次发起付款。另一个反例是原扣款凭证刚过账，明知银行退票却仍显示结清。沿用 [COSO](https://www.coso.org/internal-control) 的职责分离和 [采购流程](https://handbook.gitlab.com/handbook/finance/procurement/) 的原单、审批与付款证据。以 #46 同租户凭证为依据，#38 区分受理和效果。无真实划款能力，不调用资金账本，不采信客户端声称的扣款成功。
+
+```text
+原实例金额与费用凭据 --> #46 经办制单 + 独立过账
+  +-- 应收 --> 登记到期日，按原流水号逐笔导入手工收款凭据
+  |    +-- 错对方、错币种、错账户、超余额或未知来源 --> 挂账
+  |    +-- 匹配 --> 核销凭证经独立过账 --> 余额、账龄、催收和预计收款
+  +-- 应付 --> 申请固定受益方、账户代号、期限和处理方式
+       +-- 法定工资或仅申请 --> 保留申请，无法发送
+       +-- 模拟 --> 独立批准，按章程再复核，原经办另有模拟权限
+            +-- 原键多数确认 --> 仅首次写入者可提交合成银行
+            +-- 回包丢失 --> 只查原键，缺证保留未决
+            +-- 独立查证匹配 --> 原扣款过账 --> 退票或退款另记反向凭证
+```
+
+网页入口 `?organization={uuid}&settlement=1`。服务发现 getOrbitSettlements 和 commitOrbitSettlements 对应 GET blueprint/settlements?year=2027 及同路径 POST。请求携带 year、edition、expectedRevision、action 与 Idempotency-Key。沿用年度个人授权，action 与 need.scope 均为 settlement，objects 列年度。handle 申请、导入和生成凭证，approve 独立审批，review 额外复核及原单查证。制单还需 journal.handle，过账走 #46。受控模拟需另有 simulate_bank.handle，要求复核时由同一个独立复核人在两项范围内查验。收付界面使用合成代号，paymentsEnabled 恒为 false。
+
+| 验收 | 技能 | 本树原件与使用边界 |
+| --- | --- | --- |
+| 1 | prd-development、app-frameworks | receivable_is_not_settled 与 blueprint_settlements_discover 从原凭证 9 逐笔核销 600、400。原键恢复同值，新键重复拒绝，余额 1000、400、0。制单未复核时不减少余额 |
+| 2 | openchrono:architect、openchrono:interrogate | self_approval_account_changes 和 additional_review 先拒绝重复报销、自批、账户变更和缺复核。工资及激励分别使用不同制度和费用科目，工资不能走模拟 |
+| 3 | openchrono:implement、openchrono:verify | blueprint_bank_debit_lost_ack 与 blueprint_payable_approval 真实 MongoDB，合成银行按签发方、组织和原申请号唯一留存。同键竞争仅一次新写。原件金额改变拒绝，退票待冲销时未决，退款和退票冲销后应付各恢复 1000 |
+| 4 | openchrono:verify | 逾期 31 天催收，无法匹配的 500 保留差异且不减应收。挂账和未决扣款阻断相关月份关账。缺发送授权时仅保留申请。缺失的银行证明、争议和未知流水保持待核，未支持强制对消或自动重付 |
+| 5 | openchrono:deploy-local、openchrono:ship-change | 本树发现、合成身份双端同值、越组织 404、失效 401、降权 403、冲突 409，Chrome 回放部分核销、挂账、待冲销和应付恢复。真实 NyxID、联合多副本、真实金融机构及生产未验 |
+
+verify.blueprint 证明 pay_request、pay_approval、pay_dispatch、pay_match、pay_clear、charge_allowed、cash_due、remaining_due、statement_status、cash_forecast。移除独立审批条件的变异违反后置条件。数据库原子写、时钟、既有凭证映射与模拟银行序列化依赖运行时和行为测试。应用不验证人工录入凭据的外部真实性。

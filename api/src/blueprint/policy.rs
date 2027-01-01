@@ -1400,3 +1400,127 @@ pub fn refund_credits(amount: u64, available: u64) -> (u64, u64, u64) {
     };
     (credit, amount - credit, available - credit)
 }
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (active && free && terms && (debtor || legal))))]
+pub fn pay_request(active: bool, free: bool, debtor: bool, terms: bool, legal: bool) -> bool {
+    active && free && terms && (debtor || legal)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (current && independent && unchanged && pending && evidence)))]
+pub fn pay_approval(
+    current: bool,
+    independent: bool,
+    unchanged: bool,
+    pending: bool,
+    evidence: bool,
+) -> bool {
+    current && independent && unchanged && pending && evidence
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (approved && unchanged && live && simulator && !payroll && !dispatched)))]
+pub fn pay_dispatch(
+    approved: bool,
+    unchanged: bool,
+    live: bool,
+    simulator: bool,
+    payroll: bool,
+    dispatched: bool,
+) -> bool {
+    approved && unchanged && live && simulator && !payroll && !dispatched
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (linked && same_value && same_account && direction && currency && unique)))]
+pub fn pay_match(
+    linked: bool,
+    same_value: bool,
+    same_account: bool,
+    direction: bool,
+    currency: bool,
+    unique: bool,
+) -> bool {
+    linked && same_value && same_account && direction && currency && unique
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (proof && authorized && balanced && !already)))]
+pub fn pay_clear(proof: bool, authorized: bool, balanced: bool, already: bool) -> bool {
+    proof && authorized && balanced && !already
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (currency && unique && account && receipt && gross > 0 && gross <= 9_007_199_254_740_991)))]
+pub fn charge_allowed(
+    currency: bool,
+    unique: bool,
+    account: bool,
+    receipt: bool,
+    gross: u64,
+) -> bool {
+    currency && unique && account && receipt && gross > 0 && gross <= 9_007_199_254_740_991
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (outstanding>0 && overdue && !dispute)))]
+pub fn cash_due(outstanding: u64, overdue: bool, dispute: bool) -> bool {
+    outstanding > 0 && overdue && !dispute
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(result=>ensures
+ result.is_some() == (amount>0 && amount<=open),
+ result.is_some() ==> result.unwrap() as int + amount as int == open as int
+))]
+pub fn remaining_due(open: u64, amount: u64) -> Option<u64> {
+    if amount == 0 || amount > open {
+        None
+    } else {
+        Some(open - amount)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(status=>ensures
+ (status==0)==(!linked),
+ (status==1)==(linked && posted),
+ (status==2)==(linked && !posted && pending),
+ (status==3)==(linked && !posted && !pending && excess),
+ (status==4)==(linked && !posted && !pending && !excess && missing_debit),
+ (status==5)==(linked && !posted && !pending && !excess && !missing_debit && rejected),
+ (status==6)==(linked && !posted && !pending && !excess && !missing_debit && !rejected)
+))]
+pub fn statement_status(
+    linked: bool,
+    posted: bool,
+    pending: bool,
+    excess: bool,
+    missing_debit: bool,
+    rejected: bool,
+) -> usize {
+    if !linked {
+        0
+    } else if posted {
+        1
+    } else if pending {
+        2
+    } else if excess {
+        3
+    } else if missing_debit {
+        4
+    } else if rejected {
+        5
+    } else {
+        6
+    }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(result=>ensures
+ result.0 == (open == 0 && reversal),
+ result.1 == (if inbound {open} else {0}),
+ result.2 == (if inbound {0} else if reversal {amount} else {open})
+))]
+pub fn cash_forecast(inbound: bool, open: u64, reversal: bool, amount: u64) -> (bool, u64, u64) {
+    (
+        open == 0 && reversal,
+        if inbound { open } else { 0 },
+        if inbound {
+            0
+        } else if reversal {
+            amount
+        } else {
+            open
+        },
+    )
+}
