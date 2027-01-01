@@ -12,6 +12,7 @@ const SERVICE: &str = "80000000-0000-4000-8000-000000000002";
 const ORG: &str = "80000000-0000-4000-8000-000000000003";
 const OTHER: &str = "80000000-0000-4000-8000-000000000004";
 const DESK_VISITOR: &str = "80000000-0000-4000-8000-000000000039";
+const THIRD_HOLDER: &str = "80000000-0000-4000-8000-000000000040";
 
 fn proxy() -> HeaderMap {
     proxy_until(now() + 60)
@@ -132,7 +133,7 @@ async fn bound_with(
                 };
                 async move {
                     if role=="outage" {return StatusCode::SERVICE_UNAVAILABLE.into_response();}
-                    if role=="removed" || (org != ORG && org!=TWO) || (org==TWO && role=="peer-revoked") || !matches!(subject.as_str(), ACCOUNT|REVIEWER|CHECK|DESK_VISITOR) {
+                    if role=="removed" || (org != ORG && org!=TWO) || (org==TWO && role=="peer-revoked") || !matches!(subject.as_str(), ACCOUNT|REVIEWER|CHECK|DESK_VISITOR|THIRD_HOLDER) {
                         return StatusCode::NOT_FOUND.into_response();
                     }
                     Json(json!({"membership_id":"m","user_id":subject,"role":if subject==DESK_VISITOR {"viewer"}else if role=="editorial-team" || role=="sales-team" && (subject==ACCOUNT || subject==REVIEWER) {"admin"}else if subject!=ACCOUNT || role=="peer-revoked" {"member"}else{role},"revoked_at":null,
@@ -2530,6 +2531,382 @@ async fn blueprint_desk_session_end_needs_no_workspace_change() {
             before,
             expect(&app, M::GET, &path, &proxy(), Value::Null, 200).await
         );
+        app.store.db.drop().await.unwrap();
+    }
+}
+
+// Run the browser session and a fresh signed assertion against the same operation.
+// A successful write must replay the original receipt, including after reconnect.
+async fn charter_pair(
+    app: &App,
+    path: &str,
+    actor: &str,
+    request: Option<(&str, Value)>,
+    status: u16,
+) -> Value {
+    let grant = match actor {
+        ACCOUNT => "g",
+        REVIEWER => "review",
+        CHECK => "check",
+        THIRD_HOLDER => "third",
+        _ => panic!("unknown synthetic holder"),
+    };
+    let web = browser(app, actor, Some(grant.into()));
+    let (key, body) = request.unwrap_or(("", Value::Null));
+    let send = async |headers: HeaderMap| {
+        if key.is_empty() {
+            expect(app, M::GET, path, &headers, Value::Null, status).await
+        } else {
+            expect(
+                app,
+                M::POST,
+                path,
+                &keyed(headers, key),
+                body.clone(),
+                status,
+            )
+            .await
+        }
+    };
+    let proxy_first = matches!(key, "publish" | "resolve" | "within");
+    let signed = || proxy_as(actor, now() + 60);
+    let (left, right) = if proxy_first {
+        let right = send(signed()).await;
+        (send(web).await, right)
+    } else {
+        (send(web).await, send(signed()).await)
+    };
+    assert_eq!(left, right, "{path} {key}");
+    println!(
+        "charter pair {}",
+        json!({"path":path,"actor":actor,"key":key,"status":status,"body":body,"proxyFirst":proxy_first,"browser":left,"proxy":right})
+    );
+    left
+}
+
+// The same template and the same duty grants in each independent company.
+// Only the institution, seat roll, capital and decision procedure vary.
+fn company_terms(model: &str, units: &[u32], seats: &[&str]) -> Value {
+    let mut draft = crate::blueprint::controls_tests::matrix();
+    draft["holdings"] = json!(seats
+        .iter()
+        .zip(units)
+        .map(|(subject, units)| json!({"subject":subject,"class":"ordinary","units":units}))
+        .collect::<Vec<_>>());
+    let sole = seats.len() == 1;
+    draft["assemblies"] = json!([{"key":model,"convener":ACCOUNT,"seats":seats,
+        "procedure":{"weighted":model!="board","numerator":if sole{1}else{2},"denominator":if sole{1}else{3},
+        "quorum":if sole{1}else{2},"noticeSeconds":0,"countWindowSeconds":86400,"written":true,"proxy":!sole,"vetoClass":null}}]);
+    for a in draft["articles"].as_array_mut().unwrap() {
+        if a["assembly"] == "council" {
+            a["assembly"] = json!(model);
+            if a["limit"] == "reserved" {
+                a["text"] = json!("Resolution of the designated assembly required");
+            }
+        }
+    }
+    let mut article = draft["articles"][5].clone();
+    article["key"] = json!("routine");
+    article["action"] = json!("routine");
+    draft["articles"].as_array_mut().unwrap().push(article);
+    draft["controls"]["officers"] = json!([REVIEWER]);
+    let mut order = draft["controls"]["rules"][0].clone();
+    order["grants"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|g| g["subject"] == ACCOUNT);
+    order["total"] = json!(10);
+    let mut routine = order.clone();
+    routine["action"] = json!("routine");
+    routine["separate"] = json!(false);
+    draft["controls"]["rules"] = json!([order, routine]);
+    draft
+}
+
+async fn sole_dispositions(app: &App, path: &str, edition: i64, revision: i64) -> Value {
+    use crate::blueprint::controls_tests::process;
+    let submit = async |actor: &str, key: &str, rev: i64, step: Value, status: u16| {
+        let body = json!({"expectedRevision":rev,"edition":edition,"need":{"scope":"orders"},"action":step});
+        charter_pair(app, path, actor, Some((key, body)), status).await
+    };
+    let routine = |n, amount| {
+        let mut step = process("maker", n);
+        step["action"] = json!("routine");
+        step["entries"][0]["amountMinor"] = json!(amount);
+        step
+    };
+    // Identical person in two channels, no other Approve grant. The independent
+    // charter reviewer is a control officer but cannot take the applicant's role.
+    submit(ACCOUNT, "separate", revision, process("maker", 1), 200).await;
+    let r = revision + 1;
+    let waiting = charter_pair(app, path, ACCOUNT, None, 200).await;
+    assert_eq!(waiting["book"]["cases"][0]["stage"], "awaitApproval");
+    assert_eq!(
+        submit(ACCOUNT, "self", r, process("self", 1), 409).await["error"],
+        "duty_conflict"
+    );
+    submit(REVIEWER, "officer", r, process("self", 1), 403).await;
+    submit(ACCOUNT, "over-personal", r, routine(2, 101), 409).await;
+    let stale = json!({"expectedRevision":r,"edition":edition-1,"need":{"scope":"orders"},"action":routine(2,10)});
+    assert_eq!(
+        charter_pair(app, path, ACCOUNT, Some(("old", stale)), 409).await["error"],
+        "duty_unconfirmed"
+    );
+    assert_eq!(waiting, charter_pair(app, path, ACCOUNT, None, 200).await);
+    submit(ACCOUNT, "over-item", r, routine(2, 11), 200).await;
+    submit(ACCOUNT, "within", r + 1, routine(3, 10), 200).await;
+    submit(ACCOUNT, "over-total", r + 2, routine(4, 1), 200).await;
+    let view = charter_pair(app, path, ACCOUNT, None, 200).await;
+    assert_eq!(view["officer"], false);
+    assert_eq!(view["revision"], r + 3);
+    let cases = view["book"]["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 4);
+    for (i, stage) in [
+        "awaitApproval",
+        "awaitApproval",
+        "authorized",
+        "awaitApproval",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let c = &cases[i];
+        assert_eq!(c["stage"], *stage);
+        assert_eq!(c["item"]["object"], format!("order-{}", i + 1));
+        assert_eq!(c["steps"].as_array().unwrap().len(), 1);
+        let step = &c["steps"][0];
+        assert_eq!(step["actor"], ACCOUNT);
+        assert_eq!(step["edition"], edition);
+        assert_eq!(step["revision"], r + i as i64);
+        assert_eq!(step["chain"][0]["role"], "handle");
+    }
+    assert_eq!(
+        view["next"],
+        json!([
+            {"action":"order","object":null,"grant":"maker"},
+            {"action":"routine","object":null,"grant":"maker"}
+        ])
+    );
+    let officer = charter_pair(app, path, REVIEWER, None, 200).await;
+    assert_eq!(officer["officer"], true);
+    assert_eq!(officer["next"], json!([]));
+    charter_pair(app, path, CHECK, None, 403).await;
+    view
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_governance_one_template_three_constitutions_and_sole_controls() {
+    let uri = std::env::var("TEST_MONGODB_STREAM_URI")
+        .or_else(|_| std::env::var("TEST_MONGODB_URI"))
+        .unwrap();
+    let import = json!({"kind":"template","action":{"kind":"import","definition":graph(),"source":"brief","release":"1"}});
+    for (model, units, choices, yes, eligible, passed) in [
+        ("sole", vec![100], vec!["yes"], 100, 100, true),
+        // Edit the default equal split. A majority still falls short of 2/3.
+        ("partners", vec![65, 35], vec!["yes", "no"], 65, 100, false),
+        (
+            "board",
+            vec![60, 30, 10],
+            vec!["no", "yes", "yes"],
+            2,
+            3,
+            true,
+        ),
+    ] {
+        let seats = &[ACCOUNT, CHECK, THIRD_HOLDER][..units.len()];
+        let draft = company_terms(model, &units, seats);
+        let (app, provider, role, _, _, _) = bound(uri.clone()).await;
+        let db = app.store.db.name().to_owned();
+        println!("charter company {}", json!({"model":model,"db":db}));
+        if seats.contains(&THIRD_HOLDER) {
+            let expires = now() + 600;
+            app.store.grants().await.unwrap().insert_one(doc!{
+                "_id":"third","subject":THIRD_HOLDER,
+                "ciphertext":app.browser.as_ref().unwrap().seal(&format!("grant:{THIRD_HOLDER}:third"),grant(ISSUER,THIRD_HOLDER),expires),
+                "expiresAt":DateTime::from_millis(expires as i64*1000)
+            }).await.unwrap();
+        }
+        let gov = annual_path(&app, "getOrbitGovernance", "commitOrbitGovernance", None).await;
+        let controls = annual_path(&app, "getOrbitControls", "commitOrbitControls", None).await;
+        let root = gov.strip_suffix("/governance").unwrap();
+        for (i, change) in [import.clone(), json!({"kind":"publish","draft":1})]
+            .into_iter()
+            .enumerate()
+        {
+            let command = json!({"expectedRevision":i,"change":change});
+            charter_pair(
+                &app,
+                root,
+                ACCOUNT,
+                Some((&format!("template-{i}"), command)),
+                200,
+            )
+            .await;
+        }
+        let source = charter_pair(&app, root, ACCOUNT, None, 200).await;
+        assert_eq!(source["published"], 2);
+        let act =
+            async |a: &App, actor: &str, key: &str, revision: i64, action: Value, status: u16| {
+                let cmd = json!({"expectedRevision":revision,"action":action});
+                charter_pair(a, &gov, actor, Some((key, cmd)), status).await
+            };
+        let convene = |base: Option<i64>, proposal: Value| json!({"kind":"convene","base":base,"opens":0,"closes":now()+600,"written":true,"proposal":proposal});
+        let vote = |id: i64, who: &str, choice: &str| json!({"kind":"vote","principal":who,"choice":choice,"motion":id});
+        let conclude = |id: i64| json!({"kind":"conclude","motion":id});
+        let found = convene(
+            None,
+            json!({"kind":"charter","document":draft,"effectiveAt":0}),
+        );
+        act(&app, ACCOUNT, "found", 2, found.clone(), 403).await;
+        app.store.durable_collection("companyOpenings").insert_one(doc!{"issuer":ISSUER,"subject":ACCOUNT,"organizationId":ORG,"state":"created","requestId":OTHER}).await.unwrap();
+        let empty = charter_pair(&app, &gov, ACCOUNT, None, 200).await;
+        assert_eq!(empty["creator"], true);
+        assert_eq!(empty["book"]["editions"], json!([]));
+        act(&app, ACCOUNT, "found", 2, found, 200).await;
+        *role.lock().unwrap() = "member";
+        let mut r = 3;
+        for &who in seats {
+            act(
+                &app,
+                who,
+                &format!("found-{r}"),
+                r,
+                vote(3, who, "yes"),
+                200,
+            )
+            .await;
+            r += 1;
+        }
+        assert_eq!(
+            act(&app, ACCOUNT, "premature", r, conclude(3), 409).await["error"],
+            "motion_pending"
+        );
+        let review = json!({"kind":"review","motion":3,"evidence":"Synthetic independent review"});
+        act(&app, ACCOUNT, "self-review", r, review.clone(), 409).await;
+        act(&app, REVIEWER, "independent", r, review, 200).await;
+        act(&app, ACCOUNT, "publish", r + 1, conclude(3), 200).await;
+        let edition = r + 2;
+        let fixed = format!("{gov}?at={}", now());
+        let original = charter_pair(&app, &fixed, ACCOUNT, None, 200).await;
+        let published = &original["book"]["editions"][0];
+        assert_eq!(original["active"], edition);
+        let charter = &original["book"]["motions"][0];
+        assert_eq!(charter["review"]["actor"], REVIEWER);
+        assert_eq!(charter["outcome"]["count"]["yes"], seats.len());
+        for (vote, &holder) in charter["votes"].as_array().unwrap().iter().zip(seats) {
+            assert_eq!(vote["principal"], holder);
+            assert_eq!(vote["actor"], holder);
+        }
+        assert_eq!(published["charter"]["assemblies"], draft["assemblies"]);
+        assert_eq!(published["charter"]["holdings"], draft["holdings"]);
+        assert_eq!(
+            published["charter"],
+            original["book"]["motions"][0]["proposal"]["document"]
+        );
+        let at = published["effectiveAt"].as_u64().unwrap();
+        assert_eq!(published["publishedAt"], at);
+        drop(app);
+        let (app, _, _) =
+            channel_app(uri.clone(), db.clone(), Default::default(), None, &provider).await;
+        assert_eq!(
+            original,
+            charter_pair(&app, &fixed, ACCOUNT, None, 200).await
+        );
+        for (second, active) in [(at - 1, Value::Null), (at, json!(edition))] {
+            let path = format!("{gov}?at={second}");
+            assert_eq!(
+                charter_pair(&app, &path, ACCOUNT, None, 200).await["active"],
+                active
+            );
+        }
+        // No client-supplied seat roll or threshold on the new motion.
+        let motion = edition + 1;
+        let proposal = json!({"kind":"mandate","action":"publish","text":"Internal sample","executor":REVIEWER});
+        act(
+            &app,
+            ACCOUNT,
+            "agenda",
+            edition,
+            convene(Some(edition), proposal),
+            200,
+        )
+        .await;
+        let mut r = motion;
+        for (&who, choice) in seats.iter().zip(choices) {
+            act(
+                &app,
+                who,
+                &format!("ballot-{r}"),
+                r,
+                vote(motion, who, choice),
+                200,
+            )
+            .await;
+            r += 1;
+        }
+        let result = act(&app, ACCOUNT, "resolve", r, conclude(motion), 200).await;
+        let path = format!("{gov}?at={}", now());
+        let decided = charter_pair(&app, &path, ACCOUNT, None, 200).await;
+        let m = &decided["book"]["motions"][1];
+        assert_eq!(m["base"], edition);
+        assert_eq!(m["assembly"], model);
+        assert_eq!(m["procedure"], draft["assemblies"][0]["procedure"]);
+        for (i, &subject) in seats.iter().enumerate() {
+            assert_eq!(m["electorate"][i]["subject"], subject);
+            assert_eq!(
+                m["electorate"][i]["weight"],
+                if model == "board" { 1 } else { units[i] }
+            );
+        }
+        let count = &m["outcome"]["count"];
+        assert_eq!(count["yes"], yes);
+        assert_eq!(count["eligible"], eligible);
+        assert_eq!(count["passed"], passed);
+        let task = &m["outcome"]["task"];
+        if passed {
+            assert_eq!(task["id"], motion);
+            assert_eq!(task["executor"], REVIEWER);
+            assert_eq!(task["signatureVerified"], false);
+            assert!(task["report"].is_null());
+        } else {
+            assert!(task.is_null());
+        }
+        let cases = if model == "sole" {
+            Some(sole_dispositions(&app, &controls, edition, r + 1).await)
+        } else {
+            None
+        };
+        *role.lock().unwrap() = "viewer";
+        charter_pair(&app, &path, ACCOUNT, None, 403).await;
+        charter_pair(&app, &controls, ACCOUNT, None, 403).await;
+        charter_pair(&app, &gov.replace(ORG, OTHER), ACCOUNT, None, 404).await;
+        *role.lock().unwrap() = "member";
+        drop(app);
+        let (app, _, _) = channel_app(uri.clone(), db, Default::default(), None, &provider).await;
+        assert_eq!(
+            result,
+            act(&app, ACCOUNT, "resolve", r, conclude(motion), 200).await
+        );
+        let restored = charter_pair(&app, &path, ACCOUNT, None, 200).await;
+        assert_eq!(restored["book"], decided["book"]);
+        assert_eq!(restored["active"], edition);
+        assert_eq!(
+            restored["revision"],
+            r + 1 + if cases.is_some() { 4 } else { 0 }
+        );
+        if let Some(cases) = cases {
+            assert_eq!(
+                cases,
+                charter_pair(&app, &controls, ACCOUNT, None, 200).await
+            );
+        }
+        *role.lock().unwrap() = "admin";
+        let snapshot = charter_pair(&app, root, ACCOUNT, None, 200).await;
+        assert_eq!(snapshot["published"], 2);
+        assert_eq!(snapshot["versions"], source["versions"]);
+        assert_eq!(snapshot["templates"], source["templates"]);
+        assert!(snapshot.get("governance").is_none() && snapshot.get("controls").is_none());
         app.store.db.drop().await.unwrap();
     }
 }

@@ -355,7 +355,7 @@ Guild 领工 -> 当前工单和运行代次 -> brief.sh 核对 -> 本机 Codex �
 
 | 验收 | 技能与方法 | 可核对证据与缺口 |
 | --- | --- | --- |
-| #40.1 | prd-development、app-frameworks、openchrono:architect | foundingTerms 和 missing_law_lower_override 对照三类席位、权益、创办合意。数据库双端只实测单持有人和独立审查人 |
+| #40.1 | prd-development、app-frameworks、openchrono:architect、openchrono:verify | foundingTerms 和 missing_law_lower_override 核对起始条款。blueprint_governance_one_template_three_constitutions_and_sole_controls 在三个独立 MongoDB 库导入同一 brief 第 1 版。全部权益人直接同意并经独立审查后，重建应用再提案。独资 100/100 通过，合伙 65/100 未达三分之二，董事会持有 30 和 10 份的两席按人数 2/3 通过。浏览器会话与签名代理均用合成身份 |
 | #40.2 | openchrono:interrogate、openchrono:implement | no_implicit_jurisdiction 和 amendment_cannot_erase 验证辖区未知、需适格判断、缺条款、伪装动作和移除法定限制 |
 | #40.3 | openchrono:verify | missing_law_lower_override 返回 articles/0 与 articles/5 两端位置。逐条核对相同动作的上层限制 |
 | #40.4 | openchrono:implement、openchrono:verify | old_amendment_rules 检查旧门槛、有效日期和历史不变。独立审查、创办全体直接表决与原件分离 |
@@ -363,7 +363,7 @@ Guild 领工 -> 当前工单和运行代次 -> brief.sh 核对 -> 本机 Codex �
 | #41.1 | app-frameworks、openchrono:architect | issuance_dilution_and_transfer 对比记录日 60/30/10、增资后 60/30/30、转让后 50/40/30。拒绝超额，保留原快照 |
 | #41.2 | openchrono:interrogate、openchrono:verify | threshold_recusal 和 headcount_tie 对照 60 失败、70 通过、90 遭类别否决、回避、平票、法定数、一致及书面规则 |
 | #41.3 | openchrono:implement、openchrono:verify | withdrawal_deadline 与 threshold_recusal 检查重投、代理到期边界、回避、撤案与改稿 |
-| #41.4 | openchrono:implement、openchrono:verify | 双端竞争同一唱票键，读取同一任务与一份内部报告。重复执行、代报和越权被拒，外部签署无凭证保持未核 |
+| #41.4 | openchrono:implement、openchrono:verify | 双端竞争同一唱票键，只产生一份任务。threshold_recusal 拒绝重复和越权报告。下述联合候选的议案 38 在 r43 通过，越权代报 409，r44 登记内部报告，r55 仍可按议案号回查。任务保存在决议内，外部派发、实际履行和签署均未核实 |
 | #41.5 | openchrono:verify、openchrono:ship-change | 合成身份加真实 MongoDB，双端同时间读回逐字段一致。Chrome 回放内部报告，真实多机构、多主体、外部执行与生产仍缺原件 |
 
 verify.blueprint 中 #40 使用 governance_access、constitution_authority、charter_terms、assembly_rule、constitutional_limit、statute_preserved、valid_edition。#41 使用 notice_period、proxy_grant、approval_actor、ballot_open、voter_eligible、assembly_pass、voting_threshold、motion_current、resolution_ready、governance_count_time、capital_update 和 report_once。乘积按无溢出的整数交叉相乘。投票聚合、条款与身份证据映射、MongoDB、服务端时间和外部资格均需分别验证。
@@ -403,7 +403,7 @@ process 一次最多 100 个对象。相同动作和对象只接受一个案子�
 | #42.1 | prd-development、openchrono:interrogate、openchrono:implement | actor_and_ancestor_separation 与 blueprint_controls_across_sessions 验证两份会话、个人委托同主体不能自批，咨询与知会被拒。未验真实跨副本失效 |
 | #42.2 | openchrono:architect、openchrono:verify | delegation_is_intersection 对照三跳时间、上限、对象、再转授与循环。只支持同一查证条件下转委托 |
 | #42.3 | app-frameworks、openchrono:implement、openchrono:verify | inactive_position 与 delegation_is_intersection 验代理到期、版本错误、缺在岗或离岗、候补接续与已办依据保留。另用独立数据库和授权夹具核对现场任职与停职 |
-| #42.4 | openchrono:interrogate、openchrono:verify | actor_and_ancestor_separation 和 batch_waits_on_item_twenty_one 验缺独立主体等待、独任直通及超额冻结 |
+| #42.4 | openchrono:interrogate、openchrono:implement、openchrono:verify | #40.1 同一独资版只向同一人授予经办和审批。要求分离的 10 等待，自批 409，值班人代批 403。可逆低风险动作单笔和累计上限均为 10，单笔 11 等待，10 一步内部获准，再加 1 等待。重建后四案原样保留。另见 actor_and_ancestor_separation 和 batch_waits_on_item_twenty_one |
 | #42.5 | openchrono:verify、openchrono:ship-change | OpenAPI 发现，双会话与个人代理、跨租户 404、失效 401、降权 403、同键恢复，Chrome 用 MongoDB 结果回放。真实两端、现场岗位和生产仍待验 |
 | #43.1 | prd-development、app-frameworks、openchrono:verify | 双端同键并发一批 21 件，前 20 件每件 10，累计 200，最后一件等待。独立断言整批失败不留部分结果。未证实真实员工无人值守履行 |
 | #43.2 | openchrono:architect、openchrono:interrogate | external_obligations 与双端 sign 验交接、禁办和伪造事实拒绝。无外部证明接口，保持未决 |
