@@ -42,6 +42,11 @@ mod model;
 mod planning;
 mod policy;
 mod preview;
+mod reporting;
+use reporting::*;
+#[cfg(test)]
+#[path = "../../tests/blueprint_reporting.rs"]
+pub(crate) mod reporting_tests;
 mod settlement;
 mod storage;
 use settlement::*;
@@ -137,7 +142,7 @@ impl IntoResponse for Failure {
     }
 }
 
-// verus-boundary cce09c09d80452235f1840eea1a6fa34cb0e8cb58258e817a7a21fb538b4f775 mechanical: mounts the blueprint Axum operations with their request body limit.
+// verus-boundary 9d5c8be10e072a90b3dbd924ac3d631b1cbe0ef35c6b4274f6ac016a11bc533d mechanical: mounts the blueprint Axum operations with their request body limit.
 pub fn routes() -> Router<App> {
     Router::new()
         .route(
@@ -151,6 +156,18 @@ pub fn routes() -> Router<App> {
         .route(
             "/api/v1/companies/{organization}/blueprint/controls",
             get(control_read).post(control_write),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/reporting",
+            get(reporting_read).post(reporting_write),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/reporting/preview",
+            post(reporting_preview),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/reporting/consolidation",
+            get(consolidation),
         )
         .route(
             "/api/v1/companies/{organization}/blueprint/settlements",
@@ -455,8 +472,9 @@ async fn preview_upgrade(
 }
 
 #[derive(OpenApi)]
-#[openapi(paths(read,settlement_read,settlement_write,accounting_read,accounting_write, strategy_read,strategy_write,strategy_preview,control_read,control_write,governance_read,governance_write, read_desk, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
+#[openapi(paths(read,reporting_read,reporting_write,reporting_preview,consolidation,settlement_read,settlement_write,accounting_read,accounting_write, strategy_read,strategy_write,strategy_preview,control_read,control_write,governance_read,governance_write, read_desk, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
     TemplateAction,TemplateBook,Origin,Retirement,UpgradePlan,Choice,Disposition,Phase,UpgradeJob,UpgradeReport,Difference,MemberRow,UpgradeProblem,
+    Intercompany,ReportCommand,CashScenario,CashFlow,Stress,Closure,MonthlyReport,Financials,AccountTrace,ReportView,GroupReport,
     ChargeCodes,ChargeKind,PayOrder,BankRoute,BankLine,BankKind,Movement,SettlementBook,SettlementView,SettlementAction,SettlementCommand,StatementInput,DueItem,PaymentReview,StatementComparison,
     FiscalJournal,JournalSettings,JournalChart,JournalStamp,ClosedMonth,Voucher,JournalLine,JournalInput,JournalEvent,JournalCommand,JournalAction,TrialLine,Deferral,AccountingView,
     AnnualPlan,TargetGoal,MetricReading,Investment,Allocation,GoalTotal,PlanEdition,PlanEvaluation,PlanSubmission,StrategyView,

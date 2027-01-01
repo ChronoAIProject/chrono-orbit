@@ -392,7 +392,7 @@ impl Workspace {
                 .iter()
                 .any(|m| m.line.data.month <= month && !book.paid(j, m))
     }
-    // verus-boundary fd5857a7e8056621fa0bd0aa83dd58ffb1933654af964b0a12980064b848919b Binds the current charter and tenant journal to pay_request, pay_approval, journal_final, pay_dispatch, effect_proof and pay_clear within one workspace revision.
+    // verus-boundary 3fbcc3b69d6071043bd72b98b190fc2c1dcd74fcbcfb9a3aa7b2c778017f8037 Binds the current charter and tenant journal to pay_request, pay_approval, journal_final, pay_dispatch, effect_proof and pay_clear within one workspace revision.
     pub(super) fn settle(
         &mut self,
         actor: &str,
@@ -742,6 +742,7 @@ impl Workspace {
                     event: format!("bank-{rev}"),
                     evidence: reference,
                     month: m.line.data.month,
+                    intercompany: None,
                     ..origin.input.clone()
                 });
                 book.statements[i].voucher = Some(rev);

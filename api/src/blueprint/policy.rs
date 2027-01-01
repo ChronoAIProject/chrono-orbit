@@ -1625,3 +1625,91 @@ pub fn conversion_bps(converted: u32, total: u32) -> Option<u32> {
     }
     Some(bps as u32)
 }
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (kind && partner && evidence && !duplicate)))]
+pub fn internal_origin(kind: bool, partner: bool, evidence: bool, duplicate: bool) -> bool {
+    kind && partner && evidence && !duplicate
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (same_account && distinct && first && second)))]
+pub fn group_authority(same_account: bool, distinct: bool, first: bool, second: bool) -> bool {
+    same_account && distinct && first && second
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (calendar && evidence && cutoff && figures && !unconfirmed)))]
+pub fn report_ready(
+    calendar: bool,
+    evidence: bool,
+    cutoff: bool,
+    figures: bool,
+    unconfirmed: bool,
+) -> bool {
+    calendar && evidence && cutoff && figures && !unconfirmed
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (current && currency && opposite && same_label && amount > 0 && amount == reciprocal)))]
+pub fn pair_balance(
+    current: bool,
+    currency: bool,
+    opposite: bool,
+    same_label: bool,
+    amount: u64,
+    reciprocal: u64,
+) -> bool {
+    current && currency && opposite && same_label && amount > 0 && amount == reciprocal
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (day > previous && day <= 90 && incoming <= 9_007_199_254_740_991 && outgoing <= 9_007_199_254_740_991 && (incoming>0 || outgoing>0))))]
+pub fn cash_day(day: u32, previous: u32, incoming: u64, outgoing: u64) -> bool {
+    day > previous
+        && day <= 90
+        && incoming <= 9_007_199_254_740_991
+        && outgoing <= 9_007_199_254_740_991
+        && (incoming > 0 || outgoing > 0)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (count == 3 && names == 3 && source)))]
+pub fn stress_inputs(count: usize, names: usize, source: bool) -> bool {
+    count == 3 && names == 3 && source
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (region && evidence)))]
+pub fn tax_basis(region: bool, evidence: bool) -> bool {
+    region && evidence
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures
+ ok == (assets as int == liabilities as int + equity as int && opening as int + movement as int == closing as int)
+))]
+pub fn report_balanced(
+    assets: i64,
+    liabilities: i64,
+    equity: i64,
+    opening: i64,
+    movement: i64,
+    closing: i64,
+) -> bool {
+    assets as i128 == liabilities as i128 + equity as i128
+        && opening as i128 + movement as i128 == closing as i128
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(result=>ensures
+ result.is_some() == (-9_007_199_254_740_991 <= start as int + inflow as int - outflow as int <= 9_007_199_254_740_991),
+ result.is_some() ==> result.unwrap() as int == start as int + inflow as int - outflow as int
+))]
+pub fn cash_step(start: i64, inflow: u64, outflow: u64) -> Option<i64> {
+    let end = start as i128 + inflow as i128 - outflow as i128;
+    if -end > 9_007_199_254_740_991 || end > 9_007_199_254_740_991 {
+        None
+    } else {
+        Some(end as i64)
+    }
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(result=>ensures
+ result.0 <= low, result.0 <= end,
+ result.0 == low || result.0 == end,
+ result.1 == (if first!=0 || end>=0 {first} else {day})
+))]
+pub fn cash_gap(low: i64, end: i64, first: u32, day: u32) -> (i64, u32) {
+    (
+        if low < end { low } else { end },
+        if first != 0 || end >= 0 { first } else { day },
+    )
+}

@@ -517,3 +517,41 @@ test('capture preserves missing campaign and separation requires another custome
   f.set('target','new')
   assert.deepEqual(marketAction(f),{...fields,kind:'separate',target:'new',due:1798761600})
 })
+test('consolidation requires both identities and the exact peer and period, with no retry on denial',async()=>{
+  const record={issuer:'test',subject:'me',organizationId:'a',counterparty:'b',year:2027,month:1,eliminated:100}
+  let response=record,reads=0
+  const client=blueprintClient('me','a',new AbortController().signal,async(path,init)=>{
+    assert.equal(path,'/api/v1/companies/a/blueprint/reporting/consolidation?year=2027&month=1&counterparty=b')
+    assert.equal(init.method,'GET')
+    assert.equal(new Headers(init.headers).get('X-Orbit-Subject'),'me')
+    reads++
+    return response?Response.json(response):Response.json({error:'not_found'},{status:404})
+  },false)
+  assert.equal((await client.consolidate(2027,1,'b')).eliminated,100)
+  for(const key of ['issuer','subject','organizationId','counterparty','year','month']){
+    response={...record,[key]:key==='month'?2:''}
+    await assert.rejects(client.consolidate(2027,1,'b'),/account_changed/)
+  }
+  response=null
+  await assert.rejects(client.consolidate(2027,1,'b'),/not_found/)
+  assert.equal(reads,8)
+})
+test('publishing freezes the preview input, recovering with the exact closing key',async()=>{
+  let posts=0
+  const command={year:2027,month:1,edition:4,expectedRevision:11,checklist:{cutoff:'original'},scenarios:[]}
+  const client=blueprintClient('me','a',new AbortController().signal,async(path,init)=>{
+    const key=new Headers(init.headers).get('Idempotency-Key')
+    assert.deepEqual(JSON.parse(init.body),command)
+    if(path.endsWith('/reporting/preview')){
+      assert.equal(key,null)
+      return Response.json({blocked:['delivery_period']})
+    }
+    assert.ok(path.endsWith('/reporting'))
+    assert.equal(key,'close1')
+    if(++posts===1)throw Error('lost')
+    return Response.json({revision:12,version:12,instance:null})
+  },false)
+  assert.deepEqual((await client.previewReport(command)).blocked,['delivery_period'])
+  await assert.rejects(client.publishReport('close1',command),/lost/)
+  assert.equal((await client.publishReport('close1',command)).revision,12)
+})

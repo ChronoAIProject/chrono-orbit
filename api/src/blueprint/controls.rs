@@ -1038,12 +1038,22 @@ pub(super) struct AnnualDuty<'a> {
 
 impl Workspace {
     // A named personal mandate is required. A position or an employee ID never proves human identity.
-    // verus-boundary f194f1edc6e421ee97e5ee51176a277b3ca04127aa1fe1263a33b3025532751c Resolves effective charter and personal grant lineage for finance_duty, routine_allowed and duty_covers.
+    // verus-boundary f57625c4a5c4592a359dd890cea1972ae82d519b8e685bf30d6cc5a5111352c7 Resolves effective charter and personal grant lineage for finance_duty, routine_allowed and duty_covers.
     pub(super) fn annual_duty(
         &self,
         actor: &str,
         membership: &str,
         request: AnnualDuty<'_>,
+    ) -> Outcome<(i64, Vec<DutyGrant>)> {
+        self.scoped_duty(actor, membership, request, None)
+    }
+    // verus-boundary 76424fabb2075c03f444695ade9489cfb22dd90f3ac2921f7c6052e0ac73d8c9 Checks the charter grant lineage, optional peer scope and annual effective dates using finance_duty and duty_covers.
+    pub(super) fn scoped_duty(
+        &self,
+        actor: &str,
+        membership: &str,
+        request: AnnualDuty<'_>,
+        extra: Option<&String>,
     ) -> Outcome<(i64, Vec<DutyGrant>)> {
         let denied = || Failure::Auth(crate::DENIED);
         let e = self.governance.effective(request.at).ok_or_else(denied)?;
@@ -1085,7 +1095,8 @@ impl Workspace {
                         request.at,
                         request.amount,
                         p.amount_minor,
-                        p.objects.contains(&object),
+                        p.objects.contains(&object)
+                            && extra.is_none_or(|scope| p.objects.contains(scope)),
                     )
                 }),
                 request.role.is_some() && self.controls.halted(request.action, Some(actor)),

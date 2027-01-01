@@ -88,6 +88,8 @@ pub struct JournalInput {
     pub event: String,
     pub evidence: String,
     pub entry: JournalEvent,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intercompany: Option<super::Intercompany>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 #[serde(
@@ -452,13 +454,31 @@ impl FiscalJournal {
         Ok((trial.into_values().collect(), debit, credit))
     }
 
-    // verus-boundary 75936a99e5497e631b8a2abba2173b3435291469e0b3254ab509ea43ed27f861 Binds contract, chart and historical lines to sale_terms, journal_round, delivery_slot, adjustment, refund_credits and reversal_allowed.
+    // verus-boundary 67e1274b64c3ead032196741df2abb1986736fb81e956c0cc6f528ab60195c7e Binds contract, chart and historical lines to sale_terms, journal_round, delivery_slot, adjustment, refund_credits and reversal_allowed.
     fn build_lines(&self, input: &JournalInput) -> Outcome<Vec<JournalLine>> {
         let s = self.settings(input.chart)?;
         if !s.centers.contains(&input.center)
             || !policy::period_open(input.month, self.closed.last().map_or(0, |r| r.month))
         {
             return Err(Failure::Conflict("journal_period"));
+        }
+        if let Some(link) = &input.intercompany {
+            if !policy::internal_origin(
+                matches!(
+                    input.entry,
+                    Sale { prepaid: false, .. }
+                        | Charge {
+                            category: super::ChargeKind::Supplier,
+                            ..
+                        }
+                ),
+                crate::permissions::decision::service_account_bytes(link.counterparty.as_bytes()),
+                check_text(&link.reference),
+                self.active_entries()
+                    .any(|v| v.input.intercompany.as_ref() == Some(link)),
+            ) {
+                return Err(Failure::Conflict("internal_origin"));
+            }
         }
         let mut lines = vec![];
         let origin = |id: i64| {

@@ -507,3 +507,35 @@ verify.blueprint 证明 pay_request、pay_approval、pay_dispatch、pay_match、
 | 5 | openchrono:verify、app-frameworks、frontend-design、openchrono:deploy-local | 双端核租户、当前角色、同键异参、过期和撤回。市场数据不进入模板导出。使用合成数据，真实外发和生产条件待验 |
 
 verify.blueprint 验证录入、拆分、许可截止、阶段转换、窗口、商机比率和份额守恒。数据库写入、身份、时钟和来源集合投影由工作区行为及双端测试核对。重点反例见 blueprint_market、blueprint_upgrades 与 blueprint_channels。
+
+[第四公司 #47 实机记录](https://github.com/ChronoAIProject/chrono-orbit/issues/47#issuecomment-8270995803)对应 8436a9f3。独立 Chrome 查证、退票待冲销、退款、工资只申请和 600 / 400 分笔收款已验证。r153 七条合成流水均核销，20 张已过账凭证借贷各 8930。未发起真实付款。
+
+## #48 月结、合并与现金压力预测
+
+若甲有两张编号不同的 100 应收，仅以金额匹配乙的 100 应付就可能消去错误交易。另一种错误是在集团汇总里暴露乙的客户明细。依据 [FRC 公司治理准则](https://www.frc.org.uk/library/standards-codes-policy/corporate-governance/uk-corporate-governance-code/) 的内部控制要求，保留两家公司各自的截止依据和授权。收入确认沿用 #46 的履约记录，参照 [IFRS 15](https://www.ifrs.org/issued-standards/list-of-standards/ifrs-15-revenue-from-contracts-with-customers/)。本应用生成内部管理报表。计提、折旧、汇兑和地区规则由复核人提供依据，系统不计算法定税款、不执行申报。
+
+```text
+单家公司 journal.review --> 预演关账清单 + 本年试算 + 三个 90 天现金情景
+  +-- 截止、履约、核销、证据或差异未决 --> 提示阻断，拒绝发布
+  +-- 已确认 --> 同一版本锁定期间和发布月报，已关期间可补发一次
+       +-- 本公司年度授权 --> 按月看凭证号、科目版本、借贷行和假设
+       +-- 下期调整 --> 原凭证冲销另记，原月报保留
+
+同一身份一次验签 --> 核对甲、乙当前角色与绑定 --> 各自生效的合并授权
+  +-- 任一侧缺授权或组织不合法 --> 无可见结果
+  +-- 双方同月已发布 --> 复算各自原账，匹配对手、编号、币种和方向
+       +-- 差额、部分履约或无法解释的税费 --> 拒绝生成合并报表
+       +-- 同值 --> 只返回抵销额和合并汇总，原账、客户与凭证均不外传
+```
+
+网页入口 `?organization={uuid}&reporting=1`。NyxID 发现 getOrbitReports 对应 GET blueprint/reporting?year=2027，previewOrbitReport 对应 POST blueprint/reporting/preview。publishOrbitReport 对应 POST blueprint/reporting，携带 Idempotency-Key，保留原年度、月份、章程、期望版本、关账依据与情景。getOrbitConsolidation 对应 GET blueprint/reporting/consolidation?year=2027&month=1&counterparty={uuid}。双方分别在未预收销售和供应商应付原凭证中登记 intercompany.counterparty 与 intercompany.reference，按原有权限独立批准。合并专属权限采用双方各自的 consolidate 条款，internal、delegable 和个人 consult，need.scope 同为 consolidate。每层授权的 objects 同时包含年度字符串及 `2027:对方组织UUID`。只授予合并权限的人员不具备本公司明细读取权。
+
+| 验收 | 技能 | 本树行为证据 |
+| --- | --- | --- |
+| 1 | prd-development、openchrono:architect、interrogate | consolidation_requires_two_current_scopes 验证同号同向、金额不等、编号错、异签发方、异主体、权限失效均拒绝。两方内部往来各 100，抵销后应收应付及收入费用均为 0，两边原账序列化逐字节不变 |
+| 2 | app-frameworks、openchrono:implement | monthly_cash_carries_forward 验证首月 0 + 1200 = 1200、次月 1200 + 0 = 1200，次月资产 1200 = 负债 1000 + 权益 200，六行追溯到原凭证 |
+| 3 | openchrono:verify | closing_checks_and_dates 先拒绝缺依据、未决差异及未授权。关账后补录拒绝，第二月独立审批冲销恢复零余额，首月报告同值。地区或规则缺失显示待核，即使录入规则也没有法定回执 |
+| 4 | openchrono:implement、verify | 月末余额 0，次日收 100，第四日付 130 得首次缺口 2 月 4 日、最大缺口 30。第二日付 200 得 2 月 2 日及 100。第六日付 90 则 90 天内无缺口。假设独立留源，同日净额，天数自月末次日起算 |
+| 5 | openchrono:deploy-local、ship-change | blueprint_group_reports_authenticate_once 发现四项操作，合成代理身份只核一次原始请求，两侧各核一次角色。预览、发布和原键恢复跨端同值，未登录或失效 401、无审批权 403、撤销对方成员资格 404、差异 409。Chrome 回放拒绝后移除旧合并结果。真实两家公司联调与生产未验 |
+
+verify.company 证明 company_pair。verify.blueprint 证明 internal_origin、group_authority、report_ready、pair_balance、cash_day、stress_inputs、tax_basis、report_balanced、cash_step 和 cash_gap。删除对方授权判断的变异违反后置条件。数据库、解码、时点、凭证分类和报表组装另以源码摘要与行为测试覆盖。报告只覆盖当前年度账套，年初从该账套零余额起算，权益为本年净损益。跨年结转、多币种集团折算、未标记的往来识别、独立税务核验与外部申报无证据。
