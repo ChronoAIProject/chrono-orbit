@@ -24,8 +24,8 @@
 .budget thead th:nth-child(2) { width: 25%; }
 .budget tbody th { color: var(--fg); }
 .budget tbody small { display: block; color: var(--muted); margin-bottom: 4px; }
-.budget-history dl { display: grid; gap: 5px; margin: 6px 0 0; }
-.budget-history dl > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; }
+.budget .budget-history dl { display: grid; gap: 5px; margin: 6px 0 0; }
+.budget .budget-history dl > div { padding: 0; border: 0; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; }
 .budget-history dt { color: var(--muted); font-size: 13px; }
 .budget-history dd { margin: 0; min-width: 0; }
 @media (max-width: 840px) {
