@@ -35,6 +35,7 @@ mod employee_profiles;
 use employee_keys::{
     GuildSync, KeyAction, KeyChange, KeyCheck, KeyGrant, KeyReceipt, KeyState, KeyUpdate, KeyView,
 };
+pub(crate) use employee_profiles::{quality_profile, QualityPin};
 use employee_profiles::{
     ProfileChange, ProfileEdit, ProfileEntry, ProfileHistory, ProfileLayers, ProfileView,
 };

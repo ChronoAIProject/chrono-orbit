@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { salesAction, integrityAction, marketAction, foundingTerms, blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, workflowExample, workflowStart, sourceRevision, migrationPlan, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
+import { salesAction, incidentInput, qualityInput, privacyAction, integrityAction, marketAction, foundingTerms, blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, workflowExample, workflowStart, sourceRevision, migrationPlan, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
+
 import type { Pending, Version, Workspace } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
 
@@ -704,4 +705,63 @@ test('delivery preserves the slot, refuses incomplete decisions and never sends 
   f.set('serviceOwner','care')
   f.set('documentation','manual')
   assert.deepEqual(salesAction(f),{kind:'deliver',order:7,step:{kind:'handover',serviceOwner:'care',documentation:'manual'}})
+})
+
+test('data access checks bind the respondent, copy and period without trusting submitted identity',async()=>{
+ const form=new FormData()
+ form.set('kind','hold');form.set('reference','case_a');form.set('subject','other')
+ assert.deepEqual(privacyAction(form,3),{kind:'hold',id:3,freeze:true,reference:'case_a'})
+ form.set('kind','release')
+ assert.deepEqual(privacyAction(form,3),{kind:'hold',id:3,freeze:false,reference:'case_a'})
+ form.set('kind','withdraw')
+ const action=privacyAction(form,3)
+ const cmd={year:2027,edition:4,expectedRevision:1,action}
+ const client=blueprintClient('a','org',new AbortController().signal,async(url,init)=>{
+   if(init?.method==='POST'){
+      assert.equal(url,'/api/v1/companies/org/blueprint/privacy')
+      assert.equal(new Headers(init.headers).get('Idempotency-Key'),'data')
+      assert.deepEqual(JSON.parse(String(init.body)),{...cmd,action:{kind:'withdraw',id:3}})
+      return Response.json({revision:2,version:2,instance:null})
+   }
+   assert.equal(url,'/api/v1/companies/org/blueprint/privacy?year=2027')
+   return Response.json({year:2027,issuer:'issuer',subject:'b',organizationId:'org',items:[]})
+ })
+ await assert.rejects(client.privacy(2027),/account_changed/)
+ assert.equal((await client.commitPrivacy('data',cmd)).revision,2)
+})
+
+test('evaluation rejects omitted outcomes and preserves unknown cost for one child',async()=>{
+ const f=new FormData()
+ f.set('kind','evaluate')
+ const rows=Array.from({length:32},(_,i)=>({baseline:{id:i+1,output:null,cost:1,ms:40},candidate:{id:i+1,ms:1,cost:null}}))
+ f.set('rows',JSON.stringify(rows))
+ assert.throws(()=>qualityInput(f,1))
+ f.set('kind','measure');f.set('task','child');f.set('actual','')
+ const action=qualityInput(f,4)
+ assert.deepEqual(action,{kind:'measure',id:4,task:'child',actual:null})
+ const cmd={year:2027,edition:4,expectedRevision:6,action}
+ const c=blueprintClient('owner','org',new AbortController().signal,async(path,init)=>{
+   assert.equal(new Headers(init?.headers).get('Idempotency-Key'),'pilot')
+   assert.equal(path,'/api/v1/companies/org/blueprint/quality')
+   assert.deepEqual(JSON.parse(String(init?.body)),cmd)
+   return Response.json({revision:7,version:7,instance:null})
+ })
+ assert.equal((await c.commitQuality('pilot',cmd)).revision,7)
+})
+
+test('incident handoff cannot forge receiver, effect outcome or authority',async()=>{
+ const f=new FormData()
+ f.set('kind','signal');f.set('impact','misdirection');f.set('level','1');f.set('customers','aa，bb')
+ f.set('effects','source, correction');f.set('key','wrong');f.set('evidence','report')
+ f.set('resolved','true');f.set('owner','fake')
+ assert.deepEqual(incidentInput(f,'',''),{kind:'signal',key:'wrong',impact:'misdirection',level:1,customers:['aa','bb'],effects:['source','correction'],evidence:'report'})
+ f.set('kind','take')
+ const action=incidentInput(f,'wrong','old')
+ const c=blueprintClient('other','org',new AbortController().signal,async(path,init)=>{
+   assert.equal(path,'/api/v1/companies/org/blueprint/incident')
+   assert.deepEqual(JSON.parse(String(init?.body)).action,{kind:'take',key:'wrong'})
+   assert.equal(new Headers(init?.headers).get('Idempotency-Key'),'shift')
+   return Response.json({revision:8,version:8,instance:null})
+ })
+ assert.equal((await c.commitIncident('shift',{year:2027,edition:4,expectedRevision:7,action})).revision,8)
 })
