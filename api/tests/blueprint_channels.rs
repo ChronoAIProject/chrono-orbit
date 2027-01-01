@@ -3158,3 +3158,337 @@ async fn blueprint_group_reports_authenticate_once_check_both_and_never_release_
     assert_eq!(before, writes.lock().unwrap().len());
     app.store.db.drop().await.unwrap()
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_improvement_two_rounds_across_channels() {
+    use crate::blueprint::{
+        improvement_tests::{
+            control_cmd, correction_flow, launch_cmd, mandates, order, revenue_plan, study_cmd,
+        },
+        pending_dispatches, record_dispatch, DispatchReport, DispatchState,
+    };
+    use crate::companies::{authorize, CompanyAction};
+    let (app, _provider, role, _, _, _) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let path = annual_path(
+        &app,
+        "getOrbitImprovement",
+        "commitOrbitImprovement",
+        Some("previewOrbitImprovement"),
+    )
+    .await;
+    let url = format!("{path}?year=2027");
+    let preview = format!("{path}/preview");
+    let root = path.trim_end_matches("/improvement");
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let reviewer = || browser(&app, REVIEWER, Some("review".into()));
+    let peer = || proxy_as(REVIEWER, now() + 60);
+    for h in [&web as &dyn Fn() -> HeaderMap, &proxy] {
+        expect(&app, M::GET, &url, &h(), Value::Null, 403).await;
+    }
+    annual_foundation(&app, mandates()).await;
+    expect(
+        &app,
+        M::POST,
+        &format!("{root}/strategy"),
+        &keyed(proxy(), "revenue"),
+        revenue_plan(),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        root,
+        &keyed(web(), "pilot"),
+        flow_change(5, json!({"kind":"save","graph":correction_flow()})),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        root,
+        &keyed(proxy(), "live"),
+        flow_change(6, json!({"kind":"publish","draft":6})),
+        200,
+    )
+    .await;
+    let first = launch_cmd(now());
+    let mut insufficient = first.clone();
+    insufficient["action"]["before"]["events"] = json!([]);
+    for h in [&web as &dyn Fn() -> HeaderMap, &proxy] {
+        let x = expect(&app, M::POST, &preview, &h(), insufficient.clone(), 200).await;
+        assert_eq!(x["known"], false);
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(h(), "missing"),
+            insufficient.clone(),
+            409,
+        )
+        .await;
+    }
+    let before = expect(&app, M::POST, &preview, &web(), first.clone(), 200).await;
+    assert_eq!(
+        before,
+        expect(&app, M::POST, &preview, &proxy(), first.clone(), 200).await
+    );
+    assert_eq!(
+        (before["revenue"].as_u64(), before["refund"].as_u64()),
+        (Some(1000), Some(120))
+    );
+    assert_eq!(before["within"], false);
+    assert_eq!(before["duplicates"], 1);
+    let mut cmd = first.clone();
+    let mut revision = 7;
+    let mut saved = None;
+    let m = authorize(&app, &web(), &M::GET, ORG, CompanyAction::Manage)
+        .await
+        .unwrap();
+    for (key, amount, decision) in [("fix_one", 150, "reopen"), ("fix_two", 30, "adopt")] {
+        let (maker, other) = if saved.is_none() {
+            (web(), proxy())
+        } else {
+            (proxy(), web())
+        };
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(peer(), "deny"),
+            cmd.clone(),
+            403,
+        )
+        .await;
+        let receipt = expect(&app, M::POST, &path, &keyed(maker, key), cmd.clone(), 200).await;
+        let replay = expect(&app, M::POST, &path, &keyed(other, key), cmd.clone(), 200).await;
+        assert_eq!(receipt, replay);
+        let run = receipt["instance"].as_str().unwrap();
+        revision += 1;
+        assert_eq!(receipt["revision"], revision);
+        assert!(pending_dispatches(&app, &m).await.unwrap().is_empty());
+        let mut injected = study_cmd(key, revision, now() - 10, 10, "adopt");
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(reviewer(), "early"),
+            injected.clone(),
+            409,
+        )
+        .await;
+        injected["action"]["ticket"] = json!("client");
+        expect(&app, M::POST, &path, &keyed(peer(), "spoof"), injected, 422).await;
+        expect(
+            &app,
+            M::POST,
+            &format!("{root}/controls"),
+            &keyed(web(), &format!("allow-{key}")),
+            control_cmd(revision, key, run),
+            200,
+        )
+        .await;
+        revision += 1;
+        let jobs = pending_dispatches(&app, &m).await.unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].run, run);
+        assert_eq!(jobs[0].values["brief"], cmd["action"]["order"]["strategy"]);
+        let report = DispatchReport {
+            key: jobs[0].key.clone(),
+            state: DispatchState::Completed,
+            ticket: format!("synthetic-{key}"),
+            evidence: format!("server-evidence-{key}"),
+        };
+        let ack = record_dispatch(&app, &m, report.clone()).await.unwrap();
+        assert_eq!(ack, record_dispatch(&app, &m, report).await.unwrap());
+        revision += 1;
+        assert_eq!(ack.revision, revision);
+        let unreviewed = expect(&app, M::GET, &url, &reviewer(), Value::Null, 200).await;
+        assert!(unreviewed["jobs"].as_array().unwrap().last().unwrap()["executedAt"].is_number());
+        println!("improvement pending {key} {unreviewed}");
+        // The first admissible one-second cohort starts after the server timestamp.
+        // One native deadline per observation. No status query or retry.
+        let start = now() + 1;
+        let study = study_cmd(key, revision, start, amount, decision);
+        let mature = std::time::UNIX_EPOCH + std::time::Duration::from_secs(start + 2);
+        tokio::time::sleep_until(
+            tokio::time::Instant::now()
+                + mature
+                    .duration_since(std::time::SystemTime::now())
+                    .unwrap_or_default(),
+        )
+        .await;
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(proxy(), "self"),
+            study.clone(),
+            403,
+        )
+        .await;
+        let result = expect(&app, M::POST, &preview, &peer(), study.clone(), 200).await;
+        assert_eq!(
+            result,
+            expect(&app, M::POST, &preview, &reviewer(), study.clone(), 200).await
+        );
+        assert_eq!(result["stable"], decision == "adopt");
+        assert_eq!(
+            result["verdict"],
+            if decision == "adopt" {
+                "pass"
+            } else {
+                "reopen"
+            }
+        );
+        println!(
+            "improvement review {key} {view}",
+            view = json!({"command":study,"measure":result})
+        );
+        if decision == "reopen" {
+            let mut promote = study.clone();
+            promote["action"]["decision"] = json!("adopt");
+            for h in [peer(), reviewer()] {
+                expect(
+                    &app,
+                    M::POST,
+                    &path,
+                    &keyed(h, "early-adopt"),
+                    promote.clone(),
+                    409,
+                )
+                .await;
+            }
+        }
+        let token = format!("review-{key}");
+        let (a, b) = tokio::join!(
+            async {
+                expect(
+                    &app,
+                    M::POST,
+                    &path,
+                    &keyed(peer(), &token),
+                    study.clone(),
+                    200,
+                )
+                .await
+            },
+            async {
+                expect(
+                    &app,
+                    M::POST,
+                    &path,
+                    &keyed(reviewer(), &token),
+                    study.clone(),
+                    200,
+                )
+                .await
+            }
+        );
+        assert_eq!(a, b);
+        revision += 1;
+        let view = expect(&app, M::GET, &url, &reviewer(), Value::Null, 200).await;
+        assert_eq!(
+            view,
+            expect(&app, M::GET, &url, &peer(), Value::Null, 200).await
+        );
+        assert_eq!(view["targets"], json!([]));
+        assert_eq!(view["revision"], revision);
+        let rounds = view["cases"][0]["rounds"].as_array().unwrap();
+        let last = &rounds.last().unwrap()["outcome"];
+        assert_eq!(last["decision"], decision);
+        assert_eq!(last["ticket"], format!("synthetic-{key}"));
+        let desk = expect(
+            &app,
+            M::GET,
+            &format!("{root}/desk"),
+            &web(),
+            Value::Null,
+            200,
+        )
+        .await;
+        let follow = &desk["admin"]["agenda"].as_array().unwrap().last().unwrap()["followUp"];
+        assert_eq!(follow["ticket"], last["ticket"]);
+        assert_eq!(follow["meeting"], last["meeting"]);
+        println!("improvement followed {key} {follow}");
+        println!("improvement reviewed {key} {view}");
+        assert!(last["stamp"]["at"].as_u64().unwrap() >= start + 2);
+        if let Some(ref original) = saved {
+            assert_eq!(original, &rounds[0]);
+            assert_eq!(rounds.len(), 2)
+        }
+        saved = Some(rounds[0].clone());
+        cmd = json!({"year":2027,"edition":4,"expectedRevision":revision,"action":{"kind":"revise","previous":key,"order":order("fix_two",now())}});
+    }
+    let view = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
+    assert_eq!(
+        view,
+        expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await
+    );
+    assert_eq!(view["cases"][0]["baseline"], before);
+    assert_eq!(view["jobs"].as_array().unwrap().len(), 2);
+    println!("improvement channels {view}");
+    for h in [&web as &dyn Fn() -> HeaderMap, &proxy] {
+        expect(
+            &app,
+            M::GET,
+            &url.replace(ORG, OTHER),
+            &h(),
+            Value::Null,
+            404,
+        )
+        .await;
+        expect(
+            &app,
+            M::GET,
+            &url.replace("2027", "2028"),
+            &h(),
+            Value::Null,
+            403,
+        )
+        .await;
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(h(), "fix_one"),
+            cmd.clone(),
+            409,
+        )
+        .await;
+    }
+    for h in [&HeaderMap::new as &dyn Fn() -> HeaderMap, &|| {
+        proxy_until(now() - 120)
+    }] {
+        expect(&app, M::GET, &url, &h(), Value::Null, 401).await;
+        expect(&app, M::POST, &preview, &h(), first.clone(), 401).await;
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(h(), "fix_one"),
+            first.clone(),
+            401,
+        )
+        .await;
+    }
+    *role.lock().unwrap() = "member";
+    for h in [&web as &dyn Fn() -> HeaderMap, &proxy] {
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(h(), "fix_one"),
+            first.clone(),
+            403,
+        )
+        .await;
+    }
+    *role.lock().unwrap() = "viewer";
+    for h in [&web as &dyn Fn() -> HeaderMap, &proxy] {
+        expect(&app, M::GET, &url, &h(), Value::Null, 403).await;
+    }
+    app.store.db.drop().await.unwrap()
+}

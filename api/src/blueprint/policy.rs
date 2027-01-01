@@ -1713,3 +1713,119 @@ pub fn cash_gap(low: i64, end: i64, first: u32, day: u32) -> (i64, u32) {
         if first != 0 || end >= 0 { first } else { day },
     )
 }
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (start < end && end as int + delay as int <= at as int && minimum > 0 && limit <= 10000)))]
+pub fn metric_window(start: u64, end: u64, delay: u32, at: u64, minimum: u32, limit: u32) -> bool {
+    start < end && end <= at && at - end >= delay as u64 && minimum > 0 && limit <= 10000
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (fresh && start <= time && time < end && income > 0 && refund <= income && income <= 9007199254740991)))]
+pub fn metric_event(
+    start: u64,
+    end: u64,
+    time: u64,
+    income: u64,
+    refund: u64,
+    fresh: bool,
+) -> bool {
+    fresh && start <= time && time < end && income > 0 && refund <= income && safe_minor(income)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (income > 0 && (refund as int) * 10000 <= (limit as int) * (income as int))))]
+pub fn refund_within(income: u64, refund: u64, limit: u32) -> bool {
+    refund_stable(income, refund, 10000, limit as u64)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (income > 0 && prior_income > 0 && (refund as int) * (prior_income as int) <= (prior_refund as int) * (income as int))))]
+pub fn refund_stable(income: u64, refund: u64, prior_income: u64, prior_refund: u64) -> bool {
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        assert(refund as int * prior_income as int <= u128::MAX as int) by(nonlinear_arith)
+            requires refund <= u64::MAX, prior_income <= u64::MAX;
+        assert(prior_refund as int * income as int <= u128::MAX as int) by(nonlinear_arith)
+            requires prior_refund <= u64::MAX, income <= u64::MAX;
+    }
+    income > 0
+        && prior_income > 0
+        && (refund as u128) * (prior_income as u128) <= (prior_refund as u128) * (income as u128)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (mature && minimum > 0 && count as int >= minimum as int)))]
+pub fn metric_known(mature: bool, count: usize, minimum: u32) -> bool {
+    mature && minimum > 0 && count >= minimum as usize
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (known && (!met || !within))))]
+pub fn improvement_due(known: bool, met: bool, within: bool) -> bool {
+    known && (!met || !within)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (known && met && within && stable)))]
+pub fn improvement_pass(known: bool, met: bool, within: bool, stable: bool) -> bool {
+    known && met && within && stable
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (admin && authorized && plan)))]
+pub fn trial_order(admin: bool, authorized: bool, plan: bool) -> bool {
+    admin && authorized && plan
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (exact && confirmed && completed && success && current && evidence)))]
+pub fn trial_execution(
+    exact: bool,
+    confirmed: bool,
+    completed: bool,
+    success: bool,
+    current: bool,
+    evidence: bool,
+) -> bool {
+    exact && confirmed && completed && success && current && evidence
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (new_meeting && independent && distinct && executed < start && comparable)))]
+pub fn trial_reviewer(
+    new_meeting: bool,
+    independent: bool,
+    distinct: bool,
+    executed: u64,
+    start: u64,
+    comparable: bool,
+) -> bool {
+    new_meeting && independent && distinct && executed < start && comparable
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (latest && open && revised && new_key)))]
+pub fn trial_revision(latest: bool, open: bool, revised: bool, new_key: bool) -> bool {
+    latest && open && revised && new_key
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (known && passed != reopen)))]
+pub fn trial_decision(known: bool, passed: bool, reopen: bool) -> bool {
+    known && passed != reopen
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (bound && correct && authorized && origin && timely)))]
+pub fn trial_clearance(
+    bound: bool,
+    correct: bool,
+    authorized: bool,
+    origin: bool,
+    timely: bool,
+) -> bool {
+    bound && correct && authorized && origin && timely
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (currency && target > 0 && source)))]
+pub fn trial_goal(currency: bool, target: i64, source: bool) -> bool {
+    currency && target > 0 && source
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (ordered && end <= 9007199254740991 && evidence && minimum > 0 && limit <= 10000)))]
+pub fn trial_input(ordered: bool, end: u64, evidence: bool, minimum: u32, limit: u32) -> bool {
+    ordered && safe_minor(end) && evidence && minimum > 0 && limit <= 10000
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (decided && correct && bound)))]
+pub fn trial_dispatch(decided: bool, correct: bool, bound: bool) -> bool {
+    decided && correct && bound
+}

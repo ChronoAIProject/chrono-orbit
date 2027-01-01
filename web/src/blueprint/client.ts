@@ -205,6 +205,9 @@ export function blueprintClient(subject: string, organization: string, signal: A
     return view
   }
   return {
+    improvement:(year:number)=>annual<ImprovementView>('/improvement',year),
+    improve:(key:string,cmd:ImprovementCommand)=>send<Receipt>('/improvement',cmd,key),
+    measure:(cmd:ImprovementCommand)=>send<Measure>('/improvement/preview',cmd),
     reporting:(year:number)=>annual<ReportView>('/reporting',year),
     publishReport:(key:string,cmd:ReportCommand)=>send<Receipt>('/reporting',cmd,key),
     previewReport:(cmd:ReportCommand)=>send<MonthlyReport>('/reporting/preview',cmd),
@@ -721,3 +724,20 @@ export type MonthlyReport={
 }
 export type ReportView=AnnualView&{reports:MonthlyReport[]}
 export type GroupReport={issuer:string;subject:string;organizationId:string;counterparty:string;year:number;month:number;currency:string;firstVersion:number;secondVersion:number;matches:number;eliminated:number;eliminatedIncome:number;combined:Financials}
+
+export type Learning='adopt'|'continue'|'withdraw'|'reopen'
+export type SampleWindow={start:number;end:number;evidence:string;events:{event:string;at:number;revenue:number;refund:number}[]}
+export type MeasureRule={cadence:'weekly'|'monthly'|'quarterly';delaySeconds:number;minimum:number;refundBps:number}
+export type Measure={verdict:'pending'|'onTarget'|'correction'|'reopen'|'pass';sample:SampleWindow;duplicates:number;revenue:number;refund:number;mature:boolean;known:boolean;met:boolean;within:boolean;stable:boolean}
+export type TrialOrder={key:string;meeting:string;cause:string;hypothesis:string;strategy:string;due:number;version:number}
+export type ImprovementAction=
+ | {kind:'launch';plan:number;goal:string;rule:MeasureRule;before:SampleWindow;order:TrialOrder}
+ | {kind:'revise';previous:string;order:TrialOrder}
+ | {kind:'study';key:string;meeting:string;lesson:string;decision:Learning;after:SampleWindow}
+export type ImprovementCommand={year:number;expectedRevision:number;edition:number;action:ImprovementAction}
+type RevenueGoal={plan:number;goal:string;result:string;owner:string;source:string;unit:string;target:number}
+type TrialOutcome={stamp:JournalStamp;meeting:string;lesson:string;decision:Learning;after:Measure;ticket:string;executedAt:number}
+type Experiment={stamp:JournalStamp;order:TrialOrder;run:string;dispatch:string;outcome:TrialOutcome|null}
+export type ImprovementCase={year:number;target:RevenueGoal;rule:MeasureRule;baseline:Measure;rounds:Experiment[]}
+type TrialStatus={key:string;escalatedAt:number|null;ready:boolean;report:{key:string;ticket:string;state:string;evidence:string}|null;executedAt:number|null;failed:boolean}
+export type ImprovementView=AnnualView&{canOpen:boolean;canReview:boolean;targets:RevenueGoal[];cases:ImprovementCase[];jobs:TrialStatus[]}
