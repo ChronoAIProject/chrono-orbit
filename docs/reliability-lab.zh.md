@@ -119,6 +119,44 @@ mise run app-dev restore-drill
 3. `partial`、`resume`、`again`、`rollback` 的 JSON 修改数应为 1、1、0、2。首批确认后迁移进程按计划退出 75。检查旧读者与兼容读者对同一业务版本的结果，`irreversible.json` 和 `fixed.json` 应保留第 9 版与第 10 版更正关系。此处是存储格式演练。实际混部须验证两个发布镜像。按 [NyxID 加密合同](https://github.com/ChronoAIProject/NyxID/blob/e8d1253c3f46266a55b720b2ca1ba1793a129096/docs/site/shared/concepts/encryption.md)先验证所有读者支持所用密钥，再启新写。禁止用备份授权替代实时撤权核验，身份、密钥或差额未知时继续隔离。
 4. 仅采信 `exit` 为 0 且 `remaining` 为空的整轮结果。工具删除临时归档和本轮匿名卷，保留私有诊断记录。异常中断时核对 `owner`、容器 ID、网络和卷，确认本轮独占且无活动使用方后再回收。复盘和验收结束后清除本轮私有目录，仅交付脱敏摘要。
 
+## 双公司容量校准
+
+[#79](https://github.com/ChronoAIProject/chrono-orbit/issues/79) 的第一步是确认计时和对账能发现漏单。已有 Kubernetes 负载客户端只在每段开始时写一次私有讨论。这里需要反复跨副本核对两个组织各自账本中的同名业务键，故在全新 Compose 项目实测 Orbit 预算。此入口不接收外部 URL、客户数据或现成会话，不启动 Guild、执行器或模型。
+
+1. 先核对专属引擎的身份、CPU、内存、磁盘和宿主交换空间。记录原服务占用。与构建、切换、故障演练错峰。预留空端口段和新的项目目录，确认获准在这个一次性本地 NyxID 创建两个合成用户、组织与客户端。已存在的项目、不同的引擎 ID 或缺少预算代码的提交会被拒绝。
+2. 固定含预算和公司绑定的应用提交。每次只跑一组。保留打印的报告目录，核对 `revision`（工具）、`application`（应用）、`plan`、`inputs` 和 `before` 的摘要与运行实例。
+
+```sh
+unset DOCKER_HOST APP_DEV_STATE
+export DOCKER_CONTEXT='专用本机上下文'
+export CAPACITY_ENGINE='已核实的引擎 ID'
+export APP_DEV_PORT_BASE='未占用的连续七个端口的首个十进制端口号'
+export APP_DEV_REVISION='全长应用提交'
+export CAPACITY_PROFILE=unpaced
+mise run app-dev capacity-sample
+```
+
+默认 `unpaced` 连续发起新轮次。NyxID 0.81.0 的[全局限流默认值](https://github.com/ChronoAIProject/NyxID/blob/e8d1253c3f46266a55b720b2ca1ba1793a129096/backend/src/config.rs#L1519-L1523)是每秒 10 次、[突发上限 30 次](https://github.com/ChronoAIProject/NyxID/blob/e8d1253c3f46266a55b720b2ca1ba1793a129096/backend/src/config.rs#L1189-L1196)。一次业务请求会触发多次身份查询。若成员查询返回 429，保留同一请求的 Orbit 503 和原账本。需要核对低速完整序列时，清理本次项目后另起空卷，选择 `CAPACITY_PROFILE=paced`，每位客户端完成一轮后等两秒再发下一轮。两组结果分别报告，不重发失败请求，不改变限流配置。
+
+```text
+两名独立合成管理员 -- 各建一个组织、绑定同名公司、开账 --> 跨公司读应为 404
+    | 两个客户端各闭环执行 50 轮，相同键名，分别每笔 1 和 2 个最小货币单位
+    v
+经 Web 入口预留 --> 回读账本全部原件 --> 核对公司详情
+    | 某客户端失败时停止该客户端，保留首错，不再补发
+    v
+完成 50 轮的客户端在 API A 重放最后一笔，API B 同键异参拒绝 409
+    | 无论两项检查是否成功
+    v
+API C 分别按原计划逐键对账
+```
+
+每行 `*.samples` 为客户端、轮次、路由、curl 退出码、HTTP 状态与端到端秒数。每次为新连接，从客户端发起到接收完响应，含入口转发及服务端鉴权。该时延不含初始化、构造和比对、轮间间隔、重放与最终核账。此样本没有模型和客户系统等待。按 `lab/load/src/report.rs` 的最近秩定义复算 `summary`。将秒数转换为整数微秒，排序后取从 1 开始的第 ⌈n × p / 100⌉ 项，向上取整为毫秒。读合并账本和公司详情，写只计原预留。HTTP 错误和传输失败分别记录，保留失败时延。先查 `clients.exit`、`audits.exit`，响应内容不符或计划不足时禁止单凭分位数判定。
+
+核对 `*.replay` 为 true、`*.conflict` 为 409 和 `*.entries` 的连续版本、键、金额和累计预留，`*.audit` 应各有 51 条唯一记录（含开账），最终预留分别是 50 与 100。对照 `begin` 与 `end`，以及 `start`、`during`、`finish` 三份带时间的 Docker 资源快照。总窗口包括轮间间隔。快照不能证明峰值、单笔费用或长期承载能力。退出 0 只表示样本齐全且对账成功。非零退出需核对原始状态，不能忽略超标时延。缺回执时只查原键和该项目私有诊断目录。结束后在同一上下文和端口段核实独占、项目名、容器 ID 与卷，再执行 `mise run app-dev purge`，核实项目资源已消失。交接只留脱敏报告，复盘后删除。
+
+**扩大规模前**先通过 #77 的集群、配额、网络及依赖验收。按同一发布和业务组合另建至少 10 家公司、100 名员工与 10000 份持久记录，固定 2 读 1 写，50 个并发客户端持续 30 分钟。按公司和路由分别保留计划数、到达与完成时刻、积压、失败和各容器资源曲线。读写各核对 p95 ≤ 500 ms、p99 ≤ 1500 ms、非预期失败率 < 0.1%。另记模型、外部等待和完整业务耗时。只把一个租户提高到其基线三倍，核对 HPA 时间线、其余租户持续有完成记录、恢复基线后 10 分钟内清空积压。再完成独立 24 小时跨班次实测，按每笔已确认效果核对漏单、重复、资源峰值、成本和未知项。任一项缺证保持开放。
+
 ## 第一次运行
 
 日常开发继续用 `mise run app-dev`、`mise run app-dev check` 和 `mise run app-dev down`。只有显式选择 `lab-` 动作才会进入实验流程。模板更新和正常 API 启动不会创建实验集群、身份或负载。

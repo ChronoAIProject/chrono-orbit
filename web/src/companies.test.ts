@@ -547,7 +547,7 @@ test('backend registration stays scoped and an unconfirmed move does not render 
     capabilities:Object.fromEntries(capabilities.map(k=>[k,'unknown'])), evidenceWorkId:'wrk_01j00000000000000000000000' }
   const unavailable = Object.fromEntries(['managed','self','nyxBot','cma','heca'].map(k =>
     [k, { blocker:'protocol', requirements:[], contractRevision:null }]))
-  const result = { ...employee,revision:1,registration,moves:[],registrations:[command],pending:null, unavailable }
+  const result = { ...employee,revision:1,registration,checks:[],moves:[],registrations:[command],pending:null, unavailable }
   const current=await employeeBackend(employee,signal,request,async(url,init)=>{
     assert.equal(url,'/api/v1/companies/'+a+'/workspaces/'+employee.workspaceId+'/agents/'+employee.agentId+'/backend')
     assert.deepEqual(JSON.parse(init.body),command)
@@ -558,6 +558,27 @@ test('backend registration stays scoped and an unconfirmed move does not render 
   await assert.rejects(employeeBackend(employee,signal,move,async()=>Response.json(result)),/backend_unconfirmed/)
   const pending={...result,revision:2,pending:{...move,issuer,subject}}
   assert.deepEqual(await employeeBackend(employee,signal,move,async()=>Response.json(pending)),pending)
+  const change={kind:'verifyWork',movement:b,workId:'wrk_01j00000000000000000000025'}
+  const query={requestId:a,expectedRevision:3,change}
+  const moved={command:pending.pending,before:registration,after:{...source,revision:2,runtimeId},work:[],observedAt:1800000000}
+  const check={command:{...query,subject,issuer},moveSequence:'0000000000000000018',claimSequence:'0000000000000000019',
+    submissionSequence:'0000000000000000020',agentRevision:2,workRevision:3,status:'completed',runId,fence:2,
+    progress:null,checkedFields:1,inputTokens:10,outputTokens:2,spendSource:'unknown',spendMicros:null,observedAt:1800000001}
+  const arrival={...check,fence:1}
+  const ticket={id:change.workId,revision:3,status:'completed',fence:1,history:[arrival.claimSequence,arrival.submissionSequence],arrival}
+  const observedMove={...moved,work:[ticket]}
+  const seen={...result,registration:null,revision:4,moves:[observedMove],checks:[check]}
+  await assert.rejects(employeeBackend(employee,signal,query,async()=>Response.json({...seen,moves:[{...observedMove,work:[{...ticket,fence:2}]}]})),/backend_unconfirmed/)
+  assert.deepEqual(await employeeBackend(employee,signal,query,async(_,init)=>{
+    assert.equal(init.method,'PUT')
+    assert.deepEqual(JSON.parse(init.body),check.command)
+    return Response.json(seen)
+  }),seen)
+  for(const patch of [{claimSequence:check.moveSequence},{submissionSequence:null},{fence:0},{progress:105},
+    {command:{...check.command,change:{...change,movement:requestId}}},{status:'working'},{spendMicros:0}]){
+    await assert.rejects(employeeBackend(employee,signal,query,async()=>Response.json({...seen,checks:[{...check,...patch}]})),/backend_unconfirmed/)
+  }
+  await assert.rejects(employeeBackend(employee,signal,{...query,change:{...change,workId:'wrk_01j00000000000000000000026'}},async()=>Response.json(seen)),/backend_unconfirmed/)
   for(const mismatch of [{agentId:a},{subject:b},{organizationId:b},{workspaceId:b},{registration:{...registration,capabilities:{}}},
     {unavailable:{}},{unavailable:{...unavailable,cma:{blocker:'workspaceShare',requirements:[],contractRevision:'resp_session'}}},
     {registration:{...registration,command:{...command,change:{...command.change,protocol:'nyxBot'}}}}]){

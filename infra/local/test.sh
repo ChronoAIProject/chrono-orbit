@@ -1,6 +1,53 @@
 #!/bin/sh
 set -eu
 (
+    . infra/local/capacity-metrics.sh
+    sleep() { [ "$1" = 2 ] || return 99; paused=yes; }
+    paused=no
+    sample_interval unpaced
+    pace_round 2
+    [ "$paused" = no ]
+    sample_interval paced
+    pace_round 1
+    [ "$paused" = no ]
+    pace_round 2
+    [ "$paused" = yes ]
+    if sample_interval other; then exit 1; else [ "$?" = 2 ]; fi
+    if quantiles || quantiles 9 8 || quantiles 1 unknown; then exit 1; fi
+    [ "$(quantiles 1001)" = '1 2 2 2' ]
+    set --
+    i=1
+    while [ "$i" -le 100 ]; do set -- "$@" "$((i*1000))"; i=$((i+1)); done
+    [ "$(quantiles "$@")" = '100 50 95 99' ]
+    [ "$(quantiles 1 1001 2001)" = '3 2 3 3' ]
+    budget_sequence 2 2 <<'EOF'
+2 sample-1 2 2
+3 sample-2 2 4
+EOF
+    for last in '' '3 sample-1 2 4' '3 sample-2 1 4' '4 sample-2 2 4' '3 sample-2 2 2'; do
+        if printf '2 sample-1 2 2\n%s\n' "$last" | budget_sequence 2 2; then exit 1; fi
+    done
+    sample_verdict 2 2 0 0
+    if sample_verdict 2 1 0 0; then exit 1; else [ "$?" = 2 ]; fi
+    if sample_verdict 2 2 1 0; then exit 1; else [ "$?" = 1 ]; fi
+    if sample_verdict 2 2 0 1; then exit 1; else [ "$?" = 2 ]; fi
+    client=isolated site=http://localhost:4004 tenant=a slot=1 samples=/dev/null
+    curl() {
+        [ "$*" = '-q --noproxy * --globoff -sS --max-time 8 -H @isolated/browser.header -H Origin: http://localhost:4004 -H Content-Type: application/json -o isolated/reply -w %{http_code} %{time_total} http://localhost:4001/budget --data-binary @input' ] || return 97
+        echo "$response"
+        return "$rc"
+    }
+    response='200 0.012345' rc=0
+    url=http://localhost:4001
+    timed_request write http://localhost:4001/budget --data-binary @input
+    [ "$url" = http://localhost:4001 ]
+    response='429 0.005000'
+    if timed_request write http://localhost:4001/budget --data-binary @input; then exit 1; else [ "$?" = 1 ]; fi
+    response='200 8.000000' rc=28
+    if timed_request write http://localhost:4001/budget --data-binary @input; then exit 1; else [ "$?" = 2 ]; fi
+    echo 'Capacity quantiles, transport, missing and duplicate receipt checks passed.'
+)
+(
     . infra/local/restore-guild.sh
     . infra/local/restore-ledger.sh
     clock_gate 0 0

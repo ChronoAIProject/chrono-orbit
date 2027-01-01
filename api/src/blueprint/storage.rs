@@ -94,7 +94,7 @@ impl Ledger<'_> {
     }
 
     /// A single majority-acknowledged CAS includes the new version and original receipt.
-    // verus-boundary 84bc1efdaca3d142c734bbb038430672ff1a02889b92a8c326c5e29b3d451088 mechanical: serializes the administrator command for the shared MongoDB transaction and receipt lookup.
+    // verus-boundary 2f528cb383ae01818ffc0f22dac1bbd5c15e2e96cefb00740dd61dd65ecf6459 mechanical: serializes the administrator command for the shared MongoDB transaction and receipt lookup.
     pub async fn commit(&self, key: &str, command: Command) -> Outcome<Receipt> {
         let bytes = serde_json::to_vec(&command).map_err(|_| Failure::Unavailable)?;
         let mut work = None;
@@ -110,7 +110,7 @@ impl Ledger<'_> {
             },
             _ => Hold::None,
         };
-        let receipt = self
+        let (receipt, fresh) = self
             .transact_funded(key, &bytes, hold, |book| {
                 let recover = match &command.change {
                     Change::Flow {
@@ -138,7 +138,7 @@ impl Ledger<'_> {
             })
             .await?;
         // Only a fresh claim may drive. Replay returns the original acceptance, never a second send.
-        if let Some((item, lease)) = work {
+        if let (true, Some((item, lease))) = (fresh, work) {
             if let Err(error) = self.drive_effect(&item, &lease).await {
                 // The claim was committed. A failure may already have reached the provider.
                 summer::tracing::warn!(
@@ -151,13 +151,24 @@ impl Ledger<'_> {
         Ok(receipt)
     }
 
-    // verus-boundary f971f35af07c77b93d0a9f4cebc7eaf58790e857a1544a21217d23e09246beeb Forwards commands without a funded effect to the same workspace CAS.
+    // verus-boundary 25317329f2254019e3515843195b23d400f8f4405129efe16c4804a1f32a56da Returns only the original journal receipt from transact_fresh to callers without a send phase.
     pub(super) async fn transact(
         &self,
         key: &str,
         bytes: &[u8],
         mutate: impl FnOnce(&mut Workspace) -> Outcome<Receipt>,
     ) -> Outcome<Receipt> {
+        self.transact_fresh(key, bytes, mutate)
+            .await
+            .map(|(receipt, _)| receipt)
+    }
+    // verus-boundary aa7810b41b9d5bc58723ef6fc183b259d50c778dfa6b12cde2f04ec19d92a59f Forwards the positive acknowledgement flag for non-funded commands that may initiate a bank simulation.
+    pub(super) async fn transact_fresh(
+        &self,
+        key: &str,
+        bytes: &[u8],
+        mutate: impl FnOnce(&mut Workspace) -> Outcome<Receipt>,
+    ) -> Outcome<(Receipt, bool)> {
         self.transact_funded(key, bytes, Hold::None, mutate).await
     }
 
@@ -203,14 +214,14 @@ impl Ledger<'_> {
         Ok(())
     }
 
-    // verus-boundary 18ad4cf766156e3363ee3d876f580a57d59519b00f21509b8a5de15c81febdf6 Serializes the candidate for fits_workspace and checks the scoped effect hold before CAS. An operation replay precedes live budget checks and recovers uncertain commits.
+    // verus-boundary 34884a9bcdf4286bd77f5fe2779c6cc58b8b7960d6b227d6c7fb62f74402a41f Serializes the candidate for fits_workspace and checks the scoped effect hold before CAS. An operation replay precedes live budget checks and recovers uncertain commits.
     pub(super) async fn transact_funded(
         &self,
         key: &str,
         bytes: &[u8],
         hold: Hold,
         mutate: impl FnOnce(&mut Workspace) -> Outcome<Receipt>,
-    ) -> Outcome<Receipt> {
+    ) -> Outcome<(Receipt, bool)> {
         let fingerprint = digest(&SHA256, bytes)
             .as_ref()
             .iter()
@@ -218,7 +229,7 @@ impl Ledger<'_> {
             .collect::<String>();
         let mut ledger = self.load().await?;
         if let Some(receipt) = ledger.replay(self.author, key, &fingerprint)? {
-            return Ok(receipt);
+            return Ok((receipt, false));
         }
         let previous = ledger.revision;
         let receipt = mutate(&mut ledger)?;
@@ -267,11 +278,12 @@ impl Ledger<'_> {
                         .persist_funded(&reference.reservation, id, hold, filter, row)
                         .await
                     {
-                        Ok(()) => Ok(receipt),
+                        Ok(()) => Ok((receipt, true)),
                         Err(error) => self
                             .load()
                             .await?
                             .replay(self.author, key, &fingerprint)?
+                            .map(|r| (r, false))
                             .ok_or(error),
                     };
                 }
@@ -285,7 +297,7 @@ impl Ledger<'_> {
             .await;
         let conflict = match write {
             Ok(result) if result.matched_count == 1 || result.upserted_id.is_some() => {
-                return Ok(receipt)
+                return Ok((receipt, true))
             }
             Ok(_) => true,
             Err(error) => duplicate_key(&error),
@@ -293,7 +305,7 @@ impl Ledger<'_> {
         // An absent result after transport loss leaves the original key unresolved.
         let current = self.load().await?;
         if let Some(receipt) = current.replay(self.author, key, &fingerprint)? {
-            return Ok(receipt);
+            return Ok((receipt, false));
         }
         if conflict {
             Err(Failure::Conflict("revision_conflict"))

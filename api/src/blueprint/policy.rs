@@ -1400,3 +1400,228 @@ pub fn refund_credits(amount: u64, available: u64) -> (u64, u64, u64) {
     };
     (credit, amount - credit, available - credit)
 }
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (active && free && terms && (debtor || legal))))]
+pub fn pay_request(active: bool, free: bool, debtor: bool, terms: bool, legal: bool) -> bool {
+    active && free && terms && (debtor || legal)
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (current && independent && unchanged && pending && evidence)))]
+pub fn pay_approval(
+    current: bool,
+    independent: bool,
+    unchanged: bool,
+    pending: bool,
+    evidence: bool,
+) -> bool {
+    current && independent && unchanged && pending && evidence
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (approved && unchanged && live && simulator && !payroll && !dispatched)))]
+pub fn pay_dispatch(
+    approved: bool,
+    unchanged: bool,
+    live: bool,
+    simulator: bool,
+    payroll: bool,
+    dispatched: bool,
+) -> bool {
+    approved && unchanged && live && simulator && !payroll && !dispatched
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (linked && same_value && same_account && direction && currency && unique)))]
+pub fn pay_match(
+    linked: bool,
+    same_value: bool,
+    same_account: bool,
+    direction: bool,
+    currency: bool,
+    unique: bool,
+) -> bool {
+    linked && same_value && same_account && direction && currency && unique
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (proof && authorized && balanced && !already)))]
+pub fn pay_clear(proof: bool, authorized: bool, balanced: bool, already: bool) -> bool {
+    proof && authorized && balanced && !already
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (currency && unique && account && receipt && gross > 0 && gross <= 9_007_199_254_740_991)))]
+pub fn charge_allowed(
+    currency: bool,
+    unique: bool,
+    account: bool,
+    receipt: bool,
+    gross: u64,
+) -> bool {
+    currency && unique && account && receipt && gross > 0 && gross <= 9_007_199_254_740_991
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (outstanding>0 && overdue && !dispute)))]
+pub fn cash_due(outstanding: u64, overdue: bool, dispute: bool) -> bool {
+    outstanding > 0 && overdue && !dispute
+}
+#[cfg_attr(verus_keep_ghost,verus_spec(result=>ensures
+ result.is_some() == (amount>0 && amount<=open),
+ result.is_some() ==> result.unwrap() as int + amount as int == open as int
+))]
+pub fn remaining_due(open: u64, amount: u64) -> Option<u64> {
+    if amount == 0 || amount > open {
+        None
+    } else {
+        Some(open - amount)
+    }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(status=>ensures
+ (status==0)==(!linked),
+ (status==1)==(linked && posted),
+ (status==2)==(linked && !posted && pending),
+ (status==3)==(linked && !posted && !pending && excess),
+ (status==4)==(linked && !posted && !pending && !excess && missing_debit),
+ (status==5)==(linked && !posted && !pending && !excess && !missing_debit && rejected),
+ (status==6)==(linked && !posted && !pending && !excess && !missing_debit && !rejected)
+))]
+pub fn statement_status(
+    linked: bool,
+    posted: bool,
+    pending: bool,
+    excess: bool,
+    missing_debit: bool,
+    rejected: bool,
+) -> usize {
+    if !linked {
+        0
+    } else if posted {
+        1
+    } else if pending {
+        2
+    } else if excess {
+        3
+    } else if missing_debit {
+        4
+    } else if rejected {
+        5
+    } else {
+        6
+    }
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(result=>ensures
+ result.0 == (open == 0 && reversal),
+ result.1 == (if inbound {open} else {0}),
+ result.2 == (if inbound {0} else if reversal {amount} else {open})
+))]
+pub fn cash_forecast(inbound: bool, open: u64, reversal: bool, amount: u64) -> (bool, u64, u64) {
+    (
+        open == 0 && reversal,
+        if inbound { open } else { 0 },
+        if inbound {
+            0
+        } else if reversal {
+            amount
+        } else {
+            open
+        },
+    )
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures
+    ok == (active && identical && now < expiry && supplied > 0 && supplied == current)
+))]
+pub fn contact_authorized(
+    active: bool,
+    identical: bool,
+    now: u64,
+    expiry: u64,
+    supplied: i64,
+    current: i64,
+) -> bool {
+    active && identical && now < expiry && supplied > 0 && supplied == current
+}
+
+// 0 nurture, 1 qualified, 2 handed off, 3 lost.
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (evidence && owner && due > at && due <= 9_007_199_254_740_991 &&
+    ((old==0 && next==1) || (old==1 && next==2 && different)
+        || (old<=2 && next==3) || (old==3 && next==0)))))]
+pub fn opportunity_step(
+    old: u8,
+    next: u8,
+    evidence: bool,
+    owner: bool,
+    different: bool,
+    due: u64,
+    at: u64,
+) -> bool {
+    evidence
+        && owner
+        && due > at
+        && due <= 9_007_199_254_740_991
+        && ((old == 0 && next == 1)
+            || (old == 1 && next == 2 && different)
+            || (old <= 2 && next == 3)
+            || (old == 3 && next == 0))
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (original && unused && identity && evidence && due>at && due<=9_007_199_254_740_991)))]
+pub fn capture_source(
+    original: bool,
+    unused: bool,
+    identity: bool,
+    evidence: bool,
+    due: u64,
+    at: u64,
+) -> bool {
+    original && unused && identity && evidence && due > at && due <= 9_007_199_254_740_991
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (count>=2 && fresh && evidence && valid)))]
+pub fn separate_source(count: usize, fresh: bool, evidence: bool, valid: bool) -> bool {
+    count >= 2 && fresh && evidence && valid
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (from<=event && event<until && until as int<=now as int+1)))]
+pub fn funnel_window(from: u64, event: u64, until: u64, now: u64) -> bool {
+    from <= event && event < until && until as u128 <= now as u128 + 1
+}
+
+// The residual basis points stay unattributed. Never round every campaign up.
+#[cfg_attr(verus_keep_ghost,verus_spec(result=>ensures
+    result.is_some() == (0 < n <= 10000),
+    result matches Some((share,rest)) ==> share>0 && rest<n && share as int * n + rest == 10000,
+))]
+pub fn campaign_share(n: u32) -> Option<(u32, u32)> {
+    if n == 0 || n > 10_000 {
+        return None;
+    }
+    let share = 10_000 / n;
+    let rest = 10_000 % n;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(10000, n as int);
+        vstd::arithmetic::div_mod::lemma_mod_bound(10000, n as int);
+        assert((share as int) * n + rest == 10000) by(nonlinear_arith)
+            requires (n as int) * share + rest == 10000;
+        assert(share > 0) by(nonlinear_arith)
+            requires (share as int) * n + rest == 10000, n <= 10000, rest < n, n > 0;
+    }
+    Some((share, rest))
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(result=>ensures
+    result.is_some() == (0<total && converted<=total),
+    result matches Some(v) ==> v<=10000 && v as int == converted as int * 10000 / (total as int),
+))]
+pub fn conversion_bps(converted: u32, total: u32) -> Option<u32> {
+    if total == 0 || converted > total {
+        return None;
+    }
+    let bps = (converted as u64 * 10000) / total as u64;
+    #[cfg(verus_keep_ghost)]
+    proof! {
+        vstd::arithmetic::div_mod::lemma_fundamental_div_mod(converted as int * 10000, total as int);
+        vstd::arithmetic::div_mod::lemma_mod_bound(converted as int * 10000, total as int);
+        assert(bps <= 10000) by(nonlinear_arith)
+          requires total>0, converted<=total, total as int * bps <= converted as int * 10000;
+    }
+    Some(bps as u32)
+}

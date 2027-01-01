@@ -1,16 +1,17 @@
 import {useState} from 'react'
 import {useAnnual} from './Strategy'
 import type {YearProps} from './Strategy'
-import type {JournalAction,JournalCommand,JournalEvent,AccountingView,Voucher} from './client'
+import type {ChargeKind,JournalAction,JournalCommand,JournalEvent,AccountingView,Voucher} from './client'
 
 type Copy=Record<string,string>
 type FormProps={v:AccountingView;t:Copy;send:(action:JournalAction)=>void}
 const text=(form:FormData,k:string)=>String(form.get(k)??'').trim()
 const number=(form:FormData,k:string)=>Number(text(form,k))
 const keys=['cash','receivable','liability','revenue','tax','loss'] as const
-const kindNames=['sale','deliver','collect','return','badDebt','reverse'] as const
+const kindNames=['sale','charge','deliver','collect','return','badDebt','reverse'] as const
 function Chart({v,t,send}:FormProps){
  const current=v.journal.charts.at(-1)?.settings
+ const [charges,setCharges]=useState(!!current?.charges)
  return <details open={!current}>
    <summary>{t.acChart} · {v.journal.charts.length}</summary>
    {v.journal.charts.map(c=><details key={c.stamp.revision}><summary>v{c.stamp.revision} · {c.settings.basis}</summary>
@@ -19,6 +20,7 @@ function Chart({v,t,send}:FormProps){
      e.preventDefault()
      const f=new FormData(e.currentTarget)
      send({kind:'configure',settings:{
+       charges:charges?{payable:text(f,'payable'),supplier:text(f,'supplier'),reimbursement:text(f,'reimbursement'),wages:text(f,'wages'),incentive:text(f,'incentive'),payrollPolicy:text(f,'payrollPolicy'),incentivePolicy:text(f,'incentivePolicy')}:undefined,
        currency:text(f,'currency'),basis:text(f,'basis'),jurisdiction:text(f,'jurisdiction')||null,taxBps:number(f,'taxBps'),
        centers:text(f,'centers').split(',').map(x=>x.trim()),
        cash:text(f,'cash'),receivable:text(f,'receivable'),liability:text(f,'liability'),revenue:text(f,'revenue'),tax:text(f,'tax'),loss:text(f,'loss')}})
@@ -31,27 +33,33 @@ function Chart({v,t,send}:FormProps){
        <label>{t.acCenters}<input name="centers" required defaultValue={current?.centers.join(', ')}/></label>
        {keys.map(k=><label key={k}>{t['ac_'+k]}<input name={k} required defaultValue={current?.[k]}/></label>)}
      </div>
+     <label className="bp-check"><input type="checkbox" checked={charges} onChange={e=>setCharges(e.target.checked)}/>{t.bankEnableCharges}</label>
+     {charges&&<div className="bp-fields">{(['payable','supplier','reimbursement','wages','incentive','payrollPolicy','incentivePolicy'] as const).map(k=>
+       <label key={k}>{t['bank_'+k]}<input required name={k} defaultValue={current?.charges?.[k]}/></label>)}</div>}
      <button>{t.acSet}</button>
    </form>
  </details>
 }
 
 function Prepare({t,v,send}:FormProps){
- const [kind,select]=useState<JournalEvent['kind']>('sale')
+ const [kind,select]=useState<typeof kindNames[number]>('sale')
  const chart=v.journal.charts.at(-1)!
  const choices=v.journal.vouchers.filter(x=>x.posted&&x.input.entry.kind!=='reverse'&&
    (kind==='reverse'||v.deferred.some(d=>d.sale===x.prepared.revision)))
  const amount=(k:string,initial?:number,min=1)=><label key={k}>{t['ac_'+k]}<input required name={k} type="number" min={min} max={Number.MAX_SAFE_INTEGER} defaultValue={initial}/></label>
  return <section><h2>{t.acPrepare} · v{chart.stamp.revision}</h2>
-   <label>{t.acKind}<select value={kind} onChange={e=>select(e.target.value as JournalEvent['kind'])}>
-     {kindNames.map(x=><option value={x} key={x}>{t['ac_'+x]}</option>)}</select></label>
+   <label>{t.acKind}<select value={kind} onChange={e=>select(e.target.value as typeof kindNames[number])}>
+     {kindNames.filter(x=>x!=='charge'||chart.settings.charges).map(x=><option value={x} key={x}>{t['ac_'+x]}</option>)}</select></label>
    <form key={kind} onSubmit={e=>{
      e.preventDefault()
      const f=new FormData(e.currentTarget)
      const ref=number(f,'ref')
      const previous=choices.find(x=>x.prepared.revision===ref)?.input
-     if(kind!=='sale'&&!previous)return
-     const entry:JournalEvent=kind==='sale'?{
+     if(kind!=='sale'&&kind!=='charge'&&!previous)return
+     const entry:JournalEvent=kind==='charge'?{
+       kind,category:text(f,'category') as ChargeKind,account:text(f,'account'),beneficiary:text(f,'beneficiary'),document:text(f,'document'),contract:text(f,'contract'),
+       field:text(f,'field'),gross:number(f,'gross'),currency:chart.settings.currency
+     }:kind==='sale'?{
        kind,field:text(f,'field'),currency:text(f,'currency'),gross:number(f,'gross'),discount:number(f,'discount'),
        numerator:number(f,'numerator'),denominator:number(f,'denominator'),periods:number(f,'periods'),
        obligation:text(f,'obligation'),prepaid:f.has('prepaid')
@@ -62,7 +70,15 @@ function Prepare({t,v,send}:FormProps){
        version:previous?.version??number(f,'version'),object:previous?.object??text(f,'object'),center:previous?.center??text(f,'center')
      }})
    }}>
-     {kind==='sale'?<>
+     {kind==='charge'?<>
+       <label>{t.acKind}<select name="category">{['supplier','expense','payroll','incentive'].map(k=><option key={k} value={k}>{t['bank_'+k]}</option>)}</select></label>
+       <div className="bp-fields">
+         {['instance','object','field','beneficiary','account','document','contract'].map(k=><label key={k}>{t['ac_'+k]}<input required name={k}/></label>)}
+         {amount('version')}{amount('gross')}
+         <label>{t.acCenter}<select required name="center">{chart.settings.centers.map(c=><option key={c}>{c}</option>)}</select></label>
+       </div>
+       <p>{t.bankPolicy} · {chart.settings.charges?.payrollPolicy} · {chart.settings.charges?.incentivePolicy}</p>
+     </>:kind==='sale'?<>
        <div className="bp-fields">
          {['instance','object','field','obligation'].map(k=><label key={k}>{t['ac_'+k]}<input required name={k}/></label>)}
          <label>{t.acCenter}<select required name="center">{chart.settings.centers.map(c=><option key={c}>{c}</option>)}</select></label>
@@ -137,7 +153,7 @@ export function Accounting(props:YearProps){
  const {view,toolbar,disabled,commit}=useAnnual(props,(c,y)=>c.accounting(y),(c,k,b:JournalCommand)=>c.journal(k,b))
  const send=(action:JournalAction)=>view&&commit({year:view.year,edition:view.edition,expectedRevision:view.revision,action})
  return <main className="shell blueprint bp-plan">
-   <div className="bp-title"><h1>{t.accounting}</h1><a href="?">{t.companies}</a></div>
+   <div className="bp-title"><h1>{t.accounting}</h1><a href={'?organization='+encodeURIComponent(props.org)+'&settlement=1'}>{t.settlement}</a><a href="?">{t.companies}</a></div>
    {toolbar}<p>{t.acNotice}</p>
    {view&&<fieldset key={view.year+'-'+view.revision} disabled={disabled} className="wf-work bp-grid">
      <div>

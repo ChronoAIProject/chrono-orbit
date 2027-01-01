@@ -7,10 +7,12 @@ import type { Organization } from '../companies'
 import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, recordInput, sampleDefinition } from './client'
 import { Strategy } from './Strategy'
 import { Accounting } from './Accounting'
+import { Settlement } from './Settlement'
 import { Controls } from './Controls'
 import { Governance } from './Governance'
 import { Desk, DeskEditor } from './Desk'
 import { Upgrade } from './Upgrade'
+import { Market } from './Market'
 import { Workflow } from './Workflow'
 import { Planner } from './Planner'
 import type { Change, Field, Instance, Pending, Preview, Problem, Receipt, Version, Workspace } from './client'
@@ -29,6 +31,9 @@ export function BlueprintPage({ locale, subject, hosted }: Props) {
   }
   if (organization && new URLSearchParams(location.search).get('accounting') === '1') {
     return <Accounting key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
+  }
+  if (organization && new URLSearchParams(location.search).get('settlement') === '1') {
+    return <Settlement key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
   }
   if (organization && new URLSearchParams(location.search).get('controls') === '1') {
     return <Controls key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
@@ -67,6 +72,7 @@ function ChooseCompany({ subject, locale, t }: { subject: string; locale: string
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&controls=1'}>{t.controls}</a>
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&strategy=1'}>{t.strategy}</a>
         <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&accounting=1'}>{t.accounting}</a>
+        <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId) + '&settlement=1'}>{t.settlement}</a>
         {org.role === 'admin' && <a href={pageHref(locale, 'blueprint') + '?organization=' + encodeURIComponent(org.organizationId)}>{t.open}</a>}
       </div>
     </li>)}</ul>
@@ -96,7 +102,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   const [problems, setProblems] = useState<Problem[]>([])
   const [receipt, setReceipt] = useState<Receipt>()
   const [pending, setPending] = useState<Pending>()
-  const [tab, setTab] = useState<'model' | 'planner' | 'records' | 'simulate' | 'workflow' | 'desk' | 'upgrades'>('model')
+  const [tab, setTab] = useState<'model' | 'planner' | 'records' | 'simulate' | 'workflow' | 'desk' | 'upgrades' | 'market'>('model')
   const [waiting, setWaiting] = useState<number>()
   const [retry, setRetry] = useState(0)
   const pendingKey = 'orbit:blueprint:' + JSON.stringify([subject, org])
@@ -242,6 +248,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       <span>{t.company} <code>{org}</code></span>
       <a href={'?organization='+encodeURIComponent(org)+'&strategy=1'}>{t.strategy}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&accounting=1'}>{t.accounting}</a>
+      <a href={'?organization='+encodeURIComponent(org)+'&settlement=1'}>{t.settlement}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&controls=1'}>{t.controls}</a>
       <a href={'?organization='+encodeURIComponent(org)+'&governance=1'}>{t.governance}</a>
       {data && <span>{t.published} <b>{data.published ? 'v' + data.published : t.none}</b></span>}
@@ -262,8 +269,9 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
         {/^[a-f0-9-]{36}$/.test(org) && <code>sh infra/local/blueprint-plan.sh --job {org} {id}</code>}
         <button disabled={locked || unsaved} onClick={() => void receive(id, false)}>{t.readPlan}</button>
       </section>)}
-      <nav aria-label={t.title} className="bp-tabs">{(['model', 'planner', 'simulate', 'records', 'workflow', 'desk', 'upgrades'] as const).map(key =>
+      <nav aria-label={t.title} className="bp-tabs">{(['model', 'planner', 'simulate', 'records', 'workflow', 'desk', 'upgrades', 'market'] as const).map(key =>
         <button key={key} disabled={!!waiting} aria-pressed={tab === key} onClick={() => setTab(key)}>{t[key]}</button>)}</nav>
+      {tab === 'market' && <Market data={data} locked={locked} t={t} write={write} report={report}/>}
       {tab === 'desk' && <DeskEditor key={data.revision} t={t} book={data.workflows} locked={locked} org={org}
         submit={request=>write({kind:'flow',action:{kind:'desk',request}})} />}
       {tab === 'upgrades' && <Upgrade key={data.revision} t={t} data={data} locked={locked} write={write} report={report}

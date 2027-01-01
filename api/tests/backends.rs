@@ -8,6 +8,8 @@ const WORK: &str = "wrk_01j00000000000000000000001";
 #[derive(Default)]
 struct RuntimeState {
     moved: bool,
+    credentials: Option<Value>,
+    moved_reads: usize,
     posts: usize,
     offline: bool,
     scope_missing: bool,
@@ -20,6 +22,10 @@ struct RuntimeState {
     first_success: bool,
     reported: bool,
     backlog: Option<Value>,
+    event: Option<Value>,
+    quick: bool,
+    second_page: bool,
+    execution: Option<(Value, Value, Value)>,
 }
 type S = Arc<Mutex<RuntimeState>>;
 async fn guild(shared: S) -> MockServer {
@@ -28,18 +34,28 @@ async fn guild(shared: S) -> MockServer {
     let history = shared.clone();
     let runs = shared.clone();
     let completed = shared.clone();
+    let events = shared.clone();
+    let changes = shared.clone();
     let request = shared;
     let agents = get(move |Path((_, id)): Path<(String, String)>| {
-        let s = state.lock().unwrap();
+        let mut s = state.lock().unwrap();
         let target = id == THIRD;
+        if !target && s.moved {
+            s.moved_reads += 1;
+        }
         let on_target = target || s.moved;
-        let data = json!({
+        let mut data = json!({
             "id":id,"owner":{"type":"workspace"},"access":"owner","runtime_id":if on_target{END}else{START},
             "external_id":if target{"witness"}else{"lasting"}, "state":"active",
             "revision":if !target&&(s.stale||s.moved){5}else{4},"enabled":true,"takes_work":true,
-            "skills":[],"calls_by_itself":s.self_called,"active_runs":i32::from(s.running&&!target),
+            "skills":[],"calls_by_itself":s.self_called,"active_runs":i32::from(!target && (s.running || (s.quick && s.moved && s.execution.as_ref().is_some_and(|(w,_,_)|w["status"]=="working")))),
             "may_start":{"allowed":!s.offline,"obstacles":[]}
         });
+        if let Some(fields) = s.credentials.as_ref().filter(|_| !target) {
+            data.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+        }
         async move { Json(data) }
     });
     let listing = get(move || {
@@ -52,7 +68,7 @@ async fn guild(shared: S) -> MockServer {
         });
         async move { Json(json!({"items":items})) }
     });
-    let witness = get(move || {
+    let witness = get(move |Path((_, id)): Path<(String, String)>| {
         let s = runs.lock().unwrap();
         let data = json!({
             "id":RUN,"runtime_id":END,"holder":{"type":"agent","id":THIRD},"work_item_id":WORK,
@@ -60,12 +76,19 @@ async fn guild(shared: S) -> MockServer {
             "spend_source":if s.reported{"reporter"}else{"unknown"},"result":{"summary":"pass"},
             "fence":if s.bad_run{2}else{1}
         });
+        let data = if id == JOB {
+            s.execution.clone().unwrap_or_else(finished).1
+        } else {
+            data
+        };
         async move { Json(data) }
     });
     let work = get(move |q: axum::extract::Query<HashMap<String, String>>| {
         assert_eq!(q["involves_id"], PEER);
         let s = history.lock().unwrap();
-        let items = if s.moved && s.unresolved {
+        let items = if s.moved && s.quick {
+            vec![s.execution.clone().unwrap().0]
+        } else if s.moved && s.unresolved {
             vec![]
         } else {
             vec![s.backlog.clone().unwrap_or_else(|| json!({
@@ -93,17 +116,36 @@ async fn guild(shared: S) -> MockServer {
             "id":id,"visibility":"public","revision":3,"state":"active"
         }))}))
         .route("/v1/workspaces/{ws}/runs/{run}",witness)
-        .route("/v1/workspaces/{ws}/work-items/{item}",get(move || {
-            let first=completed.lock().unwrap().first_success;
-            async move { Json(json!({
+        .route("/v1/workspaces/{ws}/events",get(move |q: axum::extract::Query<HashMap<String, String>>|{
+            assert_eq!(q["agent_id"], PEER);
+            assert_eq!(q["type"],"agent.updated");
+            assert_eq!(q["order"],"newest");
+            let state=events.lock().unwrap();
+            let event=state.event.clone().unwrap_or_else(moved_event);
+            let page=if state.second_page && !q.contains_key("before") {
+                json!({"items":[],"through":"0000000000000000101","more":true})
+            } else {
+                if state.second_page {assert_eq!(q["before"],"0000000000000000101");}
+                json!({"items":[event],"through":"0000000000000000018","more":false})
+            };
+            async move{Json(page)}
+        }))
+        .route("/v1/workspaces/{ws}/work-items/{item}",get(move |Path((_,id)):Path<(String,String)>| {
+            let s=completed.lock().unwrap();
+            let first=s.first_success;
+            let item=if id==TICKET {s.execution.clone().unwrap_or_else(finished).0} else {json!({
                 "id":WORK,"workspace_id":WS,"status":"completed","revision":if first{3}else{7},
                 "result":{"summary":"pass"},"fence":1,"resources":[],"attempts":if first{0}else{1}
-            })) }
+            })};
+            async move {Json(item)}
         }))
         .route("/v1/workspaces/{ws}/work-items",work)
-        .route("/v1/workspaces/{ws}/work-items/{item}/history",get(||async{Json(json!({
-            "items":[{"sequence":"0000000000000000003"}]
-        }))}))
+        .route("/v1/workspaces/{ws}/work-items/{item}/history",get(move |Path((_,id)):Path<(String,String)>|{
+            let s=changes.lock().unwrap();
+            let history=if id==TICKET && (!s.quick||s.moved) {s.execution.clone().unwrap_or_else(finished).2}
+                else {json!({"items":[{"sequence":"0000000000000000003"}]})};
+            async move {Json(history)}
+        }))
         .route("/v1/workspaces/{ws}/agents/{id}/move",move_once);
     MockServer::start(base).await
 }
@@ -120,7 +162,12 @@ fn confirm(n: i64) -> Value {
     )
 }
 async fn setup() -> (MockServer, MockServer, App, App, HeaderMap, S, String) {
-    let server = authority(Default::default()).await;
+    setup_with(Default::default()).await
+}
+async fn setup_with(
+    auth: Arc<Mutex<Authority>>,
+) -> (MockServer, MockServer, App, App, HeaderMap, S, String) {
+    let server = authority(auth).await;
     let state = S::default();
     let ext = guild(state.clone()).await;
     let db = format!("backend_test_{}", ObjectId::new());
@@ -142,6 +189,211 @@ async fn setup() -> (MockServer, MockServer, App, App, HeaderMap, S, String) {
         format!("{DIRECTORY}/{A}/workspaces/{WS}/agents/{PEER}/backend"),
     )
 }
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn backends_block_unsynced_local_key_even_when_guild_has_no_binding() {
+    let (_n, _g, app, other, h, s, p) = setup().await;
+    let key = p.replace("/backend", "/key");
+    let h2 = login(&other, FOUNDER).await;
+    let receipt = expect(
+        &other,
+        M::PUT,
+        &key,
+        &h2,
+        super::employee_keys::assignment(),
+        200,
+    )
+    .await;
+    let seen = expect(&app, M::PUT, &p, &h, edit(0, register()), 200).await;
+    let (code, _, _) = call(&app, M::PUT, &p, h, confirm(1)).await;
+    app.store.db.drop().await.unwrap();
+    assert_eq!(receipt["revision"], 1);
+    assert_eq!(
+        (
+            seen["registration"]["state"].as_str(),
+            code.as_u16(),
+            s.lock().unwrap().posts
+        ),
+        (Some("blocked"), 409, 0)
+    );
+    assert_eq!(seen["registration"]["blockers"], json!(["credentials"]));
+    assert!(!seen
+        .to_string()
+        .contains(receipt["keyId"].as_str().unwrap()));
+}
+
+fn revoke() -> Value {
+    json!({"issuer":ISSUER,"subject":FOUNDER,"requestId":C,"expectedRevision":1,"change":{"kind":"revoke"}})
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn backends_recheck_local_delivery_and_both_guild_key_lists_before_move() {
+    let (_n, _g, app, other, h, s, p) = setup().await;
+    let key = p.replace("/backend", "/key");
+    let h2 = login(&other, FOUNDER).await;
+    let ready = expect(&app, M::PUT, &p, &h, edit(0, register()), 200).await;
+    let receipt = expect(
+        &other,
+        M::PUT,
+        &key,
+        &h2,
+        super::employee_keys::assignment(),
+        200,
+    )
+    .await;
+    let (status, _, _) = call(&app, M::PUT, &p, h.clone(), confirm(1)).await;
+    if status != StatusCode::CONFLICT {
+        app.store.db.drop().await.unwrap();
+    }
+    assert_eq!(status, StatusCode::CONFLICT);
+    expect(&other, M::PUT, &key, &h2, revoke(), 200).await;
+    // A concurrent removal can still be waiting for its read-back after revocation.
+    let pending = doc! {"revision":2_i64,"keyId":receipt["keyId"].as_str().unwrap(),"remove":true};
+    let rows = app.store.employee_keys().await.unwrap();
+    let id = doc! {"issuer":ISSUER,"organizationId":A,"workspaceId":WS,"agentId":PEER};
+    assert_eq!(
+        rows.update_one(
+            doc! {"_id":&id},
+            doc! {"$set":{"pending":&pending},"$push":{"dispatched":&pending}}
+        )
+        .await
+        .unwrap()
+        .modified_count,
+        1
+    );
+    expect(&app, M::PUT, &p, &h, confirm(1), 409).await;
+    let local = expect(&other, M::GET, &key, &h2, Value::Null, 200).await;
+    assert_eq!(local["removalConfirmed"], true);
+    for field in [
+        json!({"key_ids":[OTHER]}),
+        json!({"keys":[{"id":OTHER,"state":"unused"}]}),
+    ] {
+        s.lock().unwrap().credentials = Some(field);
+        expect(&app, M::PUT, &p, &h, confirm(1), 409).await;
+    }
+    assert_eq!(s.lock().unwrap().posts, 0);
+    assert_eq!(
+        expect(&other, M::GET, &p, &h2, Value::Null, 200).await,
+        ready
+    );
+    s.lock().unwrap().credentials = None;
+    let done = expect(&app, M::PUT, &p, &h, confirm(1), 200).await;
+    app.store.db.drop().await.unwrap();
+    assert_eq!(done["moves"][0]["before"], ready["registration"]);
+    assert_eq!(s.lock().unwrap().posts, 1);
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn backends_a_late_assignment_keeps_the_intent_until_read_only_recovery() {
+    let auth = Arc::new(Mutex::new(Authority::default()));
+    let (_n, _g, app, other, h, s, p) = setup_with(auth.clone()).await;
+    let h2 = login(&other, FOUNDER).await;
+    let key = p.replace("/backend", "/key");
+    let ready = expect(&app, M::PUT, &p, &h, edit(0, register()), 200).await;
+    let pause = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    auth.lock().unwrap().employee.pause_scope = Some(pause.clone());
+    // A different replica already passed provisioning but has not committed the grant yet.
+    let assign = expect(
+        &other,
+        M::PUT,
+        &key,
+        &h2,
+        super::employee_keys::assignment(),
+        200,
+    );
+    let movement = async {
+        pause.0.notified().await;
+        s.lock().unwrap().unresolved = true;
+        let held = expect(&app, M::PUT, &p, &h, confirm(1), 200).await;
+        pause.1.notify_one();
+        held
+    };
+    let (receipt, held) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        tokio::join!(assign, movement)
+    })
+    .await
+    .unwrap();
+    s.lock().unwrap().unresolved = false;
+    let previous_reads = s.lock().unwrap().moved_reads;
+    let again = expect(&other, M::PUT, &p, &h2, confirm(1), 200).await;
+    let checked = s.lock().unwrap().moved_reads > previous_reads;
+    let read = expect(
+        &app,
+        M::GET,
+        &p,
+        &proxy(FOUNDER, "account:read"),
+        Value::Null,
+        200,
+    )
+    .await;
+    let fenced = companies::backends::dispatchable(&app, ISSUER, A, WS, PEER)
+        .await
+        .is_err();
+    let kept = expect(&other, M::GET, &key, &h2, Value::Null, 200).await;
+    expect(&other, M::PUT, &key, &h2, revoke(), 200).await;
+    let done = expect(&app, M::PUT, &p, &h, confirm(1), 200).await;
+    let same = expect(&other, M::PUT, &p, &h2, confirm(1), 200).await;
+    app.store.db.drop().await.unwrap();
+    assert_eq!(held["pending"], confirm(1));
+    assert!(
+        checked,
+        "the original command must still read the moved employee"
+    );
+    assert_eq!(kept["receipt"], receipt);
+    assert!(
+        fenced && again == held && read == held,
+        "reconciliation incorrectly released the hold at revision {}",
+        again["revision"]
+    );
+    assert_eq!(done, same);
+    assert!(done["pending"].is_null());
+    assert_eq!(done["moves"][0]["before"], ready["registration"]);
+    assert_eq!(done["moves"][0]["command"], confirm(1));
+    assert_eq!(s.lock().unwrap().posts, 1);
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn backends_new_credentials_do_not_hide_old_receipts_or_prevent_verifying_existing_work() {
+    let (_n, _g, app, other, h, s, p) = setup().await;
+    let h2 = login(&other, FOUNDER).await;
+    let key = p.replace("/backend", "/key");
+    expect(&app, M::PUT, &p, &h, edit(0, register()), 200).await;
+    let moved = expect(&app, M::PUT, &p, &h, confirm(1), 200).await;
+    let receipt = expect(
+        &other,
+        M::PUT,
+        &key,
+        &h2,
+        super::employee_keys::assignment(),
+        200,
+    )
+    .await;
+    s.lock().unwrap().credentials = Some(json!({"key_ids":[receipt["keyId"]]}));
+    let same = expect(&other, M::PUT, &p, &h2, confirm(1), 200).await;
+    let seen = expect(&other, M::PUT, &p, &h2, verify(3), 200).await;
+    let read = expect(
+        &app,
+        M::GET,
+        &p,
+        &proxy(FOUNDER, "account:read"),
+        Value::Null,
+        200,
+    )
+    .await;
+    app.store.db.drop().await.unwrap();
+    assert_eq!(moved, same);
+    assert_eq!(read, seen);
+    assert_eq!(read["moves"], moved["moves"]);
+    assert_eq!(read["checks"][0]["runId"], JOB);
+    assert!(!read
+        .to_string()
+        .contains(receipt["keyId"].as_str().unwrap()));
+    assert_eq!(s.lock().unwrap().posts, 1);
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
 async fn backends_reject_missing_authority_support_and_connection_before_any_move() {
@@ -390,4 +642,322 @@ async fn backends_accept_first_success_at_zero_attempts_but_still_require_the_ma
     assert_eq!(row["registration"]["state"], "ready");
     assert_eq!(row["registration"]["evidenceWorkId"], WORK);
     assert_eq!(state.lock().unwrap().posts, 0);
+}
+
+const TICKET: &str = "wrk_01j00000000000000000000025";
+const JOB: &str = "run_01j00000000000000000000025";
+fn moved_event() -> Value {
+    json!({"type":"agent.updated","workspaceid":WS,"sequence":"0000000000000000018",
+      "data":{"id":PEER,"revision":5,"runtime_id":END,"external_id":"lasting","state":"active",
+              "fields":["runtime_id","external_id"]}})
+}
+fn finished() -> (Value, Value, Value) {
+    let result = json!({"summary":"internal text","output":{"values":{"sum":42,"category":"ok"}}});
+    let work = json!({"id":TICKET,"workspace_id":WS,"revision":8,"status":"completed","resources":[],"fence":2,
+        "attempts":0,"result":result,"expected_values":[{"name":"sum","type":"number","required":true},
+        {"name":"category","type":"choice","choices":["ok","retry"]}]});
+    let owner = json!({"type":"agent","id":PEER});
+    let run = json!({"id":JOB,"holder":owner,"runtime_id":END,"work_item_id":TICKET,"state":"submitted",
+        "fence":2,"result":result,"usage":{"input_tokens":51,"output_tokens":4,"spend_micros":0},"spend_source":"unknown"});
+    let history = json!({"items":[
+      {"sequence":"0000000000000000003","change":{"type":"created"}},
+      {"sequence":"0000000000000000019","change":{"type":"moved","cause":"claim","from":"queued","to":"working"},"run_id":JOB,"actor":owner},
+      {"sequence":"0000000000000000020","change":{"type":"moved","cause":"submit_for_review","from":"working","to":"in_review"},"run_id":JOB,"actor":owner},
+      {"sequence":"0000000000000000021","change":{"type":"moved","cause":"approve","from":"in_review","to":"completed"}}]});
+    (work, run, history)
+}
+fn verify(n: i64) -> Value {
+    edit(
+        n,
+        json!({"kind":"verifyWork","movement":uuid(2),"workId":TICKET}),
+    )
+}
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn backends_verify_an_existing_ticket_after_move_without_dispatching_or_disclosing_output() {
+    let (_n, _g, app, other, h, s, p) = setup().await;
+    let command = verify(3);
+    expect(&app, M::PUT, &p, &h, verify(0), 409).await;
+    expect(&app, M::PUT, &p, &h, edit(0, register()), 200).await;
+    expect(&app, M::PUT, &p, &h, confirm(1), 200).await;
+    let used = proxy(FOUNDER, "account:read");
+    expect(&app, M::PUT, &p, &used, command.clone(), 403).await;
+    let seen = expect(&app, M::PUT, &p, &h, command.clone(), 200).await;
+    let check = &seen["checks"][0];
+    assert_eq!(check["runId"], JOB);
+    assert_eq!(check["claimSequence"], "0000000000000000019");
+    assert_eq!(check["moveSequence"], "0000000000000000018");
+    assert_eq!(check["status"], "completed");
+    assert_eq!(check["checkedFields"], 2);
+    assert_eq!(check["inputTokens"], 51);
+    assert_eq!(check["fence"], 2);
+    assert!(check["spendMicros"].is_null());
+    assert!(!check.to_string().contains("internal text"));
+    assert!(!check.to_string().contains("category"));
+    expect(&other, M::GET, &p, &used, Value::Null, 401).await;
+    assert_eq!(
+        expect(
+            &other,
+            M::GET,
+            &p,
+            &proxy(FOUNDER, "account:read"),
+            Value::Null,
+            200
+        )
+        .await,
+        seen
+    );
+    let h2 = login(&other, FOUNDER).await;
+    s.lock().unwrap().event = Some(Value::Null);
+    assert_eq!(
+        expect(&other, M::PUT, &p, &h2, command.clone(), 200).await,
+        seen
+    );
+    let mut changed = command;
+    changed["change"]["workId"] = json!(WORK);
+    expect(&app, M::PUT, &p, &h, changed, 409).await;
+    assert_eq!(s.lock().unwrap().posts, 1);
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn backends_do_not_attribute_old_claims_or_wrong_values_to_the_new_employee() {
+    let (_n, _g, app, other, h, s, p) = setup().await;
+    expect(&app, M::PUT, &p, &h, edit(0, register()), 200).await;
+    expect(&app, M::PUT, &p, &h, confirm(1), 200).await;
+    let command = verify(3);
+    for (key, val) in [
+        ("/workspaceid", json!("foreign")),
+        ("/sequence", json!("0000000000000000019")),
+        ("/data/revision", json!(4)),
+        ("/data/external_id", json!("other")),
+        ("/data/runtime_id", json!(START)),
+        ("/data/fields", json!(["model"])),
+        ("/data/id", json!(THIRD)),
+    ] {
+        let mut event = moved_event();
+        *event.pointer_mut(key).unwrap() = val;
+        s.lock().unwrap().event = Some(event);
+        expect(&app, M::PUT, &p, &h, command.clone(), 409).await;
+    }
+    s.lock().unwrap().event = None;
+    for (key, val) in [
+        ("/fence", json!(1)),
+        ("/work_item_id", json!(WORK)),
+        ("/holder/id", json!(THIRD)),
+        ("/state", json!("revoked")),
+        ("/runtime_id", json!(START)),
+        ("/result/summary", json!("wrong")),
+    ] {
+        let mut f = finished();
+        *f.1.pointer_mut(key).unwrap() = val;
+        s.lock().unwrap().execution = Some(f);
+        expect(&app, M::PUT, &p, &h, command.clone(), 409).await;
+    }
+    for fields in [
+        json!({"sum":"42"}),
+        json!({"sum":42,"category":"other"}),
+        json!({}),
+    ] {
+        let mut f = finished();
+        f.1["result"]["output"]["values"] = fields.clone();
+        f.0["result"]["output"]["values"] = fields;
+        s.lock().unwrap().execution = Some(f);
+        expect(&app, M::PUT, &p, &h, command.clone(), 409).await;
+    }
+    let mut f = finished();
+    f.2["items"][2]["run_id"] = json!(RUN);
+    s.lock().unwrap().execution = Some(f);
+    expect(&app, M::PUT, &p, &h, command.clone(), 409).await;
+    // A missing event, including a retention gap, cannot prove event order.
+    s.lock().unwrap().event = Some(Value::Null);
+    expect(&app, M::PUT, &p, &h, command, 503).await;
+    let row = expect(
+        &other,
+        M::GET,
+        &p,
+        &proxy(FOUNDER, "account:read"),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(row["checks"], json!([]));
+    assert_eq!(row["revision"], 3);
+    assert_eq!(s.lock().unwrap().posts, 1);
+    app.store.db.drop().await.unwrap();
+}
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn backends_follow_empty_event_slice_and_distinguish_progress_review_and_returned_values() {
+    let (_n, _g, app, other, h, s, p) = setup().await;
+    expect(&app, M::PUT, &p, &h, edit(0, register()), 200).await;
+    expect(&app, M::PUT, &p, &h, confirm(1), 200).await;
+    s.lock().unwrap().second_page = true;
+    let (mut item, mut run, mut history) = finished();
+    item["revision"] = json!(6);
+    item["status"] = json!("working");
+    item["run_id"] = json!(JOB);
+    item["result"] = Value::Null;
+    run["state"] = json!("active");
+    run["result"] = Value::Null;
+    run["progress"] = json!({"percent":61,"message":"private"});
+    history["items"].as_array_mut().unwrap().truncate(2);
+    s.lock().unwrap().execution = Some((item, run, history));
+    let one = expect(&app, M::PUT, &p, &h, verify(3), 200).await;
+    let first = &one["checks"][0];
+    assert_eq!(first["status"], "working");
+    assert_eq!(first["progress"], 61);
+    assert!(first["checkedFields"].is_null() && first["submissionSequence"].is_null());
+    assert!(!one.to_string().contains("private"));
+    let (mut item, run, mut history) = finished();
+    item["revision"] = json!(7);
+    item["status"] = json!("in_review");
+    history["items"].as_array_mut().unwrap().truncate(3);
+    s.lock().unwrap().execution = Some((item, run, history));
+    let two = expect(&app, M::PUT, &p, &h, verify(4), 200).await;
+    assert_eq!(two["checks"][1]["status"], "in_review");
+    // Text-only core workers have no expected_values. Never label this a value check.
+    let (mut item, mut run, mut history) = finished();
+    item["expected_values"] = json!([]);
+    item["result"] = json!({"summary":"private"});
+    run["result"] = item["result"].clone();
+    run["spend_source"] = json!("reporter");
+    run["usage"]["spend_micros"] = json!(17);
+    history["items"].as_array_mut().unwrap().truncate(3);
+    history["items"][2]["change"] =
+        json!({"type":"moved","from":"working","cause":"submit","to":"completed"});
+    s.lock().unwrap().execution = Some((item, run, history));
+    let alt = login(&other, FOUNDER).await;
+    let mut concurrent = verify(5);
+    concurrent["requestId"] = json!(OTHER);
+    let (x, y) = futures_util::future::join(
+        call(&app, M::PUT, &p, h.clone(), verify(5)),
+        call(&other, M::PUT, &p, alt, concurrent),
+    )
+    .await;
+    let mut statuses = [x.0.as_u16(), y.0.as_u16()];
+    statuses.sort();
+    assert_eq!(statuses, [200, 409]);
+    let done = expect(&app, M::GET, &p, &h, Value::Null, 200).await;
+    assert_eq!(done["checks"].as_array().unwrap().len(), 3);
+    assert_eq!(&done["checks"][0], first);
+    assert_eq!(done["checks"][2]["checkedFields"], 0);
+    assert_eq!(done["checks"][2]["spendMicros"], 17);
+    assert_eq!(done["checks"][2]["status"], "completed");
+    assert!(!done.to_string().contains("private"));
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn backends_recover_queued_work_completed_immediately_after_a_lost_move_response() {
+    let (_n, _g, app, other, h, s, p) = setup().await;
+    let h2 = login(&other, FOUNDER).await;
+    let (mut item, mut run, history) = finished();
+    item["revision"] = json!(4);
+    item["expected_values"] = json!([]);
+    item["fence"] = json!(1);
+    run["fence"] = json!(1);
+    {
+        let mut state = s.lock().unwrap();
+        state.quick = true;
+        state.backlog = Some(
+            json!({"id":TICKET,"workspace_id":WS,"status":"queued","resources":[],"attempts":0,"revision":1}),
+        );
+        let mut old = run.clone();
+        old["runtime_id"] = json!(START);
+        state.execution = Some((item.clone(), old, history.clone()));
+    }
+    let ready = expect(&app, M::PUT, &p, &h, edit(0, register()), 200).await;
+    assert_eq!(ready["registration"]["state"], "ready");
+    let cmd = confirm(1);
+    let frozen = expect(&app, M::PUT, &p, &h, cmd.clone(), 200).await;
+    assert!(frozen["pending"].is_object());
+    let mut broken = history.clone();
+    broken["items"][0]["sequence"] = json!("0000000000000000002");
+    let mut late = history.clone();
+    late["items"][1]["sequence"] = json!("0000000000000000017");
+    for changes in [broken, late] {
+        s.lock().unwrap().execution = Some((item.clone(), run.clone(), changes));
+        let view = expect(&other, M::PUT, &p, &h2, cmd.clone(), 200).await;
+        assert_eq!(view, frozen);
+        assert!(companies::backends::dispatchable(&app, ISSUER, A, WS, PEER)
+            .await
+            .is_err());
+    }
+    s.lock().unwrap().execution = Some((item, run, history));
+    let restored = expect(&other, M::PUT, &p, &h2, cmd.clone(), 200).await;
+    let moved = &restored["moves"][0];
+    let repeat = expect(&app, M::PUT, &p, &h, cmd, 200).await;
+    app.store.db.drop().await.unwrap();
+    assert_eq!(s.lock().unwrap().posts, 1);
+    assert_eq!(repeat, restored);
+    assert!(restored["pending"].is_null());
+    assert_eq!(moved["before"]["work"], ready["registration"]["work"]);
+    assert_eq!(moved["work"][0]["arrival"]["runId"], JOB);
+    assert_eq!(
+        moved["work"][0]["arrival"]["moveSequence"],
+        "0000000000000000018"
+    );
+    assert_eq!(
+        moved["work"][0]["arrival"]["claimSequence"],
+        "0000000000000000019"
+    );
+    assert_eq!(
+        moved["work"][0]["arrival"]["submissionSequence"],
+        "0000000000000000020"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn backends_recover_post_move_first_claim_only_and_keep_old_pending_actions_blocked() {
+    for running in [true, false] {
+        let (_n, _g, app, _other, h, s, p) = setup().await;
+        let (mut item, mut run, mut history) = finished();
+        item["expected_values"] = json!([]);
+        item["fence"] = json!(1);
+        run["fence"] = json!(1);
+        let status = if running { "working" } else { "in_review" };
+        item["status"] = json!(status);
+        if running {
+            item["revision"] = json!(2);
+            item["run_id"] = json!(JOB);
+            item["result"] = Value::Null;
+            run["state"] = json!("active");
+            run["result"] = Value::Null;
+            history["items"].as_array_mut().unwrap().truncate(2);
+        } else {
+            item["revision"] = json!(3);
+            history["items"].as_array_mut().unwrap().truncate(3);
+        }
+        // An existing claim before move has no external-effects clearance.
+        s.lock().unwrap().backlog = Some(item.clone());
+        let rejected = expect(&app, M::PUT, &p, &h, edit(0, register()), 200).await;
+        assert_eq!(
+            rejected["registration"]["blockers"],
+            json!(["externalEffects"])
+        );
+        expect(&app, M::PUT, &p, &h, confirm(1), 409).await;
+        let mut wrong = run.clone();
+        wrong["fence"] = json!(2);
+        {
+            let mut state = s.lock().unwrap();
+            state.quick = true;
+            state.backlog = Some(
+                json!({"id":TICKET,"workspace_id":WS,"status":"queued","resources":[],"attempts":0,"revision":1}),
+            );
+            state.execution = Some((item.clone(), wrong, history.clone()));
+        }
+        expect(&app, M::PUT, &p, &h, edit(1, register()), 200).await;
+        let pending = expect(&app, M::PUT, &p, &h, confirm(2), 200).await;
+        assert!(pending["pending"].is_object());
+        s.lock().unwrap().execution = Some((item, run, history));
+        let after = expect(&app, M::PUT, &p, &h, confirm(2), 200).await;
+        assert_eq!(s.lock().unwrap().posts, 1);
+        app.store.db.drop().await.unwrap();
+        assert!(after["pending"].is_null());
+        assert_eq!(after["moves"][0]["work"][0]["arrival"]["status"], status);
+    }
 }

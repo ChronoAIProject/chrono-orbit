@@ -14,6 +14,9 @@ pub struct Command {
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 #[serde(tag = "kind", deny_unknown_fields, rename_all = "camelCase")]
 pub enum Change {
+    Market {
+        action: super::MarketAction,
+    },
     Template {
         action: TemplateAction,
     },
@@ -112,6 +115,8 @@ pub struct Operation {
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 pub struct Workspace {
     #[serde(default)]
+    pub market: super::MarketBook,
+    #[serde(default)]
     pub governance: super::governance::Governance,
     #[serde(default)]
     pub controls: super::ControlBook,
@@ -119,6 +124,8 @@ pub struct Workspace {
     pub strategy: Vec<super::PlanEdition>,
     #[serde(default)]
     pub journals: Vec<super::FiscalJournal>,
+    #[serde(default)]
+    pub settlements: Vec<super::SettlementBook>,
     #[serde(default)]
     pub templates: TemplateBook,
     #[serde(default)]
@@ -134,6 +141,7 @@ pub struct Workspace {
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BlueprintSnapshot {
+    market: super::MarketBook,
     templates: TemplateBook,
     workflows: FlowBook,
     revision: i64,
@@ -200,7 +208,7 @@ impl Workspace {
         }
     }
 
-    // verus-boundary b1aea40be95873157beb87c4a8f80be397730af8a94988ffcaf1b55f80f4ba70 Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
+    // verus-boundary 89bb605f99527d2b0f09ebaf22b0680e68e6c7d7899332b66fa3188d756076c9 Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
     pub fn apply(&mut self, author: &str, command: Command) -> Outcome<Receipt> {
         let revision = policy::next_revision(self.revision, command.expected_revision)
             .ok_or(Failure::Conflict("revision_conflict"))?;
@@ -212,6 +220,9 @@ impl Workspace {
         let imported = matches!(command.change, Change::Import { .. });
         self.templates.guard(&command.change)?;
         match command.change {
+            Change::Market { action } => {
+                self.market_change(author, action, &mut receipt, crate::identity::now())?
+            }
             Change::Template { action } => self.template_change(author, action, &mut receipt)?,
             Change::Flow { action } => {
                 self.workflows
@@ -450,7 +461,7 @@ impl Workspace {
         Ok(receipt)
     }
 
-    // verus-boundary dc7422bd44115d05056c8a2233c97a6ea02de693f22625f36149afe78637f41b Maps policy::open_plan to owned pending request ids, and policy::view_member to the rows and state counts.
+    // verus-boundary 95a5e35ceca122929be25493064d02c8289668c50ad9c768942b792cd2a06b3f Maps policy::open_plan to owned pending request ids, and policy::view_member to the rows and state counts.
     pub fn snapshot(self, author: &str) -> BlueprintSnapshot {
         let published = self.published();
         let mut views = Vec::new();
@@ -502,6 +513,7 @@ impl Workspace {
                 .map(|p| p.id)
                 .collect(),
             published: published.map(|v| v.revision),
+            market: self.market,
             workflows: self.workflows,
             templates: self.templates,
             versions: self.versions,

@@ -50,7 +50,63 @@ export type Instance = {
   record: RecordInput
   history: { revision: number; author: string; transition: string; state: string }[]
 }
+type MarketStamp = { revision: number; actor: string; at: number }
+type Purpose = 'marketing' | 'service'
+type Stage = 'nurture' | 'qualified' | 'handoff' | 'lost'
+type Assignment = { owner: string; due: number; evidence: string }
+type Channel = { purpose: Purpose; channel: string }
+export type MarketAction =
+  | ({ kind: 'capture'; customer: string; instance: string; segment: string; campaign: string | null } & Assignment)
+  | ({ kind: 'separate'; customer: string; target: string; instance: string } & Assignment)
+  | ({ kind: 'advance'; customer: string; stage: Stage } & Assignment)
+  | ({ kind: 'consent'; customer: string; evidence: string; until: number | null } & Channel)
+  | ({ kind: 'queue'; customer: string } & Channel)
+  | { kind: 'simulate'; customer: string; queued: number }
+  | { kind: 'measure'; from: number; until: number }
+
+export type MarketBook = {
+  customers: {
+    key: string
+    sources: (Assignment & { stamp: MarketStamp; instance: string; version: number; customer: string; segment: string; campaign: string | null })[]
+    steps: (Assignment & { stamp: MarketStamp; stage: Stage })[]
+    permissions: (Channel & { stamp: MarketStamp; evidence: string; until: number | null })[]
+    messages: (Channel & { stamp: MarketStamp; permission: number; status: 'queued' | 'suppressed' | 'simulated'; decision: MarketStamp | null })[]
+  }[]
+  corrections: { stamp: MarketStamp; customer: string; target: string; instance: string; evidence: string }[]
+  reports: { stamp: MarketStamp; from: number; until: number; cohort: string[]; converted: number; conversionBps: number | null
+    credits: { customer: string; qualification: number; campaign: string | null; basisPoints: number }[] }[]
+}
+
+export function marketAction(form: FormData): MarketAction {
+  const field = (name: string) => String(form.get(name) ?? '').trim()
+  const time = (name: string) => {
+    const seconds = Date.parse(field(name) + 'Z') / 1000
+    if (!Number.isSafeInteger(seconds) || seconds < 0) throw new BlueprintError('market_conflict', 422)
+    return seconds
+  }
+  const kind = field('kind')
+  const customer = field('customer')
+  const instance = field('instance')
+  const evidence = field('evidence')
+  const assignment = () => ({ owner: field('owner'), due: time('due'), evidence })
+  if (kind === 'measure') return { kind, from: time('from'), until: time('until') }
+  if (kind === 'capture') return { kind, customer, instance, ...assignment(), segment: field('segment'), campaign: field('campaign') || null }
+  if (kind === 'separate') return { kind, customer, instance, ...assignment(), target: field('target') }
+  const stage = field('stage')
+  if (kind === 'advance' && (stage === 'qualified' || stage === 'handoff' || stage === 'lost' || stage === 'nurture'))
+    return { kind, customer, stage, ...assignment() }
+  const purpose = field('purpose')
+  if (purpose === 'service' || purpose === 'marketing') {
+    const channel = field('channel')
+    if (kind === 'queue') return { kind, customer, purpose, channel }
+    if (kind === 'consent' || kind === 'withdraw')
+      return { kind: 'consent', customer, purpose, channel, evidence, until: kind === 'withdraw' ? null : time('until') }
+  }
+  throw new BlueprintError('market_conflict', 422)
+}
+
 export type Workspace = {
+  market: MarketBook
   templates: TemplateBook
   workflows: FlowBook
   revision: number
@@ -61,6 +117,7 @@ export type Workspace = {
   views: { key: string; counts: Record<string, number>; rows: { id: string; state: string; values: Record<string, unknown> }[] }[]
 }
 export type Change =
+  | { kind: 'market'; action: MarketAction }
   | { kind: 'flow'; action: FlowAction }
   | { kind: 'template'; action: TemplateAction }
   | { kind: 'requestPlan'; request: PlanRequest }
@@ -148,6 +205,8 @@ export function blueprintClient(subject: string, organization: string, signal: A
     return view
   }
   return {
+    settlement:(year:number)=>annual<SettlementView>('/settlements',year),
+    settle:(key:string,cmd:SettlementCommand)=>send<Receipt>('/settlements',cmd,key),
     accounting:(year:number)=>annual<AccountingView>('/accounting',year),
     journal:(key:string,cmd:JournalCommand)=>send<Receipt>('/accounting',cmd,key),
     strategy:(year:number)=>annual<StrategyView>('/strategy',year),
@@ -592,9 +651,13 @@ export type PlanEvaluation={
 export type PlanEdition={version:number;baseline:number;parent:number|null;edition:number;author:string;at:number;authority:DutyGrant[];plan:AnnualPlan;evaluation:PlanEvaluation}
 export type StrategyView=AnnualView&{versions:PlanEdition[]}
 
-export type JournalSettings={currency:string;basis:string;jurisdiction:string|null;centers:string[];taxBps:number;cash:string;receivable:string;liability:string;revenue:string;tax:string;loss:string}
+export type ChargeKind='supplier'|'expense'|'payroll'|'incentive'
+export type ChargeCodes={payable:string;supplier:string;reimbursement:string;wages:string;incentive:string;incentivePolicy:string;payrollPolicy:string}
+export type JournalSettings={charges?:ChargeCodes;currency:string;basis:string;jurisdiction:string|null;centers:string[];taxBps:number;cash:string;receivable:string;liability:string;revenue:string;tax:string;loss:string}
 type JournalStamp={revision:number;edition:number;subject:string;at:number;chain:DutyGrant[]}
 export type JournalEvent=
+ | {kind:'charge';field:string;currency:string;gross:number;category:ChargeKind;beneficiary:string;account:string;document:string;contract:string}
+ | {kind:'payout';charge:number;amount:number}
  | {kind:'sale';field:string;currency:string;gross:number;discount:number;numerator:number;denominator:number;periods:number;obligation:string;prepaid:boolean}
  | {kind:'deliver';sale:number}
  | {kind:'return'|'badDebt'|'collect';sale:number;amount:number}
@@ -612,4 +675,25 @@ export type AccountingView=AnnualView&{
   deferred:{sale:number;instance:string;currency:string;net:number;tax:number;recognized:number;remaining:number;cash:number;receivable:number;badDebt:number;returned:number;periods:number;fulfilled:number}[]
   trial:{account:string;debit:number;credit:number;vouchers:number[]}[]
   debit:number;credit:number;complianceVerified:boolean;externalEvidenceVerified:boolean
+}
+
+export type BankRoute='application'|'syntheticDebit'|'syntheticBounce'|'syntheticRefund'
+type StatementInput={order:number;account:string;party:string;amount:number;currency:string;reference:string;month:number}
+export type SettlementAction=
+ | {kind:'request';invoice:number;due:string;party:string;account:string;route:BankRoute}
+ | {kind:'approve';order:number;party:string;account:string;evidence:string}
+ | {kind:'send';order:number;party:string;account:string;month:number}
+ | {kind:'probe';order:number}
+ | {kind:'import';line:StatementInput}
+ | {kind:'apply';reference:string}
+export type SettlementCommand={year:number;expectedRevision:number;edition:number;action:SettlementAction}
+type PayOrder={
+ maker:JournalStamp;invoice:number;party:string;account:string;currency:string;inbound:boolean;route:BankRoute;due:string;amount:number
+ reviewRequired:boolean;review:{stamp:JournalStamp;evidence:string}|null
+ approval:{stamp:JournalStamp;evidence:string}|null;sent:JournalStamp|null;checked:JournalStamp|null
+}
+export type SettlementView=AnnualView&{
+ asOf:string;paymentsEnabled:boolean;unmatched:string[];differences:{reference:string;status:string}[]
+ book:{year:number;orders:PayOrder[];statements:{imported:JournalStamp;line:{data:StatementInput;kind:string;original:string|null};voucher:number|null}[]}
+ aging:{order:number;open:number;state:string;days:number;collection:boolean;expectedIn:number;expectedOut:number}[]
 }

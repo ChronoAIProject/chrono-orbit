@@ -361,6 +361,13 @@ async fn nyxid_discovery_describes_proxy_calls() {
     for api in [&doc, &full] {
         let schemas = &api["components"]["schemas"];
         for (action, field, count) in [
+            ("BackendAction", "runtimeId", 1),
+            ("BackendAction", "witnessId", 1),
+            ("BackendAction", "runId", 1),
+            ("BackendAction", "profileVersion", 1),
+            ("BackendAction", "sourceRevision", 1),
+            ("BackendAction", "workId", 1),
+            ("BackendAction", "movement", 1),
             ("StaffingAction", "agentId", 1),
             ("StaffingAction", "validUntil", 1),
             ("StaffingAction", "costMinor", 1),
