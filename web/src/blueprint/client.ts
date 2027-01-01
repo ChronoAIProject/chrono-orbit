@@ -144,6 +144,14 @@ export function blueprintClient(subject: string, organization: string, signal: A
   return {
     load: () => send<Workspace>(''),
     desk,
+    governance: async (at?:number) => {
+      const view = await send<GovernanceView>('/governance'+(at==null?'':'?at='+at))
+      if(!view.issuer || view.organizationId!==organization || view.subject!==subject || (at!=null && view.at!==at))
+        throw new BlueprintError('account_changed',409)
+      return view
+    },
+    govern: (key:string, expectedRevision:number, action:GovernanceAction) =>
+      send<Receipt>('/governance',{expectedRevision,action},key),
     commit: (op: Pending) => send<Receipt>('', op.body, op.key),
     reconcile: (key: string) => send<Receipt>('/operations/' + encodeURIComponent(key)),
     job: (id: number, wait = false) => send<{ job: { id: number; result: number | null } }>(
@@ -466,4 +474,55 @@ export function migrationPlan(data: Workspace, form: FormData): UpgradePlan {
     throw new BlueprintError('missing_instance', 422)
   })
   return { base, local, target, choices }
+}
+
+export type Procedure = {
+  weighted:boolean; numerator:number; denominator:number; quorum:number; noticeSeconds:number; countWindowSeconds:number; written:boolean; proxy:boolean; vetoClass:string|null
+}
+export type Charter = {
+  purpose:string; scope:string; jurisdiction:string; legalBasis:string; reviewer:string
+  holdings:{subject:string;class:string;units:number}[]
+  assemblies:{key:string;convener:string;seats:string[];procedure:Procedure}[]
+  articles:{key:string;text:string;source:string;owner:string;level:'statute'|'charter'|'department';action:string;limit:'delegable'|'reserved'|'qualified'|'prohibited';assembly:string|null}[]
+}
+type BallotChoice='yes'|'no'|'abstain'|'recuse'
+export type Proposal=
+  | {kind:'charter';document:Charter;effectiveAt:number}
+  | {kind:'issue';to:string;units:number}
+  | {kind:'transfer';from:string;to:string;units:number}
+  | {kind:'mandate';action:string;text:string;executor:string}
+export type GovernanceAction=
+  | {kind:'convene';base:number|null;opens:number;closes:number;written:boolean;proposal:Proposal}
+  | {kind:'review'|'report';motion:number;evidence:string}
+  | {kind:'vote';motion:number;principal:string;choice:BallotChoice}
+  | {kind:'delegate';motion:number;agent:string;until:number}
+  | {kind:'withdraw'|'conclude';motion:number}
+type Minute={actor:string;at:number;evidence:string}
+export type Motion={
+  id:number;base:number|null;author:string;at:number;opens:number;closes:number;written:boolean;assembly:string|null
+  proposal:Proposal;procedure:Procedure;electorate:{subject:string;weight:number;class:string|null}[]
+  proxies:{principal:string;agent:string;until:number}[];votes:{principal:string;actor:string;choice:BallotChoice;at:number}[]
+  review:Minute|null;withdrawnAt:number|null
+  outcome:{version:number;at:number;count:{yes:number;no:number;eligible:number;participants:number;passed:boolean;veto:boolean}
+    task:{id:number;executor:string;report:Minute|null;signatureVerified:boolean}|null}|null
+}
+export type GovernanceView={
+  subject:string;issuer:string;organizationId:string;creator:boolean;at:number;active:number|null;revision:number
+  book:{motions:Motion[];editions:{version:number;motion:number;publishedAt:number;effectiveAt:number;charter:Charter}[]}
+}
+
+export function foundingTerms(model:'sole'|'partners'|'board',people:string[],reviewer:string): Charter {
+  const seats=people.slice(0,model==='sole'?1:model==='partners'?2:3)
+  const owner=seats[0]
+  const procedure={weighted:model!=='board',numerator:model==='sole'?1:2,denominator:model==='sole'?1:3,
+    quorum:model==='sole'?1:2,noticeSeconds:0,countWindowSeconds:86400,written:true,proxy:model!=='sole',vetoClass:null}
+  return {
+    purpose:'',scope:'',jurisdiction:'',legalBasis:'',reviewer,
+    holdings:seats.map((subject,i)=>({subject,class:'ordinary',units:seats.length===1?100:seats.length===2?50:[60,30,10][i]})),
+    assemblies:[{key:model,convener:owner,seats,procedure}],
+    articles:[
+      {key:'signature',text:'',source:'',owner:reviewer,level:'statute',action:'sign',limit:'qualified',assembly:null},
+      ...['amend','issue','transfer','publish'].map(action=>({key:action,text:'',source:'',owner,level:'charter' as const,action,limit:'reserved' as const,assembly:model}))
+    ]
+  }
 }

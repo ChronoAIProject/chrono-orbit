@@ -263,3 +263,69 @@ verify.blueprint 覆盖 effect_intent、effect_claim、effect_fence、effect_sen
 | #39.5 | openchrono:verify、openchrono:ship-change | 从 NyxID OpenAPI 发现 getOrbitDesk，真实 MongoDB 副本集与合成身份比对双端同一响应。打包网页回放三种角色与 404 清屏。真实身份、Guild、生产和落地仍待核 |
 
 verify.blueprint 覆盖 desk_design、desk_access、agenda_resolution、agenda_job、agenda_escalate 和 agenda_close。成员身份、时钟、历史记录映射、存储与服务端核验是外部前提。旧工作区缺 desk 时按空台账读取。
+
+### 在授权测试环境执行合成简报（#70）
+
+公司管理员先通过流程创建一张 Guild 待办。真实执行器是本机 Codex CLI，沿用操作者本机登录。Guild Runner 1.0.0 的 stream-json 消息格式沿用程序设置中的 `claude` 接口。没有调用 Claude，也没有把这次试验算作 Guild 原生 Codex app-server 验收。
+
+```text
+Orbit 待派步骤 -> 组织所有的 Guild 工作区 -> 本人核对 backlog 原件
+      |                                          |
+      |                            本机独立目录的 pin.json
+      v                                          v
+Guild 领工 -> 当前工单和运行代次 -> brief.sh 核对 -> 本机 Codex 仅生成合成简报
+      |    身份或内容不符 -> 拒绝生成          |       |
+      |    运行中断 -> 保留原目录待查          |       v
+      |                                      |   原文和词元回执
+      +--- 同工单、前一次提交、退改意见一致 <---+       |
+      |                                              v
+第二次提交 -> 独立评审 -> Orbit 对账 -> 另行确认客户验收、渠道和实际费用
+```
+
+- **openchrono:architect**　每张工单一个独占的本地目录。先启用专属测试 Runner 并核对可领工人员。只在没有旁单、只读、无仓库、无技能和关闭 personal_settings 的合成环境使用。把 `programs.claude` 指向本仓 `infra/local/brief.sh` 的绝对路径，设置 `ORBIT_BRIEF_DIR` 为这个目录的绝对路径。测试程序不会接受评审请求，独立受理人按 Guild 正式转交规则处理。
+- **openchrono:implement**　启动待办前从 Guild 读回 `id,workspace_id,department_id,status,goal,acceptance_criteria,input,extensions`，核对与 Orbit 已选择的合成稿相符后存为 `pin.json`。输入必须含字符串 `fields.synthetic="true"` 和 `fields.brief`。每次只向模型传入标题要求、一个验收条件、合成素材及已核对的上版与意见。消息和 MCP 参数不进模型。评审有实际修改要求时，先在同目录的 `feedback.txt` 记录该意见，再由独立本人按原工单提交退改。
+- **openchrono:verify**　运行登记的 `test.brief-executor`，用替身检查首稿、同运行重放、他单、评审错配、中断和工具调用。实机分别核对目录 1 和 2 的 work.json、events.jsonl 与 result.json，对齐 Guild 持有人、运行、用量及评审原件。没有账单时保持费用待核。模型只提供稿件，不能批准、发布、支付或解除原有授权条件。
+
+## 创办协议、改章与表决（#40、#41）
+
+最小反例是 60 份权益的持有人提议把门槛从三分之二改到三分之一。若先套用新规则，他能单方面让自己的改章通过。这里在召集时冻结当时有效的机构、投票人、门槛和议案。60 票不足，60 加 10 才达到原门槛。公布于第 144 秒而生效于第 150 秒的版本，在第 149 秒查询仍返回旧版。
+
+```text
+公司成员 -> /zh/blueprint?organization=<UUID>&governance=1
+         -> 同一公司 /blueprint/governance
+            GET getOrbitGovernance 可传 at（Unix 秒）
+                -> 使用当前权限读台账，active 指向指定日期有效的版本
+            POST commitOrbitGovernance 携 Idempotency-Key、expectedRevision 和 action
+                -> 创建人原件 + 创办协议 -> 全部权益人直接同意 + 独立审查
+                -> 已有章程 -> 适用条款 -> 机构 -> 召集人
+                   + 禁止、未指明机构或须适格判断 -> 不受理执行
+                   + convene -> 议案编号、原制度版本和记录日票权快照
+                       -> review / delegate / vote / withdraw
+                       -> conclude -> 失败记票，无执行任务
+                                   -> 通过记票，保留原议案和一份执行任务
+                                      + 资本或章程变更 -> 追加制度版本
+                                      + report -> 登记指定执行人的报告，签署仍未核
+```
+
+初始授权取自建司模块 companyOpenings 中签发方、组织、主体和 created 同时匹配的原件。对应公开合同是 getCompanyOpening。仅绑定已有公司、管理员身份、待确认的创建请求或蓝图中的角色名均不能发起创办协议。仍须通过公司模块对当前个人和组织成员资格的核对。访客无权访问。有席位、权益、召集或审查职责的人可查治理台账。其他受托人和执行人只读相关议案及关联版本。初创文书尚未生效时，按明确列名的当事人开放。当前实现依赖联合环境中建司模块写入原件，独立树只读该集合。
+
+同一份数据模型提供独资、合伙、董事会起点，网页允许编辑条款、机构及规则的 JSON。条款包括原文、来源、责任人、层级和适用动作。法定、章程、部门依次收窄权限，低层不能扩大权限或替换有权机构。qualified 保留给适格判断，prohibited 禁止，delegable 与 reserved 都要走指定机构。没有实现对外授权。改章不能删除原法定约束、替换审查人、改辖区或改持股。初版与改章需要指定的独立成员提交依据，系统只核对身份与引用。未知辖区、缺依据、缺审查不自动通过。未接辖区法规库、职业资格或签署服务，内部审查不构成法律意见。
+
+表决从 opens 起到 closes 前，时间均由服务端核对。opens 为 0 表示立即。机构的通知期、书面许可、法定人数、人数或权益计票、类别否决、分数门槛及唱票时限随版本冻结。创办协议要求全体直接同意，截止后唱票窗口为一天。后续按原制度的 countWindowSeconds 执行。全部表态后可提前唱票。弃权计入到场，回避移出分母和到场人数，法定人数保持原数。一致同意要求全体明确同意。每个主体和代理人限一票，代理有期限且不能代理回避，受派执行人不得批准自己的事项。撤回后另立新案，原票不转移。改章公布时，旧制度下未决事项须重新提案。发行给已有持有人，转让限同类且转出人本人同意并保有正份额。暂不支持退出、新增持有人、跨类别转换或自动变更 NyxID。
+
+参照 [FRC 2024](https://www.frc.org.uk/library/standards-codes-policy/corporate-governance/uk-corporate-governance-code/) 对宗旨和职责的区分、[COSO](https://www.coso.org/internal-control) 对内部控制的说明和 [DMN 1.5](https://www.omg.org/spec/DMN/1.5/) 对决策建模的表达。实际权利取自公司原件。沿用 #16 版本台账和 #37 代理期限判断。对照 chrono-kameo-es 订单演练的受理、持久化与回执恢复，治理与蓝图共用租户的多数派条件写入，命令结果与执行任务同写。失去响应后相同主体用原键同参重送。网页在本次页面存活期间保留重送数据。旧文档缺 governance 时按空台账读取，启用前需要全部写入副本识别新字段。治理数据不进入管理员蓝图快照。
+
+| 验收 | 技能与方法 | 可核对证据与缺口 |
+| --- | --- | --- |
+| #40.1 | prd-development、app-frameworks、openchrono:architect | foundingTerms 和 missing_law_lower_override 对照三类席位、权益、创办合意。数据库双端只实测单持有人和独立审查人 |
+| #40.2 | openchrono:interrogate、openchrono:implement | no_implicit_jurisdiction 和 amendment_cannot_erase 验证辖区未知、需适格判断、缺条款、伪装动作和移除法定限制 |
+| #40.3 | openchrono:verify | missing_law_lower_override 返回 articles/0 与 articles/5 两端位置。逐条核对相同动作的上层限制 |
+| #40.4 | openchrono:implement、openchrono:verify | old_amendment_rules 检查旧门槛、有效日期和历史不变。独立审查、创办全体直接表决与原件分离 |
+| #40.5 | openchrono:verify、openchrono:ship-change | blueprint_governance_routes 从服务发现进入双端，验证 pending 和无创建依据拒绝、越权、过期、跨组织。缺真实 NyxID 多主体、资格核证及生产证据 |
+| #41.1 | app-frameworks、openchrono:architect | issuance_dilution_and_transfer 对比记录日 60/30/10、增资后 60/30/30、转让后 50/40/30。拒绝超额，保留原快照 |
+| #41.2 | openchrono:interrogate、openchrono:verify | threshold_recusal 和 headcount_tie 对照 60 失败、70 通过、90 遭类别否决、回避、平票、法定数、一致及书面规则 |
+| #41.3 | openchrono:implement、openchrono:verify | withdrawal_deadline 与 threshold_recusal 检查重投、代理到期边界、回避、撤案与改稿 |
+| #41.4 | openchrono:implement、openchrono:verify | 双端竞争同一唱票键，读取同一任务与一份内部报告。重复执行、代报和越权被拒，外部签署无凭证保持未核 |
+| #41.5 | openchrono:verify、openchrono:ship-change | 合成身份加真实 MongoDB，双端同时间读回逐字段一致。Chrome 回放内部报告，真实多机构、多主体、外部执行与生产仍缺原件 |
+
+verify.blueprint 中 #40 使用 governance_access、constitution_authority、charter_terms、assembly_rule、constitutional_limit、statute_preserved、valid_edition。#41 使用 notice_period、proxy_grant、approval_actor、ballot_open、voter_eligible、assembly_pass、voting_threshold、motion_current、resolution_ready、governance_count_time、capital_update 和 report_once。乘积按无溢出的整数交叉相乘。投票聚合、条款与身份证据映射、MongoDB、服务端时间和外部资格均需分别验证。

@@ -2,6 +2,7 @@
 //! grants no credentials. Guild identity and current readiness are checked separately.
 use super::*;
 mod duty;
+mod performance;
 use crate::{guild::Guild, staffing_policy as policy};
 use axum::extract::{rejection::JsonRejection, Query};
 pub(super) use duty::service_access;
@@ -58,6 +59,9 @@ struct JobDescription {
     rename_all_fields = "camelCase"
 )]
 enum StaffingAction {
+    Performance {
+        order: performance::ReviewOrder,
+    },
     Duty {
         order: duty::DutyOrder,
     },
@@ -148,6 +152,8 @@ struct Appointment {
 #[derive(Serialize, Deserialize, Default, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct StaffBook {
+    #[serde(default)]
+    performance: performance::Performance,
     #[serde(default)]
     duty: duty::DutyBook,
     revision: i64,
@@ -412,7 +418,45 @@ impl Staff<'_> {
         }
         Ok(Some(employee.revision()?))
     }
-    // verus-boundary 3f3e1cad2c38618101bc42a11362827bda5c7c2f4101c3d8ed334af6221c4723 Interpret one admin command. The bounded arithmetic trial has no data, service, key or execution interface.
+    // verus-boundary 5becc59cc51f3abe89f5054593332f7fadd62aa3a4ffb84d06db3dd2aa3b6cbc Apply the exact same identity, qualification, budget, scope and vacancy checks to direct hires, promotions and successors. Onboarding remains a separate decision.
+    async fn hire(
+        &self,
+        book: &mut StaffBook,
+        trial: &str,
+        share: u32,
+        cost_minor: i64,
+        receipt: &mut StaffingReceipt,
+    ) -> Result<()> {
+        let at = receipt.at;
+        let id = &receipt.request_id;
+        let t = book.trials.iter().find(|t| t.id == trial).ok_or(CHANGED)?;
+        let p = book.position(&t.position)?;
+        book.vacancy(p, t, share, cost_minor, at)?;
+        let roster = self.roster(p).await?;
+        receipt.guild_revision = Some(
+            self.worker(p, &roster, &t.agent_id, false)
+                .await?
+                .ok_or(WAIT)?,
+        );
+        if t.valid_until <= identity::now() as i64 {
+            return Err(CHANGED);
+        }
+        book.appointments.push(Appointment {
+            id: id.clone(),
+            position: t.position.clone(),
+            trial: t.id.clone(),
+            agent_id: t.agent_id.clone(),
+            share,
+            cost_minor,
+            from: at,
+            until: None,
+            valid_until: t.valid_until,
+            onboarded_at: None,
+        });
+
+        Ok(())
+    }
+    // verus-boundary 38849b170f52357dfdf324b38395eaf76c63e12c39d6f961116f0f5a8f6827aa Interpret one admin command. The bounded arithmetic trial has no data, service, key or execution interface.
     async fn change(
         &self,
         book: &mut StaffBook,
@@ -428,6 +472,24 @@ impl Staff<'_> {
             guild_revision: None,
         };
         match &input.change {
+            StaffingAction::Performance {
+                order:
+                    performance::ReviewOrder::Appoint {
+                        nomination,
+                        share,
+                        cost_minor,
+                    },
+            } => {
+                let performance::ReviewOrder::Nominate { result, trial, .. } =
+                    book.review_order(nomination)?
+                else {
+                    return Err(CHANGED);
+                };
+                book.nominee(result, trial, at)?;
+                self.hire(book, &trial.clone(), *share, *cost_minor, &mut receipt)
+                    .await?;
+            }
+            StaffingAction::Performance { order } => book.review(order, input, at)?,
             StaffingAction::Duty { order } => book.duty_change(order, self.account, id, at)?,
             StaffingAction::Approve { position: job } => {
                 validate(job)?;
@@ -510,30 +572,8 @@ impl Staff<'_> {
                 share,
                 cost_minor,
             } => {
-                let t = book.trials.iter().find(|t| &t.id == trial).ok_or(CHANGED)?;
-                let p = book.position(&t.position)?;
-                book.vacancy(p, t, *share, *cost_minor, at)?;
-                let roster = self.roster(p).await?;
-                receipt.guild_revision = Some(
-                    self.worker(p, &roster, &t.agent_id, false)
-                        .await?
-                        .ok_or(WAIT)?,
-                );
-                if t.valid_until <= identity::now() as i64 {
-                    return Err(CHANGED);
-                }
-                book.appointments.push(Appointment {
-                    id: id.clone(),
-                    position: t.position.clone(),
-                    trial: t.id.clone(),
-                    agent_id: t.agent_id.clone(),
-                    share: *share,
-                    cost_minor: *cost_minor,
-                    from: at,
-                    until: None,
-                    valid_until: t.valid_until,
-                    onboarded_at: None,
-                });
+                self.hire(book, trial, *share, *cost_minor, &mut receipt)
+                    .await?;
             }
             StaffingAction::Onboard { appointment } => {
                 let a = book
@@ -680,6 +720,14 @@ impl Staff<'_> {
 #[openapi(
     paths(read, update, route, duty::audit),
     components(schemas(
+        performance::ReviewOrder,
+        performance::Performance,
+        performance::Period,
+        performance::Weights,
+        performance::WorkSample,
+        performance::Evaluation,
+        performance::Incentive,
+        performance::Training,
         duty::DutyOrder,
         duty::HandoverAudit,
         duty::DutyBook,
@@ -750,7 +798,9 @@ async fn read(
     }))
 }
 
-/// Manage staffing, shifts and handovers. stopOffers requires the current personal administrator,
+/// Record staffing, manual performance evidence, shifts and handovers. Performance points are
+/// non-monetary. A nominee must separately qualify for a new appointment and onboarding.
+/// stopOffers requires the current personal administrator,
 /// a full exit case and the live guildRevision from the handover audit. Repeat the original
 /// command to reconcile a lost response. Disabling offers does not terminate running work.
 /// Requires current company administration. Live Guild operations also require a personal grant.

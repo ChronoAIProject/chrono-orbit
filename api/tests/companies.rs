@@ -14,6 +14,8 @@ mod employee_keys;
 mod employee_profiles;
 #[path = "launch.rs"]
 mod launch;
+#[path = "performance.rs"]
+mod performance;
 #[path = "staffing.rs"]
 mod staffing;
 use axum::extract::Path;
@@ -115,6 +117,7 @@ fn input() -> Value {
 
 #[derive(Default)]
 struct Authority {
+    peer_admin: bool,
     employee: employee_keys::Fixture,
     ambiguous_service: bool,
     creation: Option<StatusCode>,
@@ -225,6 +228,7 @@ async fn authority(state: Arc<Mutex<Authority>>) -> MockServer {
                 let role = match (user.as_str(), org.as_str()) {
                     (FOUNDER, A | B) => "admin",
                     (FOUNDER, C) => "member",
+                    (GUEST, A) if state.peer_admin => "admin",
                     (GUEST, A) => "viewer",
                     (_, OUTSIDE) => return StatusCode::NOT_FOUND.into_response(),
                     _ => return StatusCode::FORBIDDEN.into_response(),

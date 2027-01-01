@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, workflowExample, workflowStart, sourceRevision, migrationPlan, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
+import { foundingTerms, blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, workflowExample, workflowStart, sourceRevision, migrationPlan, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
 import type { Pending, Version, Workspace } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
 
@@ -321,4 +321,47 @@ test('an absent optional route requires a fresh desk read, and secondary denials
   })
   assert.deepEqual(await session.desk(),viewer)
   for(status of [401,403,409,503])await assert.rejects(session.desk(),/denied/)
+})
+
+test('one editable charter model varies seats, rules and holdings without borrowing current admin rights',()=>{
+  const people=['a','b','c']
+  const templates=(['sole','partners','board'] as const).map(model=>foundingTerms(model,people,'r'))
+  assert.deepEqual(templates.map(c=>c.assemblies[0].seats.length),[1,2,3])
+  assert.deepEqual(templates.map(c=>c.assemblies[0].procedure.weighted),[true,true,false])
+  assert.deepEqual(templates.map(c=>c.holdings.reduce((n,h)=>n+h.units,0)),[100,100,100])
+  for(const doc of templates){
+    assert.equal(doc.legalBasis,'')
+    assert.equal(doc.articles.find(c=>c.action==='amend')?.limit,'reserved')
+    assert.equal(doc.articles.find(c=>c.action==='sign')?.assembly,null)
+    assert.equal(doc.assemblies[0].seats.includes(doc.reviewer),false)
+  }
+})
+
+test('governance recovers a dropped response by exact motion, revision and original key and rejects unrelated history',async()=>{
+  const sent:string[]=[]
+  const snapshot={issuer:'trusted',subject:'self',organizationId:'company',revision:9,active:4,at:100}
+  let view=snapshot
+  const client=blueprintClient('self','company',new AbortController().signal,async(url,init)=>{
+    assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'),'self')
+    assert.equal(init?.cache,'no-store')
+    if(init?.method==='GET'){
+      assert.equal(url,'/api/v1/companies/company/blueprint/governance?at=100')
+      return Response.json(view)
+    }
+    assert.equal(url,'/api/v1/companies/company/blueprint/governance')
+    assert.equal(new Headers(init?.headers).get('Idempotency-Key'),'same')
+    sent.push(String(init?.body))
+    if(sent.length===1)throw Error('lost')
+    return Response.json({version:7,revision:9,instance:null})
+  },false)
+  const vote=()=>client.govern('same',8,{kind:'vote',motion:7,principal:'self',choice:'yes'})
+  await assert.rejects(vote(),/lost/)
+  assert.equal((await vote()).revision,9)
+  assert.equal(sent[0],sent[1])
+  assert.deepEqual(JSON.parse(sent[0]),{expectedRevision:8,action:{kind:'vote',motion:7,principal:'self',choice:'yes'}})
+  assert.deepEqual(await client.governance(100),snapshot)
+  for(const change of [{subject:'other'},{organizationId:'other'},{at:101}]){
+    view={...snapshot,...change}
+    await assert.rejects(client.governance(100),/account_changed/)
+  }
 })

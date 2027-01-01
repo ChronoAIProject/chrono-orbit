@@ -1,4 +1,5 @@
 use super::*;
+use crate::blueprint::governance_tests::{document, R as REVIEWER};
 use crate::blueprint::tests::{graph, scenario};
 use axum::extract::Path;
 
@@ -56,9 +57,14 @@ async fn bound(
     let role = Arc::new(Mutex::new("admin"));
     let calls: Calls = Arc::default();
     let observed = calls.clone();
+    let reviewer_grant = grant(ISSUER, REVIEWER);
+    let reviewer_header = format!("Bearer {reviewer_grant}");
     let provider = MockServer::start(Router::new()
         .route("/keys", get(jwks))
-        .route("/oauth/userinfo", get(|| async { Json(json!({"sub":ACCOUNT})) }))
+        .route("/oauth/userinfo", get(move |h:HeaderMap|{
+            let reviewer=h.get("authorization").is_some_and(|v|v==reviewer_header.as_str());
+            async move {Json(json!({"sub":if reviewer{REVIEWER}else{ACCOUNT}}))}
+        }))
         .route("/api/v1/users/me", get(|| async {
             Json(json!({"id":ACCOUNT,"user_type":"person","is_active":true,
                 "email":"synthetic@example.test","email_verified":true,"mfa_enabled":true,"has_password":false,
@@ -80,10 +86,10 @@ async fn bound(
                     } else { *current }
                 };
                 async move {
-                    if org != ORG || subject != ACCOUNT {
+                    if org != ORG || (subject != ACCOUNT && subject != REVIEWER) {
                         return StatusCode::NOT_FOUND.into_response();
                     }
-                    Json(json!({"membership_id":"m","user_id":ACCOUNT,"role":role,"revoked_at":null,
+                    Json(json!({"membership_id":"m","user_id":subject,"role":if subject==REVIEWER{"member"}else{role},"revoked_at":null,
                         "scope_source":"role","allowed_service_ids":null,"effective_allowed_service_ids":[],
                         "created_at":"then"})).into_response()
                 }
@@ -155,6 +161,17 @@ async fn bound(
         .await
         .unwrap();
 
+    app.store
+        .grants()
+        .await
+        .unwrap()
+        .insert_one(doc! {
+            "_id":"review","subject":REVIEWER,
+            "ciphertext":config.seal(&format!("grant:{REVIEWER}:review"),reviewer_grant,expires),
+            "expiresAt":DateTime::from_millis(expires as i64*1000)
+        })
+        .await
+        .unwrap();
     let browser_headers = || browser(&app, ACCOUNT, Some("g".into()));
     let binding = format!("/api/v1/companies/{ORG}/bindings/80000000-0000-4000-8000-000000000005");
     expect(
@@ -1222,5 +1239,209 @@ async fn blueprint_desk_rebuilds_from_current_role_and_hides_admin_data() {
     assert_eq!(rebuilt["panels"], json!(["board", "inbox"]));
     assert_eq!(old["activities"], rebuilt["activities"]);
     println!("desk rebuild {rebuilt}");
+    app.store.db.drop().await.unwrap()
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_governance_routes_require_created_person_and_separate_reviewer() {
+    let (app, _provider, role, _, _, _) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let admin = || browser(&app, ACCOUNT, Some("g".into()));
+    let reviewer = || browser(&app, REVIEWER, Some("review".into()));
+    let api = expect(
+        &app,
+        M::GET,
+        "/api/nyxid/openapi.json",
+        &HeaderMap::new(),
+        Value::Null,
+        200,
+    )
+    .await;
+    let (route, methods) = api["paths"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, entry)| entry["get"]["operationId"] == "getOrbitGovernance")
+        .unwrap();
+    assert_eq!(methods["post"]["operationId"], "commitOrbitGovernance");
+    let path = route.replace("{organization}", ORG);
+    let cmd = |revision: i64, action: Value| json!({"expectedRevision":revision,"action":action});
+    let start = cmd(
+        0,
+        json!({"kind":"convene","base":null,"opens":0,"closes":now()+300,"written":true,"proposal":{"kind":"charter","document":document(1),"effectiveAt":0}}),
+    );
+    for h in [proxy(), admin()] {
+        expect(&app, M::GET, &path, &h, Value::Null, 403).await;
+    }
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(admin(), "open"),
+        start.clone(),
+        403,
+    )
+    .await;
+    let openings = app.store.durable_collection("companyOpenings");
+    openings.insert_one(doc!{"issuer":ISSUER,"subject":ACCOUNT,"organizationId":ORG,"state":"pending","requestId":OTHER}).await.unwrap();
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(proxy(), "open"),
+        start.clone(),
+        403,
+    )
+    .await;
+    openings
+        .update_one(doc! {"requestId":OTHER}, doc! {"$set":{"state":"created"}})
+        .await
+        .unwrap();
+    let opened = expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(proxy(), "open"),
+        start.clone(),
+        200,
+    )
+    .await;
+    assert_eq!(
+        opened,
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &keyed(admin(), "open"),
+            start.clone(),
+            200
+        )
+        .await
+    );
+    let vote = cmd(
+        1,
+        json!({"kind":"vote","motion":1,"principal":ACCOUNT,"choice":"yes"}),
+    );
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(reviewer(), "impersonate"),
+        vote.clone(),
+        409,
+    )
+    .await;
+    *role.lock().unwrap() = "member";
+    let answer = expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(admin(), "vote"),
+        vote.clone(),
+        200,
+    )
+    .await;
+    assert_eq!(
+        answer,
+        expect(&app, M::POST, &path, &keyed(proxy(), "vote"), vote, 200).await
+    );
+    let review = cmd(
+        2,
+        json!({"kind":"review","motion":1,"evidence":"Synthetic jurisdiction review"}),
+    );
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(proxy(), "review"),
+        review.clone(),
+        409,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(reviewer(), "review"),
+        review,
+        200,
+    )
+    .await;
+    let conclude = cmd(3, json!({"kind":"conclude","motion":1}));
+    let (left, right) = tokio::join!(
+        call(
+            &app,
+            M::POST,
+            &path,
+            keyed(admin(), "conclude"),
+            conclude.clone()
+        ),
+        call(
+            &app,
+            M::POST,
+            &path,
+            keyed(proxy(), "conclude"),
+            conclude.clone()
+        )
+    );
+    assert_eq!(left.0, 200);
+    assert_eq!(right.0, 200);
+    assert_eq!(left.2, right.2);
+    let report = cmd(
+        4,
+        json!({"kind":"report","motion":1,"evidence":"internal only"}),
+    );
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(proxy(), "report"),
+        report.clone(),
+        200,
+    )
+    .await;
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(admin(), "conclude"),
+        report,
+        409,
+    )
+    .await;
+    let historical = format!("{path}?at=1");
+    assert!(
+        expect(&app, M::GET, &historical, &admin(), Value::Null, 200).await["active"].is_null()
+    );
+    let fixed = format!("{path}?at={}", now());
+    let current = expect(&app, M::GET, &fixed, &proxy(), Value::Null, 200).await;
+    assert_eq!(
+        current,
+        expect(&app, M::GET, &fixed, &admin(), Value::Null, 200).await
+    );
+    assert_eq!(current["active"], 4);
+    assert_eq!(current["book"]["motions"].as_array().unwrap().len(), 1);
+    let task = &current["book"]["motions"][0]["outcome"]["task"];
+    assert_eq!(task["signatureVerified"], false);
+    assert_eq!(task["report"]["actor"], ACCOUNT);
+    println!("governance channels {current}");
+    *role.lock().unwrap() = "viewer";
+    for h in [admin(), proxy()] {
+        expect(&app, M::GET, &path, &h, Value::Null, 403).await;
+    }
+    for h in [admin(), proxy()] {
+        expect(
+            &app,
+            M::GET,
+            &path.replace(ORG, OTHER),
+            &h,
+            Value::Null,
+            404,
+        )
+        .await;
+    }
+    for h in [HeaderMap::new(), proxy_until(now() - 120)] {
+        expect(&app, M::GET, &path, &h, Value::Null, 401).await;
+    }
     app.store.db.drop().await.unwrap()
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { BriefcaseBusiness, ChevronDown } from 'lucide-react'
+import { PerformancePanel } from './PerformancePanel'
 import { DutyPanel } from './DutyPanel'
 import { CompanyError } from './companies'
 import type { CompanyDetail } from './companies'
@@ -166,8 +167,12 @@ export function StaffingPanel({ company, t, reload }: Props) {
         <summary>{t.dutyTitle}</summary>
         <DutyPanel key={view.workspaceId} company={company} view={view} t={t} save={save} reload={reload} replay={input => void run(input)} />
       </details>
+      <details className="perf-details">
+        <summary>{t.perfTitle}</summary>
+        <PerformancePanel key={jobId} view={view} jobId={jobId} t={t} save={save} />
+      </details>
       <details><summary>{t.staffHistory}</summary>{view.history.map(({ input, receipt }) => <p key={receipt.requestId}>
-        #{receipt.revision} · {date(receipt.at)} · {input.change.kind === 'duty' ? input.change.order.kind : input.change.kind} · <code>{input.subject}</code> · <code>{receipt.requestId}</code>
+        #{receipt.revision} · {date(receipt.at)} · {input.change.kind === 'duty' || input.change.kind === 'performance' ? input.change.order.kind : input.change.kind} · <code>{input.subject}</code> · <code>{receipt.requestId}</code>
       </p>)}</details>
     </fieldset>}
   </details>

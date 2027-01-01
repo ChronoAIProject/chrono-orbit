@@ -1,9 +1,15 @@
 mod decision;
 use decision::*;
+mod ballot;
 #[cfg(test)]
 #[path = "../../tests/blueprint_decisions.rs"]
 pub(crate) mod decision_tests;
+mod governance;
+use governance::*;
 mod desk;
+#[cfg(test)]
+#[path = "../../tests/blueprint_governance.rs"]
+pub(crate) mod governance_tests;
 use desk::*;
 #[cfg(test)]
 #[path = "../../tests/blueprint_desk.rs"]
@@ -104,12 +110,16 @@ impl IntoResponse for Failure {
     }
 }
 
-// verus-boundary 84f5cd5820c1e8d596a447f1f11393a54ea3ed093023b04137b8df0b1429ca11 mechanical: mounts the eight Axum operations with their request body limit.
+// verus-boundary 5931736420383c7d2fc347dafc0d51d091d1e7c7ba245d9b249bd5a164959e5c mechanical: mounts the ten Axum operations with their request body limit.
 pub fn routes() -> Router<App> {
     Router::new()
         .route(
             "/api/v1/companies/{organization}/blueprint",
             get(read).post(commit),
+        )
+        .route(
+            "/api/v1/companies/{organization}/blueprint/governance",
+            get(governance_read).post(governance_write),
         )
         .route(
             "/api/v1/companies/{organization}/blueprint/desk",
@@ -235,26 +245,10 @@ async fn read_desk(
     Ok(Json(view))
 }
 
-/// Commit one revision as administrator. Proxy calls require personal account:read delegation.
-#[utoipa::path(post, path="/api/v1/companies/{organization}/blueprint", operation_id="commitOrbitBlueprint",
-    params(("organization"=String, Path, description="NyxID organization UUID"),("Idempotency-Key"=String, Header, description="Stable key for the same command and actor")),
-    security(("NyxIDProxy"=[]), ("BrowserSession"=[])), request_body=Command,
-    responses((status=200,description="Committed revision or original receipt",body=Receipt),
-        (status=401,description="Sign in required"),(status=403,description="Administrator required"),(status=404,description="Company or version unavailable"),
-        (status=409,description="Revision or key conflict"),(status=422,description="Invalid input with JSON pointers"),(status=503,description="Reconcile by original key")))]
-// verus-boundary 963385cf28377c08e974617e718284128f8e4d5fbc91ed6389b624d7da48a102 Reads the idempotency header for policy::operation_key and forwards the typed command after company authorization.
-async fn commit(
-    State(a): State<App>,
-    Path(org): Path<String>,
-    h: HeaderMap,
-    bytes: Bytes,
-) -> Outcome<Json<Receipt>> {
-    let member = companies::authorize(&a, &h, &Method::POST, &org, CompanyAction::Manage)
-        .await
-        .map_err(Failure::Auth)?;
+// verus-boundary 4771ffaa4d6ed16b67904b08fdd5a6319ab4b0d83b9a7daf26493d590a41cec7 Extracts the single header and supplies the byte shape to policy::operation_key.
+fn request_key(h: &HeaderMap) -> Outcome<&str> {
     let mut keys = h.get_all("idempotency-key").iter();
-    let key = keys
-        .next()
+    keys.next()
         .and_then(|v| v.to_str().ok())
         .filter(|v| {
             policy::operation_key(
@@ -264,7 +258,27 @@ async fn commit(
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
             )
         })
-        .ok_or_else(|| Failure::Auth(crate::invalid("invalid_idempotency_key")))?;
+        .ok_or_else(|| Failure::Auth(crate::invalid("invalid_idempotency_key")))
+}
+
+/// Commit one revision as administrator. Proxy calls require personal account:read delegation.
+#[utoipa::path(post, path="/api/v1/companies/{organization}/blueprint", operation_id="commitOrbitBlueprint",
+    params(("organization"=String, Path, description="NyxID organization UUID"),("Idempotency-Key"=String, Header, description="Stable key for the same command and actor")),
+    security(("NyxIDProxy"=[]), ("BrowserSession"=[])), request_body=Command,
+    responses((status=200,description="Committed revision or original receipt",body=Receipt),
+        (status=401,description="Sign in required"),(status=403,description="Administrator required"),(status=404,description="Company or version unavailable"),
+        (status=409,description="Revision or key conflict"),(status=422,description="Invalid input with JSON pointers"),(status=503,description="Reconcile by original key")))]
+// verus-boundary 81f8f0d7cda22a9dfb2324366ae7bf0b723dcf83105bf4f9da7b63c146c95f43 Reads the idempotency header for policy::operation_key and forwards the typed command after company authorization.
+async fn commit(
+    State(a): State<App>,
+    Path(org): Path<String>,
+    h: HeaderMap,
+    bytes: Bytes,
+) -> Outcome<Json<Receipt>> {
+    let member = companies::authorize(&a, &h, &Method::POST, &org, CompanyAction::Manage)
+        .await
+        .map_err(Failure::Auth)?;
+    let key = request_key(&h)?;
     let command: Command = parse(&h, &bytes)?;
     ledger(&a, &member).commit(key, command).await.map(Json)
 }
@@ -394,8 +408,9 @@ async fn preview_upgrade(
 }
 
 #[derive(OpenApi)]
-#[openapi(paths(read, read_desk, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
+#[openapi(paths(read, governance_read,governance_write, read_desk, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
     TemplateAction,TemplateBook,Origin,Retirement,UpgradePlan,Choice,Disposition,Phase,UpgradeJob,UpgradeReport,Difference,MemberRow,UpgradeProblem,
+    Level,Limit,BallotChoice,Holding,Assembly,Procedure,Article,Charter,Governance,Edition,Motion,Elector,ProxyVote,Ballot,Count,Minute,Resolution,ExecutionTask,Proposal,GovernanceAction,GovernanceCommand,GovernanceView,
     DeskRequest,DeskSnapshot,DeskBook,DeskLayout,Panel,Agenda,Assignment,FollowUp,InboxNote,Activity,ActivityStep,
     EffectRequest,EffectPhase,Provider,EffectStep,EffectIntent,Attempt,EffectProof,
     DecisionTable,DecisionRow,Predicate,FactTest,Verdict,Seat,Delegation,DecisionBinding,DecisionAnswer,DecisionStatus,DecisionRecord,DecisionReply,

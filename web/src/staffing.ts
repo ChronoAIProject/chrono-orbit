@@ -1,3 +1,4 @@
+import type { PerformanceBook, ReviewOrder } from './performance.ts'
 import type { DutyBook, DutyOrder } from './duty.ts'
 import { companyCall, CompanyError, companyPath } from './companies.ts'
 import type { CompanyDetail } from './companies.ts'
@@ -10,6 +11,7 @@ export type Job = {
   samples: { left: number; right: number }[]; pass: number
 }
 export type StaffingAction =
+  | { kind: 'performance'; order: ReviewOrder }
   | { kind: 'duty'; order: DutyOrder }
   | { kind: 'approve'; position: Job }
   | { kind: 'resize'; position: string; seats: number }
@@ -24,6 +26,7 @@ export type Appointment = {
 }
 type Context = Pick<CompanyDetail, 'issuer' | 'subject' | 'organizationId'> & { workspaceId: string; revision: number }
 export type StaffingView = Context & {
+  performance: PerformanceBook
   duty: DutyBook
   positions: { job: Job; departmentId: string; retired: boolean }[]
   trials: { id: string; agentId: string; position: string; score: number; validUntil: number; evidence: string }[]
@@ -68,6 +71,7 @@ export async function staffing(company: CompanyDetail, workspace: string, signal
   }
   const result: StaffingView = await companyCall(path, subject, signal, request)
   if (!current(result, company, workspace) || !Array.isArray(result.positions) || !Array.isArray(result.trials) ||
+    !Array.isArray(result.performance?.results) || !Array.isArray(result.performance.incentives) || !Array.isArray(result.performance.training) ||
     !Array.isArray(result.duty?.cases) || !Array.isArray(result.duty.slots) || !Array.isArray(result.duty.suspended) ||
     !Array.isArray(result.duty.departed) || !Array.isArray(result.appointments) || !Array.isArray(result.history) ||
     (input && !result.history.some(r => r.receipt.requestId === input.requestId && r.receipt.revision === input.expectedRevision + 1))) return uncertain()

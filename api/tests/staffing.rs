@@ -11,7 +11,20 @@ pub(super) async fn setup() -> (
     String,
     Arc<Mutex<dept::State>>,
 ) {
-    let authority = authority(Default::default()).await;
+    setup_with(Default::default()).await
+}
+pub(super) async fn setup_with(
+    auth: Arc<Mutex<Authority>>,
+) -> (
+    MockServer,
+    MockServer,
+    App,
+    App,
+    HeaderMap,
+    String,
+    Arc<Mutex<dept::State>>,
+) {
+    let authority = authority(auth).await;
     let state = Arc::new(Mutex::new(dept::State::default()));
     let guild = dept::guild(state.clone()).await;
     let db = format!("staffing_test_{}", ObjectId::new());

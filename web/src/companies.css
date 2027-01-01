@@ -1,4 +1,11 @@
 
+.perf-details { margin-block-end: 12px; }
+.perf-panel .chart-entry { grid-template-columns: repeat(auto-fit, minmax(min(228px, 100%), 1fr)); }
+.perf-panel .perf-conflict { grid-template-columns: auto 1fr; align-items: center; margin-bottom: 12px; }
+.perf-panel .perf-conflict input { width: 20px; height: 20px; accent-color: var(--text-accent); }
+.perf-period { padding-top: 10px; }
+.perf-result { margin-top: 12px; }
+.perf-result pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 .duty-details { margin-block: 12px; border-block: 1px solid var(--line); padding-block: 16px; }
 .duty-panel > label.chart-entry, .duty-close .chart-entry { grid-template-columns: 1fr; }
 .duty-panel .duty-schedule { grid-template-columns: repeat(auto-fit, minmax(min(235px, 100%), 1fr)); }
@@ -162,3 +169,7 @@ main.companies[tabindex="-1"]:focus { outline: none; }
 .chart-entry[aria-invalid=true] { padding-inline: 12px; border-inline-start: 3px solid var(--danger, #bb432c); }
 .chart-entry select { font: inherit; padding: 11px; min-width: 0; width: 100%; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; }
 .chart-entry input[type=checkbox] { width: 20px; height: 20px; margin: 10px 0; accent-color: var(--text-accent); }
+
+.dispatch-delivery { overflow-wrap: anywhere; }
+.dispatch-delivery section { padding-block: 0.75rem; border-top: 1px solid currentColor; }
+.dispatch-delivery section > p { white-space: pre-wrap; line-height: 1.65; }
