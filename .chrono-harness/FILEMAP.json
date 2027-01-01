@@ -120,6 +120,8 @@
     {"path": "infra/local/blueprint-plan.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "infra/local/blueprint-plan.test.sh", "owner": "host", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "infra/local/heca-turn.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},
+    {"path": "infra/local/employee-read.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},
+    {"path": "infra/local/employee-read.test.sh", "owner": "host", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "infra/local/brief.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "infra/local/brief.test.sh", "owner": "host", "surface": "test", "cost": "unmeasured", "edges": [{"kind": "test-execution", "to": "test:api-tests"}]},
     {"path": "infra/local/setup.sh", "owner": "host", "surface": "product", "cost": "unmeasured", "edges": [{"kind": "runtime-input", "to": "project:api"}, {"kind": "test-execution", "to": "test:api-tests"}]},

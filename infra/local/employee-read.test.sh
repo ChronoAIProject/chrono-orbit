@@ -1,0 +1,139 @@
+#!/bin/sh
+# Only synthetic receipts. No external commands contact a service.
+set -eu
+umask 077
+mkdir -p .chrono-harness/state/brief
+d=$(mktemp -d "$PWD/.chrono-harness/state/brief/read.XXXXXXXX")
+trap 'rm -rf -- "$d"' EXIT
+mkdir "$d/bin"
+export PATH="$d/bin:$PATH" ORBIT_READ_DIR="$d" ORBIT_WORK_SYNTHETIC=1 APP_DEV_PORT_BASE=22400
+cat >"$d/bin/shasum" <<'MOCK'
+#!/bin/sh
+set -eu
+test "$*" = '-a 256'
+input=$(cat)
+case "$input" in
+    *GUILD-SYNTHETIC-KEY*) echo "first  -";;
+    *READ-SYNTHETIC-KEY*) echo "second  -";;
+    *) exit 1;;
+esac
+MOCK
+cat >"$d/bin/curl" <<'MOCK'
+#!/bin/sh
+set -eu
+[ "$1 $2 $3 $4 $5 $6 $7" = "-q --globoff --noproxy * --max-time 12 -sS" ]
+shift 7
+test "$1" = -H && test "$3 $4 $5 $7 $8" = '-H Accept: application/json -o -w %{http_code}' && test "$#" = 9
+header=$(cat "${2#@}")
+out=$6
+url=$9
+dir=$ORBIT_READ_DIR
+case "$url" in
+    http://localhost:22406/v1/workspaces/*) test "$header" = 'Authorization: Bearer GUILD-SYNTHETIC-KEY';;
+    http://localhost:22404/api/v1/companies/*) test "$header" = "X-Orbit-Subject: $(jq -r .subject "$dir/binding.json")
+Cookie: chrono-session=SESSION";;
+    http://localhost:22405/api/v1/proxy/s/sample/resources/selected\?_nyxid_via=*)
+        test "$header" = 'Authorization: Bearer READ-SYNTHETIC-KEY'
+        test "${url##*=}" = "$(jq -r .request.connection "$dir/binding.json")"
+        echo sent >>"$dir/sent"; echo '{"data":"delivered"}' >"$out";printf 200;exit;;
+    http://localhost:22405/api/v1/*) test "$header" = 'Authorization: Bearer OPERATOR';;
+    *) exit 1;;
+esac
+case "$url" in
+    */agents/*)
+        if [ -f "$dir/seen" ];then step=last;else step=first;fi
+        touch "$dir/seen";;
+    */members\?limit=200) step=member;;
+    */workspaces/*/departments/*/target\?version=3) step=target;;
+    */departments/research) step=roster;;
+    */workspaces/*) step=workspace;;
+    */users/me) step=principal;;
+    */companies/*/services/*) step=connection;;
+    */keys) step=links;;
+    */services/*) step=service;;
+    */operations) step=operation;;
+    */api-keys/*) step=key;;
+    *) exit 1;;
+esac
+if [ "$step" = principal ] && [ "$FAULT" = duplicate ];then
+    jq -r '.subject|"{\"id\":\""+.+"\",\"is_active\":false,\"is_active\":true}"' "$dir/binding.json" >"$out"
+    printf 200;exit
+fi
+if [ "$step" = target ] && [ "$FAULT" = suspended ];then echo '{}' >"$out"; printf 409;exit;fi
+if [ "$step" = last ] && [ "$FAULT" = unavailable ]; then exit 28; fi
+jq -e --arg step "$step" --arg fault "$FAULT" '
+  . as $p|.request as $r|
+  if $step=="first" or $step=="last" then
+    {id:$r.agent,runtime_id:$p.runtime,state:"active",owner:{type:"member",id:$p.member},
+     enabled:($step!="last" or $fault!="disabled"),takes_work:true,calls_by_itself:true,scopes:["work_perform"],
+     key_ids:[$p.executionKey],keys:[{id:$p.executionKey,since:(if $fault=="relinked" then "2026-04-01T00:00:00Z" else $p.executionStatus.since end),state:(if $fault=="unused" then "unused" else "works" end)}]}
+    | if $fault=="other" then del(.keys,.key_ids) elif $fault=="conflict" then .switched_off={reason:"admin"}
+      elif $fault=="refused" then .keys[0].reason="ended" else . end
+  elif $step=="workspace" then {stopped:(if $fault=="stopped" then {} else null end),state:"active",id:$r.workspace,owner:{type:"organization",id:(if $fault=="tenant" then "foreign" else $r.organization end)}}
+  elif $step=="member" then {next_cursor:(if $fault=="partial" then "more" else null end),items:[{effective_role:(if $fault=="unknown" then null else "owner" end),active:($fault!="left"),id:$p.member,subject:$p.subject}]}
+  elif $step=="principal" then {id:$p.subject,is_active:true}
+  elif $step=="connection" then {issuer:$p.issuer,subject:$p.subject,organizationId:$r.organization,serviceId:$r.connection,slug:$p.slug}
+  elif $step=="links" then {keys:[{id:$r.connection,connected:true,is_active:true,status:"active",source:"catalog",catalog_service_id:$p.catalog,
+    slug:$p.slug,credential_source:{type:"org",org_id:$r.organization,allowed:($fault!="withdrawn")}}]}
+  elif $step=="service" then {id:$p.catalog,slug:$p.slug,is_active:true,base_url:(if $fault=="moved" then "http://localhost:1" else $p.baseUrl end)}
+  elif $step=="key" then {id:$p.businessKey,purpose:"general",scheduled_write_enabled:($fault=="scheduled"),credential_source:{type:"org",role:"admin",org_id:$r.organization,allowed:true},scopes:"proxy",
+    is_active:true,allowed_service_ids:[$r.connection],allow_all_nodes:false,allowed_node_ids:[],allow_all_services:false,allow_auto_connected_services:false,
+    expires_at:(if $fault=="expired" then "2001-01-01T00:00:00Z" else ((now+120)|todateiso8601) end)}
+  elif $step=="operation" then [{service_id:$r.connection,service_slug:$p.slug,revision:1,all_operations:($fault=="broad"),
+    rules:[],inputs:{},endpoint_ids:[$r.endpoint],operations:[{endpoint_id:$r.endpoint,method:"GET",path:$p.template,read_only:true,changes_existing:false}]}]
+  elif $step=="roster" then {issuer:$p.issuer,subject:$p.subject,organizationId:$r.organization,workspaceId:$r.workspace,node:$p.node,
+    revision:2,version:3,mappedVersion:3,departmentId:$p.department,state:"matched",ready:true,differences:[],members:[{type:"agent",id:$r.agent}]}
+  elif $step=="target" then {revision:(if $fault=="remapped" then 4 else 2 end),departmentId:$p.department}
+  else error("unhandled") end' "$dir/binding.json" >"$out"
+printf 200
+MOCK
+chmod +x "$d/bin/curl" "$d/bin/shasum"
+jq -n '
+  def key($i): "00000000-0000-4000-8000-00000000000"+($i|tostring);
+  def guild($s): $s+"_"+("0"*26);
+  {subject:key(1),issuer:"http://localhost:22405",template:"/resources/{id}",baseUrl:"http://localhost:9988",
+   executionKey:key(2),executionStatus:{id:key(2),state:"works",since:"2025-04-01T00:00:00Z"},businessKey:key(3),catalog:key(4),executionDigest:"first",businessDigest:"second",
+   approvedAt:now,chart:3,mapping:2,node:"research",grant:1,until:(now+300),slug:"sample",
+   runtime:guild("rtm"),department:guild("dep"),member:guild("mem"),
+   request:{agent:guild("agt"),workspace:guild("wsp"),organization:key(5),endpoint:key(6),
+            method:"GET",path:"/resources/selected",connection:key(7)}}' >"$d/binding.json"
+jq '{id:.executionKey,full_key:"GUILD-SYNTHETIC-KEY"}' "$d/binding.json" >"$d/execution.json"
+jq '{id:.businessKey,full_key:"READ-SYNTHETIC-KEY"}' "$d/binding.json" >"$d/business.json"
+jq '{user_id:.subject,access_token:"OPERATOR"}' "$d/binding.json" >"$d/operator.json"
+echo '{"cookies":[{"name":"chrono-session","domain":"localhost","httpOnly":true,"value":"SESSION"}]}' >"$d/browser.json"
+jq '.request' "$d/binding.json" >"$d/request"
+send_read() {
+    rm -f "$d/seen"
+    FAULT=$1 sh infra/local/employee-read.sh <"$2" >"$d/out" 2>"$d/err"
+}
+send_read success "$d/request" || { cat "$d/err"; exit 1; }
+jq -e '.=={data:"delivered"}' "$d/out" >/dev/null
+test "$(cat "$d/sent")" = sent
+reject_read() {
+    if send_read "$1" "$2"; then exit 1; fi
+    test ! -s "$d/out"
+    grep -q "^Read refused at $3" "$d/err"
+    test "$(cat "$d/sent")" = sent
+}
+for pair in unused:employee relinked:employee other:employee disabled:employee unavailable:employee tenant:workspace left:member \
+        duplicate:principal conflict:employee refused:employee stopped:workspace partial:member unknown:member scheduled:key \
+        withdrawn:organization moved:service expired:key broad:operation remapped:target suspended:target; do
+    reject_read "${pair%:*}" "$d/request" "${pair#*:}"
+done
+for change in '.method="POST"' '.path="/resources/../other"' '.connection=.endpoint' '.actor="someone"'; do
+    jq "$change" "$d/request" >"$d/other"
+    reject_read changed "$d/other" selector
+done
+cat "$d/request" "$d/request" >"$d/other"
+reject_read duplicate "$d/other" selector
+cp "$d/binding.json" "$d/policy"
+jq 'del(.approvedAt)' "$d/policy" >"$d/binding.json"
+reject_read unapproved "$d/request" selector
+jq '.executionStatus.state="unused"' "$d/policy" >"$d/binding.json"
+reject_read unverified "$d/request" activation
+test ! -e "$d/seen"
+mv "$d/policy" "$d/binding.json"
+jq '.full_key="GUILD-SYNTHETIC-KEY"' "$d/business.json" >"$d/switched"
+mv "$d/switched" "$d/business.json"
+reject_read swapped "$d/request" business
+echo 'Employee read mock passed: one scoped read, no forwarding on stale identity or denied access'

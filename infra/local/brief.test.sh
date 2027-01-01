@@ -2,6 +2,7 @@
 # Test the stream transport with a fake Codex binary. No external calls.
 set -eu
 umask 077
+original_path=$PATH
 program=$PWD/infra/local/brief.sh
 mkdir -p .chrono-harness/state/brief
 d=$(mktemp -d "$PWD/.chrono-harness/state/brief/test.XXXXXXXX")
@@ -238,3 +239,6 @@ for version in 2 2.0 2e0; do
     fi
 done
 echo 'Exact source version required'
+
+cd "${program%/infra/local/brief.sh}"
+PATH=$original_path sh infra/local/employee-read.test.sh
