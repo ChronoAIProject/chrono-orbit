@@ -14,7 +14,7 @@ import { dispatches, readDelivery, testChannel } from './dispatch.ts'
 import { changeKey, employeeKey, keyRequest, parseAccess, pendingEmployeeKey } from './employeeKeys.ts'
 import { profileChange, profileHistory, profileReceipt } from './employeeProfile.ts'
 import { prepareLaunch, launch } from './launch.ts'
-import { organizationChart, localDate, unix } from './chart.ts'
+import { chartLevels, organizationChart, localDate, unix } from './chart.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { bindingReceipt, companyOpening, listCompanies, pendingBinding, pendingKey, readCompany, readCompanyService } from './companies.ts'
@@ -838,4 +838,14 @@ test('order reconciliation pins the exercise, serial balances, currency, posted 
   assert.deepEqual(await read(result), result)
   const pending = { ...result, posting: null, recognizedDeltaMinor: null }
   assert.deepEqual(await read(pending), pending)
+})
+
+test('organization map preserves identity, multiple parents, cycles and isolated employees', () => {
+  const structure = { nodes: ['studio','one','two','shared','idle','x','y'].map(id => ({id})),
+    edges: [['studio','one'],['studio','two'],['one','shared'],['two','shared'],['x','y'],['y','x']]
+      .map(([source,target]) => ({source,target})) }
+  const levels = chartLevels(structure)
+  assert.deepEqual(levels, [['studio','idle'],['one','two'],['shared'],['x'],['y']])
+  assert.equal(new Set(levels.flat()).size, structure.nodes.length)
+  assert.deepEqual(chartLevels({nodes:[],edges:[]}), [])
 })

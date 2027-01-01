@@ -1,3 +1,4 @@
+import { ChartMap } from "./ChartMap"
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, Network, Plus, Trash2 } from 'lucide-react'
 import { CompanyError } from './companies'
@@ -143,6 +144,7 @@ export function ChartPanel({ company, t, reload }: Props) {
       <div className="chart-slice">
         <h3>{t.chartActive} {view.version ? '#' + view.version : '—'} · {new Date(view.at * 1000).toLocaleString()}</h3>
         {view.active ? <>
+          <ChartMap chart={view.active} t={t} />
           {view.active.nodes.map(n => <article key={n.id}>
             <div><strong>{n.label}</strong> <code>{n.kind} · {n.id}</code></div>
             {view.active?.edges.filter(e => e.source === n.id).map(e =>

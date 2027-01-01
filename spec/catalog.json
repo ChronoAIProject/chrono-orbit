@@ -317,7 +317,7 @@
     {
       "id": "orbit/employee-profile",
       "title": "Publish a profile and pin an employee’s run input",
-      "behavior": "Company administrators select an organization, Guild workspace and employee. Personal constraints, position requirements and task text remain distinct. No text changes the employee’s permissions.",
+      "behavior": "An AI employee (Agent) processes authorized messages and delivers results. The issuer, organization UUID, Guild workspace ID and Agent ID identify the employee across name, role, model and key changes. The chart describes relationships. Appointments constrain duties. Orbit stores the profile, boundaries, task and output. Versioned skill references guide processing. NyxID limits connections and operations. Guild verifies execution identity separately. A backend such as NyxBot, CMA or a HECA agent needs its own evidence and does not inherit credentials automatically. Trace input, actor, versions, result and recipient per job. Verify assignment, skill loading, service receipt and adoption separately. Manual exercises prove only the steps performed. Profile text grants no access.",
       "acceptance": [
         "getEmployeeProfile binds the journal to the issuer, caller, organization, workspace and agent. The company page compares each proposed layer with the active publication. previewEmployeeProfile makes no changes.",
         "Only the task template may substitute {{topic}}. A missing topic, a reserved credential field or an invalid UTF-8 byte limit stops the edit and identifies the affected field. The configured input ceiling cannot exceed 16384 bytes.",

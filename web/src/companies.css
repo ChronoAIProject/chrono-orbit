@@ -198,3 +198,13 @@ main.companies[tabindex="-1"]:focus { outline: none; }
 .dispatch-delivery { overflow-wrap: anywhere; }
 .dispatch-delivery section { padding-block: 0.75rem; border-top: 1px solid currentColor; }
 .dispatch-delivery section > p { white-space: pre-wrap; line-height: 1.65; }
+
+.org-map { min-width: 0; margin-block: 18px; color: var(--text-accent); }
+.org-scroll { overflow: auto; max-height: 540px; border-radius: 14px; border: 1px solid var(--line); background: radial-gradient(var(--line) 1px, transparent 1px) center/16px 16px; padding: 18px 4px; }
+.org-stage { position: relative; margin: auto; }
+.org-stage svg { position: absolute; inset: 0; }
+.org-stage button { position: absolute; transform: translate(-50%,-50%); display: grid; align-content: center; gap: 4px; width: 140px; height: 68px; font: inherit; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 12px; cursor: pointer; }
+.org-stage button:is(:hover, [aria-pressed=true]) { border-color: currentColor; color: var(--text-accent); box-shadow: 0 1px 6px #0001; }
+.org-stage button > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.org-stage small { color: var(--muted); }
+.org-connections { padding: 12px 4px; line-height: 1.8; overflow-wrap: anywhere; color: var(--fg); }
