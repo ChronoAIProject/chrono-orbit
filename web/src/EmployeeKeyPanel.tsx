@@ -1,3 +1,4 @@
+import { BackendPanel } from './BackendPanel'
 import type { ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, KeyRound, RefreshCw } from 'lucide-react'
@@ -187,6 +188,7 @@ export function EmployeeKeys({ company, t, reload, renderEmployee }: Props) {
     <EmployeeSelector company={company} t={t}>
       {employee => <>
         {renderEmployee?.(employee)}
+        <BackendPanel employee={employee} t={t} reload={reload} />
         <KeyEditor employee={employee} t={t} reload={reload} />
       </>}
     </EmployeeSelector>

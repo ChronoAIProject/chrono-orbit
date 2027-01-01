@@ -1,3 +1,4 @@
+import { employeeBackend, capabilities } from './backends.ts'
 import { getMemory, readMemoryRevision, updateMemory } from './memory.ts'
 import { readSamples, sampleText } from './performance.ts'
 import { handover, inventory } from './duty.ts'
@@ -532,4 +533,29 @@ test('the test channel carries receipt references only and never accepts a diffe
     assert.equal(init.body, undefined)
     return Response.json({ ...done, postedAt: null, count: 0 })
   })
+})
+
+test('backend registration stays scoped and an unconfirmed move does not render as success', async () => {
+  const runtimeId='rtm_01j00000000000000000000002'
+  const runId='run_01j00000000000000000000003'
+  const witnessId='agt_01j00000000000000000000004'
+  const request = { expectedRevision:0, requestId, change:{kind:'register',protocol:'guildNative',runId,runtimeId,witnessId,profileVersion:1,required:[]} }
+  const command = { ...request, issuer, subject }
+  const source = { agentId:employee.agentId,runtimeId:'rtm_01j00000000000000000000001',externalId:'lasting',revision:1,access:'owner' }
+  const registration = { command, source, state:'ready',work:[],scopes:['work_perform','agents_manage'],blockers:[],
+    capabilities:Object.fromEntries(capabilities.map(k=>[k,'unknown'])), evidenceWorkId:'wrk_01j00000000000000000000000' }
+  const result = { ...employee,revision:1,registration,moves:[],registrations:[command],pending:null }
+  const current=await employeeBackend(employee,signal,request,async(url,init)=>{
+    assert.equal(url,'/api/v1/companies/'+a+'/workspaces/'+employee.workspaceId+'/agents/'+employee.agentId+'/backend')
+    assert.deepEqual(JSON.parse(init.body),command)
+    return Response.json(result)
+  })
+  assert.deepEqual(current,result)
+  const move={requestId:b,expectedRevision:1,change:{kind:'move',registration:requestId,sourceRevision:1}}
+  await assert.rejects(employeeBackend(employee,signal,move,async()=>Response.json(result)),/backend_unconfirmed/)
+  const pending={...result,revision:2,pending:{...move,issuer,subject}}
+  assert.deepEqual(await employeeBackend(employee,signal,move,async()=>Response.json(pending)),pending)
+  for(const mismatch of [{agentId:a},{subject:b},{organizationId:b},{workspaceId:b},{registration:{...registration,capabilities:{}}}]){
+    await assert.rejects(employeeBackend(employee,signal,undefined,async()=>Response.json({...result,...mismatch})),/backend_unconfirmed/)
+  }
 })

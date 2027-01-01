@@ -1,4 +1,11 @@
 
+.backend-panel .employee-fields, .backend-grid { border: 0; min-width: 0; padding: 0; }
+.backend-panel .employee-fields { margin-top: 12px; gap: 14px; }
+.backend-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr)); gap: 10px; }
+.backend-grid legend { margin-bottom: 12px; }
+.backend-grid dd { margin: 4px 0; color: var(--text-accent); }
+.backend-panel .backend-grid label { grid-template-columns: 20px 1fr; align-items: center; }
+.backend-panel .backend-grid input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--text-accent); }
 .memory-details .memory-identity { margin-block: 2px 16px; }
 .memory-work .memory-fields { margin-top: 0; padding: 0; border: 0; }
 .memory-work .memory-fields > form { grid-template-columns: minmax(0, 1fr) auto auto; align-items: end; }

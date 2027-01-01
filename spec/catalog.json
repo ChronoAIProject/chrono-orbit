@@ -163,6 +163,16 @@
       ]
     },
     {
+      "id": "orbit/employee-backend",
+      "title": "Review and move a native Guild binding",
+      "behavior": "getEmployeeBackend returns the local journal. updateEmployeeBackend requires a current company and Guild administrator in person. A registration does not change the worker.",
+      "acceptance": [
+        "Register an existing public target through an independent connected employee and a matching submitted run with completed work. Require agents_manage and work_perform with no added scope. A witnessed spend needs a source. Other optional model, prompt, skill, tool, memory, streaming, cancellation, destination and recovery capabilities remain unknown and block requirements.",
+        "A native change uses the same lasting external ID and published profile, after checking source revision, worker, connection, workload and authorization again. Do not migrate self-calling workers, active runs, claimed open work or unsupported data. No adapter or third-party sharing is inferred from a native run.",
+        "Reserve a unique pending move before POST. The original command reconciles by reads only. Require the same worker, the exact next revision, unchanged work IDs, fences and history references before lifting the dispatch hold. Guild does not guarantee an atomic source-revision precondition for moveAgent."
+      ]
+    },
+    {
       "id": "orbit/employee-memory",
       "title": "Retrieve and hand over internal employee memory",
       "behavior": "Company administrators select an onboarded employee, appointment and current published profile version. Personal Guild authorization is required for content. No customer access is established.",

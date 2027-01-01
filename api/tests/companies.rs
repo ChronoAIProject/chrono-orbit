@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "backends.rs"]
+mod backends;
 #[path = "chart.rs"]
 mod chart;
 #[path = "departments.rs"]
