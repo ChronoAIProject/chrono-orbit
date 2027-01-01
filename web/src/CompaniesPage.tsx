@@ -1,3 +1,4 @@
+import { OperationsPanel } from './OperationsPanel'
 import { BudgetPanel } from './BudgetPanel'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft, Building2, ChevronRight, Plus, RefreshCw } from 'lucide-react'
@@ -368,6 +369,7 @@ function CompanyView({ locale, subject, t, id, bind, refresh }: Context & { id: 
         {company.role === 'admin' && <CapacityPanel key={JSON.stringify([company.issuer, company.organizationId, company.subject])} company={company} t={t} reload={reload} />}
         {company.role === 'admin' && <ProcurementPanel company={company} t={t} reload={reload}
           blueprint={pageHref(locale, 'blueprint') + '?organization=' + company.organizationId} />}
+        {company.role === 'admin' && <OperationsPanel key={JSON.stringify([company.issuer, company.organizationId, company.subject])} company={company} t={t} reload={reload} />}
         <ServiceCheck company={company} t={t} reload={reload} /></>
       : !directory ? <p role="status">{t.loading}</p>
       : !id ? <Directory directory={directory} locale={locale} t={t} reload={reload} />

@@ -3513,24 +3513,8 @@ async fn blueprint_improvement_two_rounds_across_channels() {
 async fn blueprint_sales_requires_exact_current_bilateral_evidence() {
     use crate::blueprint::decision_tests::{row, table_graph};
     use base64::{engine::general_purpose::STANDARD, Engine as _};
-    use ring::signature::{Ed25519KeyPair, KeyPair};
-    let new_key = || {
-        let der = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
-        Ed25519KeyPair::from_pkcs8(der.as_ref()).unwrap()
-    };
-    let (seller, buyer) = (new_key(), new_key());
-    let grant = |party: &str, subject: &str, key: &Ed25519KeyPair| json!({"issuer":ISSUER,"organization":ORG,"party":party,"subject":subject,"start":0,"until":now()+5000,"publicKey":STANDARD.encode(key.public_key().as_ref())});
-    let env = crate::Settings::from([(
-        "ORBIT_CONTRACT_SIGNERS".into(),
-        json!([
-            grant(ORG, "seller", &seller),
-            grant("buyer", "buyer-sign", &buyer)
-        ])
-        .to_string(),
-    )]);
-    let (app, _provider, role, _, _, _) =
-        bound_with(std::env::var("TEST_MONGODB_URI").unwrap(), env).await;
-    *role.lock().unwrap() = "sales-team";
+    use ring::signature::Ed25519KeyPair;
+    let (app, _provider, role, seller, buyer) = signed_sales().await;
     let web = || browser(&app, ACCOUNT, Some("g".into()));
     let root = format!("/api/v1/companies/{ORG}/blueprint");
     let url = format!("{root}/sales");
@@ -4305,4 +4289,308 @@ async fn blueprint_integrity_revision_fence_rolls_back_and_serializes_publicatio
         1
     );
     println!("integrity charter 4 -> 8, race rejected, validation failure rolled back, private revision 1, expired mandate blocks both reads and replay");
+}
+
+async fn signed_sales() -> (
+    App,
+    MockServer,
+    Arc<Mutex<&'static str>>,
+    ring::signature::Ed25519KeyPair,
+    ring::signature::Ed25519KeyPair,
+) {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let new_key = || {
+        let der = Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        Ed25519KeyPair::from_pkcs8(der.as_ref()).unwrap()
+    };
+    let (seller, buyer) = (new_key(), new_key());
+    let grant = |party: &str, subject: &str, key: &Ed25519KeyPair| json!({"issuer":ISSUER,"organization":ORG,"party":party,"subject":subject,"start":0,"until":now()+5000,"publicKey":STANDARD.encode(key.public_key().as_ref())});
+    let env = crate::Settings::from([(
+        "ORBIT_CONTRACT_SIGNERS".into(),
+        json!([
+            grant(ORG, "seller", &seller),
+            grant("buyer", "buyer-sign", &buyer)
+        ])
+        .to_string(),
+    )]);
+    let (app, _provider, role, _, _, _) =
+        bound_with(std::env::var("TEST_MONGODB_URI").unwrap(), env).await;
+    *role.lock().unwrap() = "sales-team";
+
+    (app, _provider, role, seller, buyer)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_signed_deliverables_require_evidence_not_internal_completion() {
+    let (app, _p, ..) = bound(std::env::var("TEST_MONGODB_URI").unwrap()).await;
+    let root = format!("/api/v1/companies/{ORG}/blueprint");
+    let path = format!("{root}/sales");
+    let cmd = json!({"expectedRevision":0,"action":{"kind":"deliver","order":5,"step":{"kind":"respond","item":"first","accepted":true,"signature":"informal"}}});
+    let (code, _, value) = call(&app, M::POST, &path, keyed(proxy(), "without-order"), cmd).await;
+    app.store.db.drop().await.unwrap();
+    assert_eq!(code, StatusCode::CONFLICT, "{value}");
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn blueprint_milestones_partial_acceptance_rework_and_handover() {
+    use crate::blueprint::decision_tests::{row, table_graph};
+    use crate::blueprint::{pending_dispatches, record_dispatch, DispatchReport, DispatchState};
+    use crate::companies::{authorize, CompanyAction};
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use ring::signature::Ed25519KeyPair;
+    let (app, _provider, _role, seller, buyer) = signed_sales().await;
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let review = || browser(&app, REVIEWER, Some("review".into()));
+    let member = authorize(&app, &web(), &M::GET, ORG, CompanyAction::Manage)
+        .await
+        .unwrap();
+    let root = format!("/api/v1/companies/{ORG}/blueprint");
+    let url = format!("{root}/sales");
+    let mut allow = row("allow", "permit");
+    let mut high = row("high", "deny");
+    allow["conditions"] = json!([{"field":"risk","test":{"kind":"equal","value":"normal"}}]);
+    high["conditions"] = json!([{"field":"risk","test":{"kind":"equal","value":"review"}}]);
+    high["verdict"] = json!({"kind":"review","serial":false,"veto":true,"quorum":1,"seats":[{"role":"finance","principal":REVIEWER}]});
+    let mut graph = table_graph(json!([allow, high]));
+    graph["nodes"][0]["action"]["table"]["action"] = json!("quote");
+    let flows: Value = serde_json::from_str(include_str!("blueprint_flows.json")).unwrap();
+    for (r, action) in [
+        json!({"kind":"save","graph":graph}),
+        json!({"kind":"publish","draft":1}),
+        json!({"kind":"save","graph":flows[9]}),
+        json!({"kind":"publish","draft":3}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        expect(
+            &app,
+            M::POST,
+            &root,
+            &keyed(web(), &format!("setup-{r}")),
+            flow_change(r as i64, action),
+            200,
+        )
+        .await;
+    }
+    let mut rev = 4;
+    macro_rules! action {
+        ($actor:expr,$value:expr,$status:expr) => {{
+            let body=json!({"expectedRevision":rev,"action":$value});
+            let k=format!("delivery-{rev}");
+            let result=expect(&app,M::POST,&url,&keyed($actor,&k),body.clone(),$status).await;
+            if $status==200 {
+                rev+=1;
+                assert_eq!(result["revision"],rev);
+                if body["action"]["step"]["kind"]=="respond" {
+                    assert_eq!(result,expect(&app,M::POST,&url,&keyed(proxy(),&k),body,200).await);
+                }
+            }
+            result
+        }}
+    }
+    action!(
+        web(),
+        json!({"kind":"publish","currency":"USD","source":"agreed units","rates":[{"sku":"report","unit":"page","price":100,"floor":0,"taxBps":0,"discountLimitBps":0}]}),
+        200
+    );
+    let at = now();
+    let lines: Vec<_> = (1..=3)
+        .map(|i| json!({"sku":"report","mode":"once","quantity":i,"periods":1,"discountBps":0}))
+        .collect();
+    let mut terms = json!({"agreement":"launch","kind":"initial","catalog":5,"policy":2,"customer":"buyer","sellerSigner":"seller","buyerSigner":"buyer-sign","scope":"audit","obligation":"three reports","capacity":"booked writers","delivery":at+7000,"expires":at+600,"lines":lines,"deliverables":[
+        {"milestone":"draft","item":"first","standard":"signed first","due":at+4000},
+        {"milestone":"draft","item":"second","standard":"signed second","due":at+4000},
+        {"milestone":"final","item":"third","standard":"signed third","due":at+5000,"prerequisite":"first"}]});
+    for (ptr, bad) in [
+        ("/deliverables/0/prerequisite", json!("third")),
+        ("/deliverables/2/item", json!("first")),
+        ("/deliverables/0/due", json!(at + 7100)),
+    ] {
+        let mut wrong = terms.clone();
+        if ptr.ends_with("prerequisite") {
+            wrong["deliverables"][0]["prerequisite"] = bad;
+        } else {
+            *wrong.pointer_mut(ptr).unwrap() = bad;
+        }
+        action!(web(), json!({"kind":"propose","terms":wrong}), 409);
+    }
+    let sign = |k: &Ed25519KeyPair, v: &Value| {
+        STANDARD.encode(k.sign(v.as_str().unwrap().as_bytes()).as_ref())
+    };
+    for agreement in ["launch", "other"] {
+        terms["agreement"] = json!(agreement);
+        action!(proxy(), json!({"kind":"propose","terms":terms}), 200);
+        let view = expect(&app, M::GET, &root, &web(), Value::Null, 200).await;
+        let quote = view["sales"]["quotes"].as_array().unwrap().last().unwrap();
+        assert_eq!(quote["total"], 600);
+        let payload = &quote["payload"];
+        action!(
+            web(),
+            json!({"kind":"execute","quote":quote["revision"],"seller":sign(&seller,payload),"buyer":sign(&buyer,payload)}),
+            200
+        );
+    }
+    action!(web(), json!({"kind":"assign","order":7,"workflow":4}), 409);
+    let start = now();
+    let reserve = |order, item: &str, resource: &str| json!({"kind":"deliver","order":order,"step":{"kind":"reserve","item":item,"resource":resource,"calendar":"shift A","start":start,"end":start+3200}});
+    let task = |item: &str| json!({"kind":"deliver","order":7,"step":{"kind":"start","item":item,"workflow":4}});
+    let pass = json!({"kind":"deliver","order":7,"step":{"kind":"handover","serviceOwner":"service","documentation":"case 741"}});
+    action!(web(), task("first"), 409);
+    action!(web(), reserve(7, "third", "room"), 200);
+    let clash = action!(proxy(), reserve(9, "first", "room"), 409);
+    assert_eq!(clash["error"], "resource_busy");
+    action!(web(), task("third"), 409);
+    let mut snapshots = Vec::new();
+    let mut old_accept = String::new();
+    for (item, resource, accepted, total) in [
+        ("first", "desk", true, 100),
+        ("second", "bench", true, 300),
+        ("third", "room", false, 300),
+        ("third", "backup", true, 600),
+    ] {
+        if resource != "room" {
+            action!(web(), reserve(7, item, resource), 200);
+        }
+        action!(review(), task(item), 409);
+        action!(web(), task(item), 200);
+        let pending = pending_dispatches(&app, &member).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].values["brief"], format!("signed {item}"));
+        let inspect = json!({"kind":"deliver","order":7,"step":{"kind":"inspect","item":item,"evidence":"checked artifact"}});
+        action!(review(), &inspect, 409);
+        let done = record_dispatch(
+            &app,
+            &member,
+            DispatchReport {
+                key: pending[0].key.clone(),
+                ticket: format!("fixture-{rev}"),
+                state: DispatchState::Completed,
+                evidence: format!("guild:studio:3:{rev:064x}"),
+            },
+        )
+        .await
+        .unwrap();
+        rev += 1;
+        assert_eq!(done.revision, rev);
+        action!(web(), &inspect, 409);
+        action!(review(), &inspect, 200);
+        let v = expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await;
+        let b = v["delivery"]["bookings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|b| b["item"] == item)
+            .unwrap();
+        assert!(b["response"].is_null());
+        assert_eq!(b["inspection"]["digest"].as_str().unwrap().len(), 64);
+        let accept = sign(&buyer, &b["inspection"]["accept"]);
+        let reject = sign(&buyer, &b["inspection"]["reject"]);
+        let respond = |proof: &str| json!({"kind":"deliver","order":7,"step":{"kind":"respond","item":item,"accepted":accepted,"signature":proof}});
+        action!(web(), &pass, 409);
+        action!(proxy(), respond("verbal"), 409);
+        action!(
+            web(),
+            respond(if accepted { &reject } else { &accept }),
+            409
+        );
+        if resource == "backup" {
+            action!(web(), respond(&old_accept), 409);
+        }
+        old_accept = accept.clone();
+        let right = respond(if accepted { &accept } else { &reject });
+        action!(web(), &right, 200);
+        action!(proxy(), &right, 409);
+        let v = expect(&app, M::GET, &root, &web(), Value::Null, 200).await;
+        let rows = v["delivery"]["bookings"].as_array().unwrap();
+        let b = rows.iter().rev().find(|b| b["item"] == item).unwrap();
+        assert_eq!(b["response"]["eligibleTotal"], total);
+        if !accepted {
+            assert_eq!(b["response"]["minor"], 0);
+        }
+        for old in &snapshots {
+            assert!(rows.contains(old));
+        }
+        snapshots.push(b.clone());
+    }
+    action!(web(), &pass, 200);
+    action!(proxy(), &pass, 409);
+    let v = expect(&app, M::GET, &root, &web(), Value::Null, 200).await;
+    assert_eq!(v["revision"], rev);
+    assert_eq!(v["delivery"]["handovers"][0]["eligibleTotal"], 600);
+    assert_eq!(v["delivery"]["bookings"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        v,
+        expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await
+    );
+
+    // A new specification needs its own approval and both signatures.
+    let prior = &v["sales"]["quotes"][1];
+    action!(web(), reserve(9, "added", "fourth"), 409);
+    action!(web(), reserve(9, "first", "hold"), 200);
+    terms["kind"] = json!("amend");
+    terms["replaces"] = prior["revision"].clone();
+    terms["delivery"] = json!(at + 9000);
+    terms["scope"] = json!("additional annual report");
+    terms["deliverables"] =
+        json!([{"item":"added","milestone":"close","standard":"additional report","due":at+8200}]);
+    terms["lines"] =
+        json!([{"sku":"report","mode":"once","quantity":7,"periods":1,"discountBps":0}]);
+    let amendment = action!(web(), json!({"kind":"propose","terms":terms}), 200);
+    let next = expect(&app, M::GET, &root, &proxy(), Value::Null, 200).await;
+    let offer = &next["sales"]["quotes"][2];
+    assert_eq!(offer["total"], 700);
+    let execute = json!({"kind":"execute","quote":offer["revision"],"seller":sign(&seller,&offer["payload"]),"buyer":sign(&buyer,&offer["payload"])});
+    action!(web(), &execute, 409);
+    let bind = &next["workflows"]["runs"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["decisions"][0]["binding"];
+    let vote = flow_change(
+        rev,
+        json!({"kind":"signal","run":amendment["instance"],"activation":1,"key":"vote","signal":{"kind":"decide","reply":{"binding":bind,"seat":0,"approved":true}}}),
+    );
+    expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(review(), "revise-approval"),
+        vote,
+        200,
+    )
+    .await;
+    rev += 1;
+    action!(proxy(), &execute, 200);
+    let replacement = rev;
+    action!(
+        web(),
+        json!({"kind":"deliver","order":9,"step":{"kind":"start","item":"first","workflow":4}}),
+        409
+    );
+    let mut slot = reserve(replacement, "added", "fourth");
+    slot["step"]["start"] = json!(at - 1);
+    action!(web(), &slot, 409);
+    slot["step"]["start"] = json!(now());
+    action!(web(), &slot, 200);
+    action!(
+        web(),
+        json!({"kind":"deliver","order":replacement,"step":{"kind":"start","item":"added","workflow":4}}),
+        200
+    );
+    let jobs = pending_dispatches(&app, &member).await.unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].values["brief"], "additional report");
+    let final_view = expect(&app, M::GET, &root, &web(), Value::Null, 200).await;
+    assert_eq!(final_view["revision"], rev);
+    assert_eq!(final_view["sales"]["quotes"][1], *prior);
+    assert_eq!(
+        final_view["delivery"]["handovers"],
+        v["delivery"]["handovers"]
+    );
+    app.store.db.drop().await.unwrap();
 }

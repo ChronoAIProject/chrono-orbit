@@ -271,6 +271,9 @@ async fn lost_guild_responses_use_one_key_and_require_intact_independent_review(
     assert_eq!(result["submissions"][0]["reviewer"], "lead");
     assert_eq!(result["submissions"][0]["verdict"], "approve");
     assert!(result["submissions"][0]["spendMicros"].is_null());
+    permissions.lock().unwrap().peer_admin = true;
+    operations::reviewed_batch(&app, &h, &done).await;
+    permissions.lock().unwrap().peer_admin = false;
     let endpoint = format!("{path}/{}/test-channel", done["key"].as_str().unwrap());
     let mut trial = json!({"issuer":ISSUER,"subject":FOUNDER,"action":"prepare","target":{"period":202701,
         "ticket":ITEM,"serviceId":REQUEST,"approval":"ask_1","resultDigest":result["resultDigest"]}});

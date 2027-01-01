@@ -1,6 +1,9 @@
 //! Company-bound offers. Public trust anchors come from deployment, never from a proposal.
 use super::*;
+#[path = "delivery.rs"]
+mod delivery;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+pub(super) use delivery::*;
 use ring::signature::{UnparsedPublicKey, ED25519};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -166,6 +169,8 @@ pub struct QuoteTerms {
     delivery: u64,
     expires: u64,
     lines: Vec<QuoteLine>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    deliverables: Vec<MilestoneItem>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -211,6 +216,10 @@ pub enum SalesAction {
     Propose {
         terms: QuoteTerms,
     },
+    Deliver {
+        order: i64,
+        step: DeliveryStep,
+    },
     Assign {
         order: i64,
         workflow: i64,
@@ -253,15 +262,20 @@ impl ProductRate {
     }
 }
 impl SalesBook {
-    // verus-boundary 815f4b19912274cfb51ff06ff5114ce1119c3986b6ea241b41a7601150f5ede2 Resolve the exact signed order, excluding later signatures on the same agreement, before policy::obligation_live.
-    fn active_order(&self, order: i64, at: u64) -> Option<&QuoteRecord> {
+    // verus-boundary 8d67205375d92afc13f013e612535e965dbd9990cf146e6d9e87522ae73a015f Return the exact signed order and terms only when no signed successor replaced this agreement.
+    fn current_order(&self, order: i64) -> Option<(&OrderRecord, &QuoteRecord)> {
         let signed = self.orders.iter().find(|o| o.revision == order)?;
         let q = self.quotes.iter().find(|q| q.revision == signed.quote)?;
         let current = !self.quotes.iter().any(|next| {
             next.basis == Some(order) && self.orders.iter().any(|o| o.quote == next.revision)
         });
+        current.then_some((signed, q))
+    }
+    // verus-boundary e75bc54b1a50bb276a839c0661893d07a5c0af5f09969bbe196f36d1ca604bf6 Require the current agreement and a live delivery window for new work.
+    fn active_order(&self, order: i64, at: u64) -> Option<&QuoteRecord> {
+        let (signed, q) = self.current_order(order)?;
         policy::obligation_live(
-            current,
+            true,
             !matches!(q.terms.kind, QuoteKind::Pause | QuoteKind::Terminate),
             signed.at,
             q.terms.delivery,
@@ -347,7 +361,7 @@ impl SalesBook {
 }
 
 impl Workspace {
-    // verus-boundary 93a455a27ee29c516511ed0e0a9fcf2f8071c92b48f1b8ad7cc1d51c4f581411 Resolve catalog, party, prior obligations and decision version from this one tenant. The server fixes the exact terms and starts its own decision run in the same CAS.
+    // verus-boundary 637a6348c89a9483e8db9e6730b1b4635029f99fc4f41a8f3449a5c8c0789719 Resolve catalog, party, prior obligations and decision version from this one tenant. The server fixes the exact terms and starts its own decision run in the same CAS.
     fn propose(
         &mut self,
         db: &Ledger<'_>,
@@ -362,6 +376,7 @@ impl Workspace {
             .filter(|c| c.revision == terms.catalog)
             .ok_or(INVALID)?;
         let basis = self.sales.basis(&terms)?;
+        terms.check_milestones()?;
         if !identifier(&terms.agreement)
             || !label(&terms.customer)
             || terms.customer == db.organization
@@ -589,7 +604,7 @@ impl Workspace {
         r.version = quote;
         Ok(())
     }
-    // verus-boundary 7a7a9a3d4cb2df5082a09264bd32fff66b42d348140b1f24558694b80349166c Check the expected tenant revision before dispatch. No request can submit its own rate calculation, review decision or trust anchors.
+    // verus-boundary 099b1095efab383b1a51f63a5f59be12ce68dddfa374f27c528e278b55627814 Check the expected tenant revision before dispatch. No request can submit its own rate calculation, review decision or trust anchors.
     fn sales_change(
         &mut self,
         db: &Ledger<'_>,
@@ -613,9 +628,14 @@ impl Workspace {
                 .sales
                 .publish(revision, db.author, currency, source, rates)?,
             SalesAction::Propose { terms } => self.propose(db, terms, &mut r, at)?,
+            SalesAction::Deliver { order, step } => {
+                self.deliver(db, trust, order, step, &mut r, at)?
+            }
             SalesAction::Assign { order, workflow } => {
                 let q = self.sales.active_order(order, at).ok_or(INVALID)?;
-                if self.sales.work.values().any(|id| *id == order) {
+                if !q.terms.deliverables.is_empty()
+                    || self.sales.work.values().any(|id| *id == order)
+                {
                     return Err(INVALID);
                 }
                 self.workflows.change(

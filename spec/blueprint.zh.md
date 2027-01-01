@@ -616,6 +616,37 @@ assign 选择有效订单与已发布的手动流程，brief 只带该版义务�
 
 verify.blueprint 的 rate_terms、price_round、priced_total、offer_chain、order_allowed、signed_order、obligation_live 证明相应判断。序列化、授信配置、签名库、时间、取数和网络仍需行为测试。
 
+## #52 按交付物验收与移交
+
+最小反例是工单已完成，客户只认可其中两份。报价含三行 100、200、300，允许结算的金额应为 300，第三份签收后才到 600。使用 #51 同一签署入口、#36 工单与原键回查。此处仅记录结算依据，未过账、未支付。
+
+```text
+销售在每行指定里程碑、交付物、标准、前提及期限 --> 双方签署同一报价
+  | 责任人按日历预约 --> 缺预约、冲突、前提未签收或旧订单 --> 不派工
+  | 时段内启动对应流程 --> #36 核对工单、运行和独立评审
+  | 独立质检人员核对产物 --> 输出接受和拒收两份待签原文
+  +-- 无回音或签名无效 --> 该项不增加可结算额
+  +-- 签名拒收 --> 新预约返工，保留拒收及其他项原件
+  +-- 签名接受 --> 只计本行，全部签收后记录文档与服务责任人
+```
+
+报价 terms.deliverables 与 lines 同序逐行对应。milestone 和 item 是标识，standard 为要求，prerequisite 可指向前一行或更早的 item。due 是晚于报价截止、不晚于合同交期的 UTC 秒。双方签署后，网页或 commitOrbitSales 使用 action.kind 为 deliver、order 为签约订单修订号、step 为以下动作，getOrbitBlueprint 的 delivery 读回结果。
+
+* reserve 带 item、resource、calendar、start、end。责任人提供人工日历依据。同公司同资源的时段含开始不含结束，跨项目排他。不能早于签约或超出交期。系统未接外部日历，无法独立确认资源在其他系统的占用。
+* start 带 item 与 workflow。责任人在预约内启动已发布手动流程，首个待派节点必须为 Guild。brief、金额取自已签行。派工读取再核有效时段和合同。超期时查订单、责任人、预约和受影响项，已发未核不自动重派。追加需求变更范围、价款与交期，须经新审查并重签，原记录可查。
+* inspect 带 item 和 evidence。另一管理员查同一运行的完成回执与结果摘要。respond 带 item、accepted 和 signature。原买方签署人签署对应 inspection.accept 或 reject 的精确 UTF-8 字节，签名格式同 #51。仅接受现行授权且公钥与该订单一致。文书绑定组织、订单、价格、标准、预约、运行、回执、质检与决定。未约定视同验收，失联保持待确认。
+* handover 带 serviceOwner 与 documentation。全部签收并核齐金额后仅能移交一次。
+
+| 验收 | 技能 | 核对范围 |
+| --- | --- | --- |
+| 1 | openchrono:verify | blueprint_milestones_partial_acceptance_rework_and_handover 两个里程碑，逐次累计 100、300、300、600。重放不叠加 |
+| 2 | openchrono:interrogate | 两份独立合同同资源冲突、预约前启动、跨人、前提未签及倒填签约前时间均拒绝 |
+| 3 | openchrono:implement | 700 的增补另批、重签，原单不能再启动，旧报价与已完成移交不变 |
+| 4 | app-frameworks、frontend-design、openchrono:interrogate | 双语表单只传选择与签名。未回复、口头同意、相反文书、返工前的签名和提前移交均不通过 |
+| 5 | openchrono:verify、openchrono:deploy-local | 隔离 MongoDB、合成身份和签署授权、服务端工单夹具。真实 Guild、客户签收、现场资源、故障和生产仍待验 |
+
+严格 verify.blueprint 验证 slot_overlap、milestone_ready、inspected、accepted_minor 和 handover_allowed。外部身份、签名库、工单与存储边界另按行为核对。
+
 ## #71 风险控制、独立复测与保密分派
 
 最小反例是一次失败的抽检被原执行人自己改成成功，或管理者从公共快照还原举报人。参考 [COSO 内控框架](https://www.coso.org/internal-control) 的控制活动和持续监督、[FRC 治理准则](https://www.frc.org.uk/library/standards-codes-policy/corporate-governance/uk-corporate-governance-code/) 的独立审查和 [NIST AI RMF](https://www.nist.gov/itl/ai-risk-management-framework) 的风险处置。条款、适用期、证据与风险偏好由本公司提供，系统无法替监管者确认其真实性。
