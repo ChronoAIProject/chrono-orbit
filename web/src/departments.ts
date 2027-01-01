@@ -22,17 +22,41 @@ export function assignments(edges: Chart['edges'], node: string, leader: string,
   return [...new Set(edges.filter(e => e.target === node && (e.kind === leader || e.kind === member)).map(e => e.source))]
 }
 
+type Binding = {workspaceId:string;departmentId:string;chartVersion:number}
+
+// Never substitute a suggested workspace for conflicting dispatches. An
+// explicit selection narrows the lookup but keeps all known bindings in it.
+export function rosterTarget(tickets: Binding[], suggested?: string, selected?: string) {
+  const matching = selected ? tickets.filter(t=>t.workspaceId===selected) : tickets
+  const first = matching[0]
+  if (first) {
+    if (!first.workspaceId || !first.departmentId || matching.some(t=>t.workspaceId!==first.workspaceId ||
+        t.chartVersion!==first.chartVersion || t.departmentId!==first.departmentId)) return
+    return {workspaceId:first.workspaceId,ticket:first}
+  }
+  const workspaceId = selected || suggested
+  if (workspaceId) return {workspaceId,ticket:undefined}
+}
+
 // A dispatch identifies the department to look up, not the people currently in it.
-export function departmentRoster(chart: ChartView, ticket: {workspaceId:string;departmentId:string;chartVersion:number},
+export function departmentRoster(chart: ChartView, ticket: Binding,
   node: string, department: Department) {
+  if (chart.version !== ticket.chartVersion || !ticket.departmentId || ticket.departmentId !== department.departmentId) return null
+  return mappedRoster(chart,ticket.workspaceId,node,department)
+}
+
+// The first lookup can precede any dispatch. The company endpoint resolves
+// the department for this exact workspace and node under the current admin.
+export function mappedRoster(chart: ChartView, workspaceId: string, node: string, department: Department) {
   const {mapping, members, leader} = department
   const aligned = department.state === 'matched' && department.differences.length === 0
   const ineligible = department.state === 'diverged' && !department.ready &&
     department.differences.length === 1 && department.differences[0] === 'eligibility'
   if (!mapping || !chart.active || !leader || (!aligned && !ineligible) || department.routing !== mapping.routing ||
       chart.subject !== department.subject || chart.organizationId !== department.organizationId || chart.issuer !== department.issuer ||
-      chart.version !== ticket.chartVersion || chart.version !== department.version || chart.version !== department.mappedVersion ||
-      ticket.workspaceId !== department.workspaceId || !ticket.departmentId || ticket.departmentId !== department.departmentId ||
+      !chart.version || chart.version !== department.version || chart.version !== department.mappedVersion ||
+      !workspaceId || workspaceId !== department.workspaceId || !department.departmentId ||
+      mapping.leaderRelation === mapping.memberRelation ||
       node !== department.node || department.name !== chart.active.nodes.find(n => n.id === node)?.label) return null
   const expected = assignments(chart.active.edges,node,mapping.leaderRelation,mapping.memberRelation)
   const heads = chart.active.edges.filter(e=>e.target===node && e.kind===mapping.leaderRelation)

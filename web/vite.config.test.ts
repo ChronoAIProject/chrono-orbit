@@ -4,6 +4,7 @@ import { createServer, get } from 'node:http'
 import test from 'node:test'
 import { apiProxy, deliveryReads, teamDirectory } from './vite.config.ts'
 import { serviceSummary, staffGroups, staffAt, staffIdentity } from './src/team.ts'
+import { department, departmentRoster, mappedRoster, rosterTarget } from './src/departments.ts'
 
 test('space local delivery reads across tabs without delaying a write or retaining a disconnected reader', t => {
   t.mock.timers.enable({apis: ['setTimeout']})
@@ -118,6 +119,49 @@ const node='editor'
 const employee={agentId,node,position:'Edit',duty:'Check the evidence'}
 const directory={...identity,role:undefined,version:7,workspaceId,purpose:'Journal',
   departments:[{name:'Newsroom',mission:'Research',staff:[employee]}],services:[]}
+
+test('a first roster read needs a live company mapping but no dispatch, publication or intake permission',async()=>{
+  const chart={...identity,version:7,active:{nodes:[{id:'team',label:'Editorial'},{id:node,label:'Editor'}],
+    edges:[{source:node,target:'team',kind:'lead'}]}}
+  const snapshot={...identity,workspaceId,departmentId:'dep_00000000000000000000000003',node:'team',version:7,
+    mappedVersion:7,revision:1,state:'matched',ready:false,differences:[],work:[],name:'Editorial',
+    leader:{type:'agent',id:agentId},members:[],routing:'open',mapping:{routing:'open',leaderRelation:'lead',
+      memberRelation:'assist',parties:[{node,id:agentId}]}}
+  const read=async (patch={})=>department(identity,workspaceId,'team',new AbortController().signal,undefined,
+    async (url,init)=>{
+      assert.equal(url,'/api/v1/companies/'+org+'/workspaces/'+workspaceId+'/departments/team')
+      assert.equal(init.method,'GET')
+      assert.equal(init.headers['X-Orbit-Subject'],identity.subject)
+      return Response.json({...snapshot,...patch})
+    })
+  const found=await read()
+  const people=new Map([[node,'lead']])
+  assert.deepEqual(mappedRoster(chart,workspaceId,'team',found),people)
+  assert.deepEqual(mappedRoster(chart,workspaceId,'team',await read({state:'diverged',differences:['eligibility']})),people)
+  for(const patch of [{organizationId:'other'},{issuer:'other'},{subject:'other'},{node:'other'},{workspaceId:'other'}])
+    await assert.rejects(read(patch),/department_unconfirmed/)
+  for(const patch of [{departmentId:null},{name:'Renamed'},{mappedVersion:6},{leader:null},{state:'unmapped'},
+    {routing:'leader'},{state:'archived'},{members:[{type:'agent',id:'agt_other'}]},
+    {mapping:{...snapshot.mapping,memberRelation:'lead'}}])
+    assert.equal(mappedRoster(chart,workspaceId,'team',await read(patch)),null)
+  assert.equal(mappedRoster(chart,'other','team',found),null)
+  assert.equal(mappedRoster(chart,workspaceId,'different',found),null)
+  assert.equal(departmentRoster(chart,{workspaceId,chartVersion:7,departmentId:''},'team',found),null)
+  assert.equal(departmentRoster(chart,{workspaceId,chartVersion:7,departmentId:'other'},'team',found),null)
+})
+
+test('a suggested workspace cannot break a tie or replace an existing binding',()=>{
+  const a={workspaceId,departmentId:'first',chartVersion:7}
+  const b={...a,workspaceId:'wsp_00000000000000000000000002',departmentId:'second'}
+  assert.equal(rosterTarget([]),undefined)
+  assert.deepEqual(rosterTarget([],workspaceId),{workspaceId,ticket:undefined})
+  assert.equal(rosterTarget([a,a],b.workspaceId)?.ticket,a)
+  assert.equal(rosterTarget([a,b],workspaceId),undefined)
+  assert.equal(rosterTarget([a,b],workspaceId,b.workspaceId)?.ticket,b)
+  for(const patch of [{departmentId:b.departmentId},{chartVersion:6},{departmentId:''}])
+    assert.equal(rosterTarget([a,{...a,...patch}],workspaceId,workspaceId),undefined)
+  assert.equal(rosterTarget([{...a,departmentId:''}],workspaceId),undefined)
+})
 
 test('local staff directory requires a live company admin and never passes through raw records',async()=>{
   let reads=0
