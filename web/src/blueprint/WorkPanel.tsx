@@ -1357,6 +1357,18 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   }
   const recent = mine.filter(r => workState(r) === 'active')
   const [kind,chooseKind] = useState('')
+  // Following a second link to the same library can change only the fragment.
+  // Scope the new selection to the URL, even when no new document is mounted.
+  useEffect(()=>{
+    if (!library) return
+    const changed = ()=>{
+      chooseKind('')
+      search('')
+      setSelection({key:'',hash:location.hash})
+    }
+    window.addEventListener('hashchange',changed)
+    return ()=>window.removeEventListener('hashchange',changed)
+  },[library])
   const outputs:OutputItem[] = library && company?.role==='admin' && !recordsUnavailable && !refreshing ?
     choices.flatMap(run=>{
       const artifact = approvedWork(run)
@@ -1384,7 +1396,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   const types = new Map(outputs.map(o=>[o.view.object.key,o.view.object.label]))
   const results = outputs.filter(o=>(!kind || kind===o.view.object.key) &&
     [o.excerpt,o.owner,o.reviewer,o.view.object.label,o.id].some(s=>s.toLowerCase().includes(query.trim().toLowerCase())))
-  const wanted = selection.hash.startsWith('#output-') ? selection.hash.slice(8) : undefined
+  const wanted = selection.hash.startsWith('#output-') ? selection.hash.slice(8) : selection.hash ? '' : undefined
   const selected = wanted===undefined ? (query.trim() ? undefined : results[0]) : results.find(o=>o.id===wanted)
   const waitingForIndex = refreshing || company===undefined || (company?.role==='admin' && !!mine.length && queue===undefined)
   function pickOutput(id:string,category=kind) {
