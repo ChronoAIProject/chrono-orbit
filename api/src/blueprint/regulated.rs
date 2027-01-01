@@ -793,7 +793,7 @@ pub(super) async fn regulated_read(
 #[utoipa::path(post,path="/api/v1/companies/{organization}/blueprint/regulated",operation_id="commitOrbitRegulated",
  params(("organization"=String,Path),("Idempotency-Key"=String,Header)),request_body=RegulatedCommand,security(("NyxIDProxy"=[]),("BrowserSession"=[])),
  responses((status=200,body=Receipt),(status=401,description="Sign in"),(status=403,description="Missing personal mandate"),(status=404,description="Not a member"),(status=409,description="Unresolved dependency or stale command"),(status=422,description="Invalid input"),(status=503,description="Unconfirmed")))]
-// verus-boundary 0681acb861de923162f56f884fafaafed6e2d1bc662467338a40710abdf5e27d Authenticates the original request once and submits a private CAS with fresh typed authorization on replay.
+// verus-boundary 8c2ac542651e56a4c5cc2969bf1981f03d80aa8c4bd69e54866b7f5a0a58e28d Uses the same typed fresh predicate for preflight and transaction admission. Rechecks the signing challenge under the charter guard.
 pub(super) async fn regulated_write(
     State(a): State<App>,
     Path(org): Path<String>,
@@ -810,7 +810,8 @@ pub(super) async fn regulated_write(
         collection: "orbitRegulated",
     };
     // Retain the same private revision for the second clock check under the charter guard.
-    let staged = if cmd.action.fresh() {
+    let new_work = cmd.action.fresh();
+    let staged = if new_work {
         let context = ledger(&a, &member).load().await?;
         Officer {
             action: "regulated",
@@ -836,10 +837,11 @@ pub(super) async fn regulated_write(
         None
     };
     cabinet
-        .commit(
+        .commit_with_admission(
             request_key(&h)?,
             cmd.expected_revision,
             &cmd,
+            new_work,
             |workspace, at| {
                 let officer = Officer {
                     action: "regulated",

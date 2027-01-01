@@ -640,13 +640,14 @@ async fn load(app: &App, m: &CompanyMember) -> Result<PurchaseBook> {
         .await?
         .unwrap_or_default())
 }
-// verus-boundary f547930c88330dcdda75d658030403e877fff66dd9f7b60b64fa6a5fdcf67e15 Guard the authoritative decision version with a real transactional write conflict. Use the same session for all financial changes, original evidence and receipt.
+// verus-boundary 0c8dd073ca11da16fc0f58b084c8ae4c37221617e1156c1e90871217216b60a4 Guard the decision and admission in the funding transaction. Recheck the exact supplier and bid validity for applications and orders after the last authorization call.
 async fn commit(
     app: &App,
     m: &CompanyMember,
     account: &CompanyAccount,
     mut b: PurchaseBook,
     mut r: PurchaseReceipt,
+    unbudgeted_work: bool,
 ) -> Result<PurchaseReceipt> {
     let db = &app.store.db;
     let mut session = db.client().start_session().await?;
@@ -679,14 +680,17 @@ async fn commit(
     if !crate::chart_policy::fits(bson::serialize_to_vec(&row).map_err(|_| UNKNOWN)?.len()) {
         return Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, "purchase_capacity"));
     }
-    let written = db
-        .collection::<Document>("companyPurchases")
-        .replace_one(doc! {"_id":id,"revision":old}, row)
-        .upsert(old == 0)
-        .session(&mut session)
-        .await?;
-    if written.modified_count != 1 && written.upserted_id.is_none() {
+    if !stage_supply(&app.store, &mut session, "companyPurchases", &id, old, row).await? {
+        let _ = session.abort_transaction().await;
         return Err(STALE);
+    }
+    // Approval raises the hold and is already guarded by fund. Applications
+    // and invoice matches commit no new budget entry to guard their admission.
+    if unbudgeted_work {
+        if let Err(error) = blueprint::guard_operating(app, m, &mut session).await {
+            let _ = session.abort_transaction().await;
+            return Err(error);
+        }
     }
     if account.role(&m.organization_id).await? != "admin" {
         return Err(DENIED);
@@ -703,12 +707,29 @@ async fn commit(
             .find(|o| o.need.id == *order)
             .ok_or(STALE)?;
         let q = if matches!(r.input.change, PurchaseAction::Approve { .. }) {
-            o.need.qualify(&b.suppliers, identity::now())?;
             &o.approval
         } else {
             o.match_request.as_ref().ok_or(STALE)?
         };
         if q.check(app, m, run).await? != version {
+            return Err(STALE);
+        }
+    }
+    // No intervening remote call between the final expiry check and commit.
+    let sourcing = match &r.input.change {
+        PurchaseAction::Request { need } => Some(&need.id),
+        PurchaseAction::Approve { order, .. } => Some(order),
+        _ => None,
+    };
+    if let Some(order) = sourcing {
+        let o = b
+            .orders
+            .iter_mut()
+            .find(|o| o.need.id == *order)
+            .ok_or(STALE)?;
+        if !matches!(o.need.qualify(&b.suppliers, identity::now()), Ok(action) if action == o.approval.action)
+        {
+            let _ = session.abort_transaction().await;
             return Err(STALE);
         }
     }
@@ -764,7 +785,7 @@ async fn read(
 #[utoipa::path(post,path="/api/v1/companies/{organization}/procurement",operation_id="updateCompanyProcurement",
  params(("organization"=String,Path)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),request_body=PurchaseCommand,
  responses((status=200,body=PurchaseReceipt),(status=401,description="Sign in"),(status=403,description="Not authorized"),(status=404,description="Unavailable"),(status=409,description="Conflict or insufficient funds"),(status=413,description="Journal full"),(status=422,description="Invalid evidence"),(status=503,description="Read original key")))]
-// verus-boundary 309d970893d0811cd83ecafbabc969e5885f42766db7a45872f030a212b508b3 Consume one verified identity, check current access, then recover unknown or conflicting writes only from the original company and exact command.
+// verus-boundary 6932ff57db1e911215f418ce281e443646672a2b48beb0d8116a7af809bddb01 Consume one verified identity, check current access, then recover unknown or conflicting writes only from the original company and exact command.
 async fn update(
     State(app): State<App>,
     Path(org): Path<String>,
@@ -792,13 +813,13 @@ async fn update(
     if let Some(r) = b.replay(&cmd)? {
         return Ok(Json(r));
     }
-    if matches!(
+    let unbudgeted_work = matches!(
         &cmd.change,
         PurchaseAction::Request { .. }
-            | PurchaseAction::Approve { .. }
             | PurchaseAction::ApproveMatch { .. }
             | PurchaseAction::SubmitMatch { .. }
-    ) {
+    );
+    if unbudgeted_work || matches!(&cmd.change, PurchaseAction::Approve { .. }) {
         blueprint::admit_new(&app, &m.issuer, &m.organization_id, None).await?;
     }
     let r = b.apply(&app, &m, cmd.clone()).await?;
@@ -807,7 +828,7 @@ async fn update(
         gate.0.notify_one();
         gate.1.notified().await;
     }
-    match commit(&app, &m, &account, b, r).await {
+    match commit(&app, &m, &account, b, r, unbudgeted_work).await {
         Ok(r) => Ok(Json(r)),
         Err(e) if !e.0.is_server_error() && e.0 != StatusCode::CONFLICT => Err(e),
         Err(e) => {

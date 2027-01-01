@@ -167,7 +167,17 @@ async fn decision(
     graph["nodes"][0]["action"]["table"]["action"] = q["action"].clone();
     flow(app, buyer, old, json!({"kind":"save","graph":graph})).await;
     flow(app, buyer, old + 1, json!({"kind":"publish","draft":old+1})).await;
-    let receipt=flow(app,buyer,old+2,json!({"kind":"start","version":old+2,"trigger":"manual","key":q["key"],"input":{"amountMinor":q["amountMinor"],"values":{"brief":q["brief"]}}})).await;
+    run_decision(app, buyer, reviewer, q, old + 2, old + 2).await
+}
+async fn run_decision(
+    app: &App,
+    buyer: &HeaderMap,
+    reviewer: &HeaderMap,
+    q: &Value,
+    revision: i64,
+    version: i64,
+) -> Value {
+    let receipt=flow(app,buyer,revision,json!({"kind":"start","version":version,"trigger":"manual","key":q["key"],"input":{"amountMinor":q["amountMinor"],"values":{"brief":q["brief"]}}})).await;
     let path = format!("{DIRECTORY}/{A}/blueprint");
     let book = expect(app, M::GET, &path, buyer, Value::Null, 200).await;
     let binding = &book["workflows"]["runs"]
@@ -176,7 +186,7 @@ async fn decision(
         .last()
         .unwrap()["decisions"][0]["binding"];
     let id = &receipt["instance"];
-    flow(app,reviewer,old+3,json!({"kind":"signal","run":id,"activation":1,"key":"approved","signal":{"kind":"decide","reply":{"binding":binding,"seat":0,"approved":true}}})).await;
+    flow(app,reviewer,revision+1,json!({"kind":"signal","run":id,"activation":1,"key":"approved","signal":{"kind":"decide","reply":{"binding":binding,"seat":0,"approved":true}}})).await;
     id.clone()
 }
 pub(super) async fn prepare(app: &App, h: &HeaderMap, other: &HeaderMap) -> (String, Value) {
@@ -517,5 +527,212 @@ async fn procurement_pause_after_preflight_cannot_increase_reserved_funds() {
         end["receipts"].as_array().unwrap().last().unwrap()["balance"]["held"],
         800
     );
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn procurement_late_request_cannot_commit_after_pause() {
+    let server = authority(Default::default()).await;
+    let db = format!("new_purchase_{}", ObjectId::new());
+    let app = transaction_replica(&server, &db).await;
+    let other = transaction_replica(&server, &db).await;
+    let h = login(&app, FOUNDER).await;
+    chart::setup(&app, &h, A).await;
+    let p = format!("{DIRECTORY}/{A}/procurement");
+    let expires = now() + 900;
+    for (n, name) in [(0, "A"), (1, "B")] {
+        expect(
+            &app,
+            M::POST,
+            &p,
+            &h,
+            op(n, FOUNDER, vendor(name, expires)),
+            200,
+        )
+        .await;
+    }
+    pause_before_supply_write(
+        &app,
+        &other,
+        &p,
+        &h,
+        op(2, FOUNDER, quotes(expires)),
+        &crate::companies::procurement::BEFORE_PURCHASE,
+    )
+    .await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn procurement_supplier_expires_between_quotation_and_commit() {
+    let server = authority(Default::default()).await;
+    let db = format!("purchase_expiry_{}", ObjectId::new());
+    let app = transaction_replica(&server, &db).await;
+    let other = transaction_replica(&server, &db).await;
+    let h = login(&app, FOUNDER).await;
+    chart::setup(&app, &h, A).await;
+    let path = format!("{DIRECTORY}/{A}/procurement");
+    let valid = now() + 900;
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &h,
+        op(0, FOUNDER, vendor("A", valid)),
+        200,
+    )
+    .await;
+    let until = now() + 3;
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &h,
+        op(1, FOUNDER, vendor("B", until)),
+        200,
+    )
+    .await;
+    let before = expect(&app, M::GET, &path, &h, Value::Null, 200).await;
+    let input = op(2, FOUNDER, quotes(valid));
+    let race = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    let late = crate::companies::procurement::BEFORE_PURCHASE.scope(
+        race.clone(),
+        call(
+            &other,
+            M::POST,
+            &path,
+            proxy(FOUNDER, "account:read"),
+            input.clone(),
+        ),
+    );
+    tokio::pin!(late);
+    tokio::select! {
+        _ = race.0.notified()=>{},
+        result = &mut late=>panic!("qualification was not accepted before expiry {result:?}"),
+    }
+    let checked = now();
+    assert!(checked < until);
+    let deadline = std::time::UNIX_EPOCH + std::time::Duration::from_secs(until);
+    tokio::time::sleep(
+        deadline
+            .duration_since(std::time::SystemTime::now())
+            .unwrap_or_default(),
+    )
+    .await;
+    let released = now();
+    assert!(released >= until && released < valid);
+    race.1.notify_one();
+    let (status, _, _) = late.await;
+    let after = expect(&app, M::GET, &path, &h, Value::Null, 200).await;
+    println!("purchase qualification accepted={checked} supplier_until={until} quote_until={valid} released={released} status={status} revision={} -> {}",before["revision"],after["revision"]);
+    assert_eq!(status, 409);
+    assert_eq!(before, after);
+    expect(&app, M::POST, &path, &h, input, 409).await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn procurement_single_source_needs_a_distinct_decision_on_the_identical_brief() {
+    let server = authority(Arc::new(Mutex::new(Authority {
+        peer_admin: true,
+        ..Default::default()
+    })))
+    .await;
+    let db = format!("single_source_{}", ObjectId::new());
+    let app = transaction_replica(&server, &db).await;
+    let peer = transaction_replica(&server, &db).await;
+    let h = login(&app, FOUNDER).await;
+    let g = login(&peer, GUEST).await;
+    let (path, _) = prepare(&app, &h, &g).await;
+    let mut single = quotes(now() + 900);
+    let need = &mut single["need"];
+    need["id"] = json!("sole");
+    need["quotes"].as_array_mut().unwrap().remove(0);
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &h,
+        op(3, FOUNDER, single.clone()),
+        403,
+    )
+    .await;
+    single["need"]["exception"] = json!("emergency-sale-1");
+    expect(&app, M::POST, &path, &h, op(3, FOUNDER, single), 200).await;
+    let book = expect(&peer, M::GET, &path, &g, Value::Null, 200).await;
+    let bids = &book["orders"][0]["need"]["quotes"];
+    assert_eq!(bids[0]["supplier"], "B");
+    assert_eq!(
+        bids[0]["unitMinor"].as_i64().unwrap() + bids[0]["freightMinor"].as_i64().unwrap(),
+        10
+    );
+    assert_eq!(bids[1]["supplier"], "A");
+    assert_eq!(
+        bids[1]["unitMinor"].as_i64().unwrap() + bids[1]["freightMinor"].as_i64().unwrap(),
+        13
+    );
+    let mandate = &book["orders"][1]["approval"];
+    assert_eq!(mandate["action"], "single_purchase");
+    assert_eq!(mandate["amountMinor"], 1000);
+    // Same reviewer, key, amount and brief through the ordinary purchase table v2.
+    let regular = run_decision(&app, &h, &g, mandate, 4, 2).await;
+    let confirmation =
+        |run: Value| op(4, GUEST, json!({"kind":"approve","order":"sole","run":run}));
+    expect(&peer, M::POST, &path, &g, confirmation(regular), 403).await;
+    assert_eq!(
+        book,
+        expect(&peer, M::GET, &path, &g, Value::Null, 200).await
+    );
+    let special = decision(&app, &h, &g, mandate, 6).await;
+    let command = confirmation(special);
+    let receipt = expect(
+        &peer,
+        M::POST,
+        &path,
+        &proxy(GUEST, "account:read"),
+        command.clone(),
+        200,
+    )
+    .await;
+    assert_eq!(receipt["heldMinor"], 1000);
+    assert_eq!(
+        receipt,
+        expect(&app, M::POST, &path, &g, command, 200).await
+    );
+    let saved = expect(&app, M::GET, &path, &h, Value::Null, 200).await;
+    assert_eq!(saved["revision"], 5);
+    assert_eq!(saved["orders"][1]["need"]["exception"], "emergency-sale-1");
+    assert_eq!(saved["orders"][1]["signer"], GUEST);
+    assert_eq!(saved["orders"][1]["approval"], *mandate);
+    println!("sourcing B=9+1 A=8+5 no-exception=403 same-brief purchase=403 single_purchase={} held={} r{}",receipt["blueprintRevision"], receipt["heldMinor"],saved["revision"]);
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn procurement_replay_while_creating_the_same_request() {
+    let server = authority(Default::default()).await;
+    let db = format!("duplicate_{}", ObjectId::new());
+    let app = transaction_replica(&server, &db).await;
+    let other = transaction_replica(&server, &db).await;
+    let h = login(&app, FOUNDER).await;
+    chart::setup(&app, &h, A).await;
+    let path = format!("{DIRECTORY}/{A}/procurement");
+    let valid = now() + 900;
+    for (rev, supplier) in [(0, "A"), (1, "B")] {
+        expect(
+            &app,
+            M::POST,
+            &path,
+            &h,
+            op(rev, FOUNDER, vendor(supplier, valid)),
+            200,
+        )
+        .await;
+    }
+    simultaneous_supply_retry(&app, &other, &path, &h, op(2, FOUNDER, quotes(valid))).await;
     app.store.db.drop().await.unwrap();
 }

@@ -6560,7 +6560,7 @@ async fn blueprint_quality_stops_bad_release_and_checks_actual_restore() {
     for h in [web(), proxy()] {
         expect(&app, M::GET, &url, &h, Value::Null, 403).await;
     }
-    annual_foundation(&app, mandates()).await;
+    annual_foundation(&app, with_lifecycle(mandates())).await;
 
     let profile = format!("/api/v1/companies/{ORG}/workspaces/{WS}/agents/{AG}/profile");
     let edit = |r: i64, change: Value| json!({"issuer":ISSUER,"subject":ACCOUNT,"requestId":format!("aaaaaaaa-aaaa-4aaa-8aaa-{r:012}"),"expectedRevision":r,"change":change});
@@ -6634,28 +6634,53 @@ async fn blueprint_quality_stops_bad_release_and_checks_actual_restore() {
     expect(&app, M::PUT, &profile, &web(), publish(3), 200).await;
     save(3, freeze(4), web(), 200).await;
     save(4, evaluation(4, false, false), peer(), 200).await;
-    save(5, reserve(4, "root", None, 40), audit(), 200).await;
+    // First let the reservation hold the charter write. The decision must
+    // lose this race, and its very same key can then win against the child.
+    let pause = lifecycle_vote(&app, ORG, "2027 0 Pause".into()).await;
+    let mark = Arc::new(Interruption {
+        at: Cut::JournalStaged,
+        reached: Default::default(),
+        resume: Default::default(),
+    });
+    let first = INTERRUPT.scope(
+        mark.clone(),
+        save(5, reserve(4, "root", None, 40), audit(), 200),
+    );
+    tokio::pin!(first);
+    tokio::select! {
+        _=mark.reached.notified()=>{}
+        r=&mut first=>panic!("missing trial guard {r}"),
+    }
+    let (code, _, error) = operating_decision(&app, pause, 0, "pause").await;
+    println!("private guard held for root, pause HTTP {code} {error}");
+    assert!(matches!(
+        code,
+        StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE
+    ));
+    mark.resume.notify_one();
+    let root = first.await;
+    assert_eq!(root["revision"], 6);
     let child = reserve(4, "child", Some("root"), 30);
-    let states = app.store.durable_collection("orbitLifecycle");
-    let gate = doc! {"issuer":ISSUER,"organization":ORG,"year":0_i64};
-    states
-        .insert_one(doc! {"_id":&gate,"records":{"mode":"paused","resumed":0_i64}})
-        .await
-        .unwrap();
+    pause_before_private_commit(
+        &app,
+        &path,
+        "orbitQuality",
+        pause,
+        audit(),
+        cmd(6, child.clone()),
+    )
+    .await;
     let denied = save(6, child.clone(), peer(), 409).await;
     assert_eq!(denied["error"], "company_paused");
     assert_eq!(
-        save(5, reserve(4, "root", None, 40), peer(), 200).await["revision"],
-        6
+        save(5, reserve(4, "root", None, 40), peer(), 200).await,
+        root
     );
     assert_eq!(
-        states
-            .update_one(doc! {"_id":gate}, doc! {"$set":{"records.mode":"active"}})
-            .await
-            .unwrap()
-            .modified_count,
-        1
+        save(5, reserve(4, "root", None, 41), peer(), 409).await["error"],
+        "idempotency_conflict"
     );
+    resume_private_company(&app).await;
     assert_eq!(
         save(6, child.clone(), peer(), 200).await,
         save(6, child.clone(), audit(), 200).await
@@ -6685,6 +6710,22 @@ async fn blueprint_quality_stops_bad_release_and_checks_actual_restore() {
         .await
         .unwrap();
     save(9, evaluation(9, false, false), audit(), 409).await;
+
+    let wind = lifecycle_vote(&app, ORG, "2027 2 WindDown".into()).await;
+    apply_operating_decision(&app, wind, 2, "windDown").await;
+    assert_eq!(
+        save(9, reserve(4, "later", Some("child"), 1), peer(), 409).await["error"],
+        "company_paused"
+    );
+    let measure = json!({"kind":"measure","id":4,"task":"root","actual":34});
+    let settled = save(9, measure.clone(), peer(), 200).await;
+    assert_eq!(settled, save(9, measure, audit(), 200).await);
+    let final_view = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
+    let charges = &final_view["runs"][1]["charges"];
+    assert_eq!(charges[0]["actual"], 34);
+    assert_eq!(charges[1], view["runs"][1]["charges"][1]);
+    assert_eq!(final_view["runs"][0], view["runs"][0]);
+    println!("private wind-down root measurement {settled} charges={charges}");
 
     for h in [web(), proxy()] {
         expect(&app, M::GET, &url.replace(ORG, OTHER), &h, Value::Null, 404).await;
@@ -6882,6 +6923,135 @@ async fn blueprint_incident_three_impacts_verify_independent_correction() {
     for h in [web(), proxy()] {
         expect(&app, M::GET, &url, &h, Value::Null, 403).await;
     }
+}
+
+// Add the same independent lifecycle executor as in the company pause tests.
+fn with_lifecycle(mut draft: Value) -> Value {
+    let terms = crate::blueprint::lifecycle_tests::mandates(TWO);
+    draft["assemblies"][0]["procedure"]["noticeSeconds"] = json!(0);
+    for (target, source) in [
+        ("/articles", &terms["articles"]),
+        ("/controls/rules", &terms["controls"]["rules"]),
+    ] {
+        let entry = source
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["action"] == "lifecycle")
+            .unwrap();
+        draft
+            .pointer_mut(target)
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .push(entry.clone());
+    }
+    draft
+}
+
+async fn operating_decision(
+    app: &App,
+    motion: i64,
+    revision: i64,
+    directive: &str,
+) -> (StatusCode, HeaderMap, Value) {
+    let path = format!("/api/v1/companies/{ORG}/blueprint/lifecycle");
+    let cmd = json!({"year":2027,"edition":4,"expectedRevision":revision,"action":{"kind":"decide","motion":motion,"directive":directive}});
+    let executor = browser(app, CHECK, Some("check".into()));
+    call(app, M::POST, &path, keyed(executor, directive), cmd).await
+}
+
+async fn apply_operating_decision(app: &App, motion: i64, revision: i64, directive: &str) {
+    let (status, _, result) = operating_decision(app, motion, revision, directive).await;
+    assert_eq!(status, 200, "{result}");
+    assert_eq!(result["revision"], revision + 1);
+    let view = expect(
+        app,
+        M::GET,
+        &format!("/api/v1/companies/{ORG}/blueprint/lifecycle?year=2027"),
+        &proxy(),
+        Value::Null,
+        200,
+    )
+    .await;
+    assert_eq!(view["revision"], revision + 1);
+    assert_eq!(
+        view["mode"],
+        match directive {
+            "pause" => "paused",
+            "resume" => "active",
+            "windDown" => "windingDown",
+            _ => unreachable!(),
+        }
+    );
+    println!(
+        "private decision {directive} motion={motion} receipt={result} mode={}",
+        view["mode"]
+    );
+}
+
+// The vote is already final. Only the first lifecycle decision, which restores
+// the charter revision, commits between fresh-work preflight and private CAS.
+async fn pause_before_private_commit(
+    app: &App,
+    path: &str,
+    collection: &str,
+    motion: i64,
+    headers: HeaderMap,
+    request: Value,
+) {
+    let rows = app.store.durable_collection(collection);
+    let filter = doc! {"_id.issuer":ISSUER,"_id.organization":ORG};
+    let before = rows.find_one(filter.clone()).await.unwrap().unwrap();
+    let rev = before.get_i64("revision").unwrap();
+    assert_eq!(request["expectedRevision"], rev);
+    let charter = app.store.durable_collection("orbitBlueprints");
+    let original = charter.find_one(filter.clone()).await.unwrap().unwrap();
+    let gate = app.store.durable_collection("orbitLifecycle");
+    assert!(gate.find_one(filter.clone()).await.unwrap().is_none());
+    let mark = Arc::new(Interruption {
+        at: Cut::BeforeJournal,
+        reached: Default::default(),
+        resume: Default::default(),
+    });
+    let post = INTERRUPT.scope(
+        mark.clone(),
+        call(app, M::POST, path, keyed(headers, "late-private"), request),
+    );
+    tokio::pin!(post);
+    tokio::select! {
+        _=mark.reached.notified()=>{}
+        (code,_,body)=&mut post=>panic!("{collection} did not reach private commit: {code} {body}"),
+    }
+    println!("private staged {collection} r{rev} before first pause");
+    apply_operating_decision(app, motion, 0, "pause").await;
+    let paused = gate.find_one(filter.clone()).await.unwrap().unwrap();
+    assert_eq!(paused.get_i64("revision").unwrap(), 1);
+    assert_eq!(
+        before,
+        rows.find_one(filter.clone()).await.unwrap().unwrap()
+    );
+    mark.resume.notify_one();
+    let (status, _, body) = post.await;
+    let after = rows.find_one(filter.clone()).await.unwrap().unwrap();
+    println!(
+        "private resume {collection} HTTP {status} {body} revision {rev}->{} unchanged={}",
+        after.get_i64("revision").unwrap(),
+        before == after
+    );
+    assert_eq!(status, 409);
+    assert_eq!(body["error"], "company_paused");
+    assert_eq!(before, after);
+    assert_eq!(
+        paused,
+        gate.find_one(filter.clone()).await.unwrap().unwrap()
+    );
+    assert_eq!(original, charter.find_one(filter).await.unwrap().unwrap());
+}
+
+async fn resume_private_company(app: &App) {
+    let motion = lifecycle_vote(app, ORG, "2027 1 Resume".into()).await;
+    apply_operating_decision(app, motion, 1, "resume").await;
 }
 
 async fn lifecycle_vote(app: &App, org: &str, text: String) -> i64 {
@@ -8348,7 +8518,7 @@ async fn blueprint_regulated_requires_signed_qualified_handoff_and_consent() {
     for h in [web(), proxy()] {
         expect(&app, M::GET, &url, &h, Value::Null, 403).await;
     }
-    annual_foundation(&app, mandates()).await;
+    annual_foundation(&app, with_lifecycle(mandates())).await;
     use crate::blueprint::{
         decision_tests::{row, table_graph},
         pending_dispatches, record_dispatch, DispatchReport, DispatchState,
@@ -8550,11 +8720,23 @@ async fn blueprint_regulated_requires_signed_qualified_handoff_and_consent() {
     handoff(13, SECOND).await;
     let v = expect(&app, M::GET, &url, &signer(), Value::Null, 200).await;
     let signature = key.sign(v["cases"][1]["challenge"].as_str().unwrap().as_bytes());
-    save(14, intake(THIRD, "other", "south", 2, at), web(), 200).await;
+    let third = intake(THIRD, "other", "south", 2, at);
+    let filed = save(14, third.clone(), web(), 200).await;
     apply(14, THIRD).await;
     let pending = pending_dispatches(&app, &member).await.unwrap();
     assert_eq!(pending.len(), 1);
+    pause_before_private_commit(
+        &app,
+        &path,
+        "orbitRegulated",
+        lifecycle_vote(&app, ORG, "2027 0 Pause".into()).await,
+        peer(),
+        cmd(15, follow(THIRD, "escalate")),
+    )
+    .await;
+    assert_eq!(filed, save(14, third, proxy(), 200).await);
     save(15, follow(THIRD, "withdraw"), proxy(), 200).await;
+    resume_private_company(&app).await;
     assert!(pending_dispatches(&app, &member).await.unwrap().is_empty());
     assert!(!crate::blueprint::service_job(&app, &member, &pending[0])
         .await
@@ -9012,7 +9194,7 @@ async fn blueprint_consulting_two_signed_clients() {
     for h in [web(), proxy()] {
         expect(&app, M::GET, &view, &h, Value::Null, 403).await;
     }
-    annual_foundation(&app, charter()).await;
+    annual_foundation(&app, with_lifecycle(charter())).await;
     let mut delivery = crate::blueprint::improvement_tests::correction_flow();
     delivery["nodes"][0]["action"]["table"]["action"] = json!("project");
     publish_sales_flows_at(&app, root, 4, Some(delivery)).await;
@@ -9221,7 +9403,7 @@ async fn blueprint_consulting_two_signed_clients() {
         .await;
     let close = json!({"kind":"close","method":"peerReview"});
     change!(peer(), hourly, close.clone(), 409);
-    for (order, instance, party, minor, key, _, _) in cases {
+    for (order, instance, party, minor, key, op, original) in cases {
         let deliver = |step: Value| json!({"kind":"deliver","order":order,"step":step});
         sale!(
             web(),
@@ -9332,6 +9514,31 @@ async fn blueprint_consulting_two_signed_clients() {
         annual!(&bank, web(), allocate(&key));
         change!(review(), order, close.clone(), 409);
         annual!(&book, review(), decide(rev));
+        if order == hourly {
+            let note = json!({"kind":"note","fact":"late","attachment":"internal","conversation":"pending"});
+            pause_before_private_commit(
+                &app,
+                &path,
+                "orbitConsulting",
+                lifecycle_vote(&app, ORG, "2027 0 Pause".into()).await,
+                client(),
+                cmd(order, current, note),
+            )
+            .await;
+            let replay = expect(
+                &app,
+                M::POST,
+                &path,
+                &keyed(other(), &op),
+                original.clone(),
+                200,
+            )
+            .await;
+            assert_eq!(
+                replay["revision"],
+                original["expectedRevision"].as_i64().unwrap() + 1
+            );
+        }
         ENGAGEMENT_AT
             .scope(start + 3602, async {
                 change!(peer(), order, close.clone(), 200);

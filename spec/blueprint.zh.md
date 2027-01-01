@@ -806,6 +806,14 @@ Handle 报告信号 --> 去重并按动作停发 --> 提议交班 --> 已授权�
 | 4 | interrogate、implement 由 exit_entry、exit_clear、departure_pending、exit_complete 检查八类清单、责任人、账龄、独立核实和保留期。核对 #23 交接、未查证外部权限、未结订单、占用、凭证、税务和保全。合成测试先以缺项和未结预算阻断，再结清并归档。原绑定仍可读，另一公司仍营业 |
 | 5 | deploy-local、ship-change 见 blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work、lifecycle_resume_consumes_old_slots_without_starting_work、前端主体错配及 Chrome 合成撤权回放。匿名缺参最初返回 400，改为先鉴权后原发现测试通过 |
 
+### 暂停与私有台账（#75 第 3 项，#65、#68、#73）
+
+openchrono:interrogate 在 f68712a 的真实单节点副本集上用 pause_before_private_commit 挂起已通过预检的请求。暂停动议已表决，执行人提交首份决议，代理回读 paused r1 后才放行原请求。咨询笔记 r8→9、专业服务升级 r15→16、试用子额度 r6→7 原来均返回 200。暂停与业务写入争用同一蓝图，但暂停事务恢复原修订号，事后只查修订号看不出已经停业。
+
+openchrono:architect、openchrono:implement 沿用各入口的分类。质量只检查新增试用额度，专业服务检查受理、签署、升级与提醒，咨询检查结项和处置以外的动作。Cabinet 按当前授权核对原键后，只有新增工作需要在 guard_revision 的两次条件写成功后、同一事务内读取本公司营业状态。拒绝时私有行及回执均不提交。暂停、复业、清算决议自身仍可按章程执行。
+
+openchrono:verify 对照 company_operating 与三个原双端用例。暂停先完成时均为 409 company_paused，整个私有文档、蓝图和暂停记录保持不变。试用先取得写保护时，竞争暂停未生效，试用提交后以原键执行暂停成功。原回执、撤回、结项、到期处置和旧额度实测仍可按各自授权办理。只覆盖同库事务及合成身份，未核外部履行、切主或生产。
+
 ### 暂停与同库首发（#75 第 3 项及 #38）
 
 在 cd24675 上，首发已经通过检查。独立执行人按动议暂停公司，代理看到 paused r1、未决订单和占用，接收方还没有记录。放行首发后却新增了一条服务记录，订单变为 confirmed，结算限制也被解除。
@@ -1086,3 +1094,13 @@ openchrono:verify 用 pause_before_journal 核对 409 company_paused 与整份�
 openchrono:interrogate 在真实副本集的定时器预检后、蓝图条件写前分别插入暂停和暂停后复业。原来两种情况各启动一次。openchrono:architect、openchrono:implement 让定时任务在同一事务内按原时段与最近复业秒复核 company_operating。所有公司状态决议在 Cabinet::persist 中先写公司蓝图版本，蓝图提交已占住同一行，因此在这笔事务中只读该公司状态即可，不会为普通蓝图额外创建生命周期集合。独立月账与采购仍使用各自的事务保护。
 
 openchrono:verify 的 clock_must_not_launch_a_slot_across_pause_or_resume 使用时段和暂停投影夹具。两种交错都只消费一次原时段，r4、consumed=1、runs=0。原流程到期收尾和服务升级不因停业丢失。未覆盖远程发送或多节点切主。
+
+### 暂停后的新采购、开批和库存预留（#56、#57、#58、#75）
+
+prd-development、openchrono:interrogate 以业务员能否接新单为准。两个独立应用使用同一个 MongoDB 副本集。代理通过预检后，在实际写入前挂起。插入并读回该公司暂停状态，网页确认业务版本未变后放行。旧实现仍接受新采购 r2→3、开批 r1→2。这里用暂停投影控制时序，私有台账另有正式决议用例。
+
+openchrono:architect、openchrono:implement 让新申请、送审匹配和匹配核准与营业状态在同一事务提交。核准采购增加预占时仍由 fund 保护。普通工艺开批、预留、移库、发运、换货、预约与复机沿用原先的预检范围，在副本集上提交前用 guard_operating 核实。设施与承诺原有的蓝图、授权、有效期和分配检查仍适用。普通工艺仅在明确的独立可写单机保留单文档条件写。单机无法提交暂停决议，也没有跨集合原子性。停止、清点、退回、缩额及原键查证按原权限继续。
+
+openchrono:deploy-local、openchrono:verify 对应 operations_late_issue_cannot_commit_after_pause、procurement_late_request_cannot_commit_after_pause。采购申请、开批、预留均返回 409 company_paused，r2、r1、r5 和暂停记录分别保持原值。复业后提交，重新暂停仍能跨端回读原键。两个请求争抢末件仅一单成功。没有验证外部承运商、真实支付、故障切主或生产。
+
+同键碰撞由 operations_replay_while_opening_the_same_batch 和 procurement_replay_while_creating_the_same_request 验证。先暂写不提交，等另一应用的同一命令遇到写冲突、订阅该公司台账且首次多数读取仍为旧版，再放行首笔。两个请求均取得同一回执，历史仅一条，原键改版本拒绝。stage_supply 只有在条件写报重复键或事务冲突时才等候一次，订阅及等候合计最多 500 毫秒。仅原台账多数回读且主体、原键和命令一致才能确认，事件、超时或通知失败都不能代替原件。不自动重写。

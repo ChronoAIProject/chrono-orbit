@@ -185,6 +185,7 @@
 
 - `getCompanyProcurement` 与 `updateCompanyProcurement` 使用同一公司台账。单一来源和关联交易需要依据及专门动作。独立签署人按原申请键、金额、brief 核对已完成的决策流程。提交前重查授权、叫停与撤销。
 - 在下单事务内保护蓝图版本和预算。分批到货、退货和取消复算预占。申请人不能收货。按订单、合格净收货、同价发票的最小量计算应付。拒绝重复发票，收款资料或数量变更使原核准失效。
+- #56.1 的 openchrono:interrogate、openchrono:verify 对应 procurement_supplier_expires_between_quotation_and_commit 和 procurement_single_source_needs_a_distinct_decision_on_the_identical_brief。提交新申请和核准订单前，完成外部权限回读后，按当前秒重核供应商版本、资质和每项报价。报价有效但供应商到期时，拒绝申请且不增加台账版本。含运费单价 9+1 优先于 8+5。单一来源缺依据或仅有相同主体、申请键、金额及摘要的普通审批均拒绝。独立人员经 single_purchase 决议核准后预占 1000，双端取回同一回执。使用合成身份与供应商材料，未向外部机构核验资质。
 
 ## 生产与独立放行
 
