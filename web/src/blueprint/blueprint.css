@@ -470,6 +470,31 @@
   .desk-rail .desk-company b { min-width:0; }
 }
 
+@media(max-width:520px) {
+  .orbit-site .blueprint:has(.desk-team) { padding-top:12px; }
+  .desk-team .desk-heading { gap:6px; }
+  .desk-team .desk-heading div > small { display:none; }
+  .desk-team .desk-heading h1 { font-size:20px; }
+  .desk-team .desk-tools { gap:5px; }
+  .orbit-site .desk-team .org-mode[role=group] button:not(.primary-button) { padding:7px 8px; }
+  .desk-team .desk-heading .desk-tools > button:not(.primary-button), .desk-team .desk-tools > details > summary {
+    padding:0; gap:0; width:36px; height:36px; justify-content:center; font-size:0;
+  }
+  .desk-team .desk-tools > details > summary svg:last-child { display:none; }
+  .desk-team .desk-tools > details > summary svg:first-child, .desk-team .desk-tools > button svg { width:17px; height:17px; }
+}
+@media(max-width:380px) {
+  .desk-team .desk-heading .org-mode button svg { display:none; }
+  .desk-team .desk-business { padding:10px; }
+  .desk-team .desk-process { padding-inline:0; }
+  .desk-team .desk-business[data-compact] .desk-step > div { padding:8px; }
+  .desk-team .desk-business[data-compact] .desk-step > div > header { gap:5px; }
+  .desk-team .desk-business[data-compact] .desk-actors { gap:4px; }
+  .desk-team .desk-actors > button:last-child > svg { display:none; }
+  .desk-team .desk-actors > button:not(.primary-button):not(:last-child) { gap:3px; }
+  .desk-team .desk-actors .desk-face { width:21px; height:21px; }
+}
+
 .desk-login { width:min(100%,430px); margin:10vh auto; text-align:center; padding:32px 24px; border:1px solid var(--line); background:var(--panel); border-radius:15px; }
 .desk-login > svg { color:var(--accent); }
 .desk-login > p { margin:8px auto 24px; max-width:32ch; }

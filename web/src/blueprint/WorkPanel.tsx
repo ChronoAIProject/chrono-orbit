@@ -1187,8 +1187,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       </div>
       <div className="desk-tools">
         {team && current && <ChartMode t={chartCopy} detailed={detailed} change={setDetailed}/>}
-        {refresh && <button type="button" title={t.reload} disabled={refreshing} onClick={refresh}><RotateCw size={15}/>{t.deskRefresh}</button>}
-        {settings && <details><summary><Settings2 size={16}/>{t.deskOptions}<ChevronDown size={14}/></summary><div>{settings}</div></details>}
+        {refresh && <button type="button" title={t.reload} aria-label={t.deskRefresh} disabled={refreshing} onClick={refresh}><RotateCw size={15}/>{t.deskRefresh}</button>}
+        {settings && <details><summary aria-label={t.deskOptions} title={t.deskOptions}><Settings2 size={16}/>{t.deskOptions}<ChevronDown size={14}/></summary><div>{settings}</div></details>}
       </div>
     </header>
     {(home || (team && !route)) && roster?.directory && <p className="desk-purpose">{roster.directory.purpose}</p>}
