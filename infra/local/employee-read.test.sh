@@ -25,11 +25,17 @@ set -eu
 shift 7
 budget=
 if [ "$1" = --max-filesize ]; then budget=$2; shift 2; fi
+dir=$ORBIT_READ_DIR
+if [ "$1" = --data-binary ]; then
+    test "$3 $4 $5 $6 $7" = '-H Content-Type: application/json -H Origin: http://localhost:22404 -H'
+    test "$8" = "Idempotency-Key: $(jq -r .capture.key "$dir/binding.json")"
+    command_file=${2#@}
+    shift 8
+fi
 test "$1" = -H && test "$3 $4 $5 $7 $8" = '-H Accept: application/json -o -w %{http_code}' && test "$#" = 9
 header=$(cat "${2#@}")
 out=$6
 url=$9
-dir=$ORBIT_READ_DIR
 case "$url" in
     http://localhost:22406/v1/workspaces/*) test "$header" = 'Authorization: Bearer GUILD-SYNTHETIC-KEY';;
     http://localhost:22404/api/v1/companies/*) test "$header" = "X-Orbit-Subject: $(jq -r .subject "$dir/binding.json")
@@ -38,18 +44,43 @@ Cookie: chrono-session=SESSION";;
         test "$header" = 'Authorization: Bearer READ-SYNTHETIC-KEY'
         connection=$(jq -r .request.connection "$dir/binding.json")
         expected="http://localhost:22405/api/v1/proxy/s/sample/resources/selected?_nyxid_via=$connection"
-        if [ "$FAULT" = bounded ] || [ "$FAULT" = oversized ]; then
-          test "$budget" = 128 || exit 1
+        if [ -f "$dir/source" ] || [ "$FAULT" = bounded ] || [ "$FAULT" = oversized ]; then
+          if [ ! -f "$dir/source" ]; then test "$budget" = 128; fi
           expected="$expected&fields.title=id%2Cname&limit=5&term=%E5%91%A8%20%26%20%3F%23%2B%25"
         fi
         test "$url" = "$expected" || exit 1
         echo sent >>"$dir/sent"
+        if [ -f "$dir/source" ]; then
+            test "$budget" = 4096
+            cp "$dir/source" "$out"
+            printf 200;exit
+        fi
         if [ "$FAULT" = oversized ]; then printf '{"partial":' >"$out"; exit 63; fi
         echo '{"data":"delivered"}' >"$out";printf 200;exit;;
     http://localhost:22405/api/v1/*) test "$header" = 'Authorization: Bearer OPERATOR';;
     *) exit 1;;
 esac
 case "$url" in
+    */blueprint/operations/*)
+        test "${url##*/}" = "$(jq -r .capture.key "$dir/binding.json")"
+        if [ ! -f "$dir/receipt" ]; then printf 404;exit;fi
+        cp "$dir/receipt" "$out";printf 200;exit;;
+    */blueprint)
+        if [ -n "${command_file:-}" ]; then
+            echo write >>"$dir/writes"
+            jq -e '.expectedRevision==12 and .change.kind=="create" and .change.version==8
+                and .change.record=={object:"entry",links:[],values:{title:"本文",origin:("编号 7 · "+.change.record.values.when),when:.change.record.values.when}}
+                and (.change.record.values.when|fromdateiso8601)<=now' "$command_file" >/dev/null
+            jq -n '{instance:("b"*24),version:8,revision:13}' >"$dir/receipt"
+            jq --slurpfile op "$command_file" '.revision=13|.instances=[{id:("b"*24),version:8,record:$op[0].change.record}]
+                |.views[0].rows=[{id:.instances[0].id,values:.instances[0].record.values}]' "$dir/workspace" >"$dir/saved"
+            mv "$dir/saved" "$dir/workspace"
+            if [ "$FAULT" = disconnect ];then exit 52;fi
+            cp "$dir/receipt" "$out"
+        else
+            cp "$dir/workspace" "$out"
+        fi
+        printf 200;exit;;
     */agents/*)
         if [ -f "$dir/seen" ];then step=last;else step=first;fi
         touch "$dir/seen";;
@@ -71,6 +102,7 @@ if [ "$step" = principal ] && [ "$FAULT" = duplicate ];then
     printf 200;exit
 fi
 if [ "$step" = target ] && [ "$FAULT" = suspended ];then echo '{}' >"$out"; printf 409;exit;fi
+if [ "$step" = target ] && [ "$FAULT" = revoked ] && [ -s "$dir/sent" ];then printf 403;exit;fi
 if [ "$step" = last ] && [ "$FAULT" = unavailable ]; then exit 28; fi
 jq -e --arg step "$step" --arg fault "$FAULT" '
   . as $p|.request as $r|
@@ -182,3 +214,78 @@ test ! -s "$d/out"
 grep -q '^Read refused at proxy$' "$d/err"
 test "$(wc -l <"$d/sent")" -eq 3
 echo 'Employee read mock passed: scoped plain and bounded reads, no forwarding on stale identity, denied access or changed parameters'
+
+# This binding permits one projection into the current view. The input is
+# still just the approved read selector, with no destination or expressions.
+record() {
+    FAULT=$1 sh infra/local/employee-read.sh --record <"$d/page" >"$d/out" 2>"$d/err"
+}
+refuse_record() {
+    if record "$1"; then exit 1;fi
+    test ! -s "$d/out"
+    grep -q "^Read refused at $2" "$d/err" || { cat "$d/err"; exit 1; }
+}
+refuse_record invalid capture
+jq '.maxBytes=4096 | .capture={key:"snapshot-1",version:8,view:"selected",rows:["items"],
+    match:[{path:["id"],equals:7},{path:["owner"],equals:"mine"}],
+    fields:{title:[{path:["parts",0,"title"]}],origin:[{literal:"编号 "},{path:["id"]},{literal:" · "},{observedAt:true}],when:[{observedAt:true}]}}' "$d/binding.json" >"$d/approved"
+jq -n '{revision:12,published:8,versions:[{revision:8,draft:7,definition:{
+    views:[{key:"selected",object:"entry",columns:["title","origin","when"]}],
+    objects:[{key:"entry",fields:[{key:"title",required:true,fieldType:{kind:"text"}},
+       {key:"origin",required:true,fieldType:{kind:"text"}},{key:"when",required:true,fieldType:{kind:"dateTime"}},
+       {key:"private",required:false,fieldType:{kind:"text"}}]}]}}],
+    instances:[],views:[{key:"selected",rows:[]}]}' >"$d/workspace"
+echo '{"items":[{"id":7,"owner":"mine","parts":[{"title":"本文"}],"private":"never-export"},{"id":7,"owner":"other"}]}' >"$d/rows"
+cp "$d/rows" "$d/source"
+: >"$d/sent"
+for bad in '.view="missing"' '.version=7' '.fields.private=[{path:["private"]}]' 'del(.fields.title)' ; do
+    jq ".capture|=($bad)" "$d/approved" >"$d/binding.json"
+    refuse_record invalid destination
+done
+for bad in '.match=[]' '.fields.title=[{path:[-1]}]' '.rows=".items"' '.key="../bad"' '.fields.title=[{expr:"."}]'; do
+    jq ".capture|=($bad)" "$d/approved" >"$d/binding.json"
+    refuse_record invalid capture
+done
+test ! -s "$d/sent"
+cp "$d/approved" "$d/binding.json"
+if send_read invalid "$d/page"; then exit 1; fi
+test ! -s "$d/out"
+grep -q '^Read refused at mode' "$d/err"
+mkdir "$d/record-snapshot-1.json.lock"
+refuse_record invalid busy
+rmdir "$d/record-snapshot-1.json.lock"
+echo '{}' >"$d/receipt"
+refuse_record invalid lookup/200
+rm "$d/receipt"
+test ! -s "$d/sent"
+for bad in '.items=[]' '.items+=[.items[0]]' 'del(.items[0].parts)' '.items[0].parts[0].title={}' '.items[0].id="7"'; do
+    jq "$bad" "$d/rows" >"$d/source"
+    refuse_record invalid projection
+done
+cp "$d/rows" "$d/source"
+cp "$d/workspace" "$d/before"
+: >"$d/sent"
+refuse_record revoked target
+test ! -s "$d/writes"
+: >"$d/sent"
+refuse_record disconnect pending
+record recovered || { cat "$d/err"; exit 1; }
+jq -e '.=={instance:("b"*24),version:8,revision:13}' "$d/out" >/dev/null
+jq '.capture.fields.title=[{literal:"replaced"}]' "$d/approved" >"$d/binding.json"
+refuse_record invalid conflict
+cp "$d/approved" "$d/binding.json"
+jq '.views[0].rows[0].values.title="changed"' "$d/workspace" >"$d/mismatch"
+mv "$d/mismatch" "$d/workspace"
+refuse_record invalid readback
+rm "$d/receipt"
+refuse_record invalid receipt
+test "$(cat "$d/sent")" = sent
+test "$(cat "$d/writes")" = write
+if grep -q 'never-export' "$d/record-snapshot-1.json"; then exit 1;fi
+cp "$d/before" "$d/workspace"
+jq '.capture.key="snapshot-2"' "$d/approved" >"$d/binding.json"
+record normal || { cat "$d/err"; exit 1; }
+jq -e '.=={instance:("b"*24),version:8,revision:13}' "$d/out" >/dev/null
+test "$(wc -l <"$d/sent")" -eq 2
+test "$(wc -l <"$d/writes")" -eq 2
+echo 'Employee capture passed: scoped fields, exact match, reauthorization, disconnect, readback, no resubmission'

@@ -10,21 +10,54 @@ compose_ports
 dir=${ORBIT_READ_DIR:?private employee folder required}
 case "$dir" in /*) ;; *) exit 2;; esac
 stage=$(mktemp -d "$dir/.read.XXXXXXXX")
-trap 'rm -rf -- "$stage"' EXIT
+lock=
+trap 'if [ -n "$lock" ]; then rmdir "$lock"; fi; rm -rf -- "$stage"' EXIT
 deny() { printf 'Read refused at %s\n' "$1" >&2; exit 2; }
+case "$#:${1:-}" in
+    0:) mode='read';;
+    1:--record) mode=record;;
+    *) deny mode;;
+esac
 issuer=http://localhost:$NYX_PORT
 nyx=$issuer/api/v1
 site=http://localhost:$SITE_PORT
 hub=http://localhost:$GUILD_PORT
-for name in binding execution business operator browser; do
-    file=$dir/$name.json
-    [ -f "$file" ] && [ ! -L "$file" ] || deny "$name"
+read_config() {
+    file=$dir/$1.json
+    [ -f "$file" ] && [ ! -L "$file" ] || deny "$1"
     jq -cne --stream --rawfile raw "$file" '
         ($raw|fromjson) | select(type=="object" and [inputs]==[tostream])
-    ' "$file" >"$stage/$name" 2>/dev/null || deny "$name"
+    ' "$file" 2>/dev/null || deny "$1"
+}
+for name in binding execution business operator browser; do
+    read_config "$name" >"$stage/$name"
 done
 cat >"$stage/request"
 plan=$stage/binding
+if [ "$mode" = record ]; then
+    jq -e '
+        def path_parts: type=="array" and all(.[];
+            (type=="string" and test("^[a-zA-Z0-9_.-]+\\z")) or
+            (type=="number" and .>=0 and .<=9007199254740991 and floor==.));
+        def scalar: (type=="string" and length>0) or
+            (type=="number" and fabs<=9007199254740991 and floor==.);
+        has("maxBytes") and (.capture |
+            keys==["fields","key","match","rows","version","view"]
+            and (.key|test("^[A-Za-z0-9_-]{1,100}\\z"))
+            and (.version|type=="number" and .>=1 and floor==. and .<=9007199254740991)
+            and (.view|type=="string" and length>0)
+            and (.rows|path_parts)
+            and (.match|type=="array" and length>0 and all(.[];
+                keys==["equals","path"] and (.path|path_parts and length>0) and (.equals|scalar)))
+            and (.fields|type=="object" and length>0 and all(.[];
+                type=="array" and length>0 and all(.[];
+                    .=={observedAt:true} or (keys==["literal"] and (.literal|type=="string"))
+                    or (keys==["path"] and (.path|path_parts and length>0))))
+                and any(.[][];has("path"))))
+    ' "$plan" >/dev/null 2>&1 || deny capture
+else
+    jq -e 'has("capture")|not' "$plan" >/dev/null || deny mode
+fi
 jq -ne --stream --rawfile raw "$stage/request" --slurpfile plans "$plan" --arg issuer "$issuer" '
     def uuid: type=="string" and test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\z");
     def guild($kind): type=="string" and test("^"+$kind+"_[0-7][0-9a-hjkmnp-tv-z]{25}\\z");
@@ -169,5 +202,93 @@ authorize() {
     identity
 }
 authorize
-get business proxy "$proxy" 'type=="object"'
-cat "$stage/response"
+if [ "$mode" = read ]; then
+    get business proxy "$proxy" 'type=="object"'
+    cat "$stage/response"
+    exit
+fi
+
+# Only the local controller can opt into this mode. Check the published
+# columns before any service read. The API checks the revision on commit.
+blueprint=$company/blueprint
+token=$(field capture.key)
+receipt=$blueprint/operations/$token
+saved=$dir/record-$token.json
+mkdir "$saved.lock" 2>/dev/null || deny busy
+lock=$saved.lock
+if [ -f "$saved" ]; then
+    jq -e --slurpfile plan "$plan" '.binding==$plan[0]' "$saved" >/dev/null || deny conflict
+else
+    # Never adopt a pre-existing key, even for an apparently identical row.
+    code=$(curl -q --globoff --noproxy '*' --max-time 12 -sS -H "@$stage/browser.header" \
+        -H 'Accept: application/json' -o "$stage/response" -w '%{http_code}' "$receipt") || deny lookup
+    [ "$code" = 404 ] || deny "lookup/$code"
+    get browser destination "$blueprint" 'type=="object"'
+    jq -e --slurpfile plan "$plan" '
+        def unique_row: if length==1 then .[0] else error("ambiguous") end;
+        $plan[0].capture as $c | select(.published==$c.version) | .revision as $revision
+        | [.versions[]|select(.revision==$c.version and .draft!=null)] | unique_row | .definition
+        | ([.views[]|select(.key==$c.view)] | unique_row) as $v
+        | [.objects[]|select(.key==$v.object)] | unique_row
+        | . as $o | select(all(.fields[]; .key as $k | .required==false or ($c.fields|has($k))))
+        | {revision:$revision,object:$o.key,fields:[$c.fields|keys[] as $k |
+            select([$v.columns[]|select(.==$k)]|length==1)
+            | [$o.fields[]|select(.key==$k)] | unique_row
+            | select(.fieldType.kind|IN("text","dateTime","choice"))]}
+        | select((.fields|length)==($c.fields|length))
+    ' "$stage/response" >"$stage/destination" 2>/dev/null || deny destination
+    get business proxy "$proxy" 'type=="object"'
+    jq -e --slurpfile plan "$plan" --slurpfile dest "$stage/destination" '
+        def render: if type=="string" and test("\\S") then .
+            elif type=="number" and fabs<=9007199254740991 and floor==. then tostring
+            else error("missing value") end;
+        $plan[0].capture as $c | $dest[0] as $d | (now|todateiso8601) as $at
+        | getpath($c.rows) | select(type=="array")
+        | [.[]|select(type=="object")|. as $row |
+            select(all($c.match[]; . as $m | ($row|getpath($m.path))==$m.equals))]
+        | select(length==1) | .[0] as $row
+        | reduce $d.fields[] as $f ({}; .[$f.key]=(
+            [$c.fields[$f.key][] |
+                if .observedAt then $at elif has("literal") then .literal
+                else .path as $path | $row | getpath($path) | render end] | join("")
+            | . as $value | if $f.fieldType.kind=="choice" then select($f.fieldType.options|index($value)!=null)
+                elif $f.fieldType.kind=="dateTime" then select(utf8bytelength<=35)
+                else select(test("\\S") and utf8bytelength<=2000) end))
+        | select(keys==($c.fields|keys))
+        | {expectedRevision:$d.revision,change:{kind:"create",version:$c.version,
+            record:{object:$d.object,values:.,links:[]}}}
+    ' "$stage/response" >"$stage/command" 2>/dev/null || deny projection
+    authorize
+    read_config binding >"$stage/current"
+    cmp -s "$plan" "$stage/current" || deny conflict
+    jq -ne --slurpfile plan "$plan" --slurpfile command "$stage/command" '
+        select($plan[0].until>now) | {binding:$plan[0],command:$command[0]}
+    ' >"$stage/pending" || deny expired
+    # Reserve the key before sending. After any uncertain outcome callers
+    # can only recover this operation, never sample again or resubmit.
+    mv "$stage/pending" "$saved"
+    code=$(curl -q --globoff --noproxy '*' --max-time 12 -sS --data-binary "@$stage/command" \
+        -H 'Content-Type: application/json' -H "Origin: $site" -H "Idempotency-Key: $token" \
+        -H "@$stage/browser.header" -H 'Accept: application/json' -o "$stage/posted" \
+        -w '%{http_code}' "$blueprint") || deny pending
+    [ "$code" = 200 ] || deny "commit/$code"
+fi
+get browser receipt "$receipt" 'type=="object"'
+if [ -f "$stage/posted" ]; then
+    jq -ne --stream --rawfile raw "$stage/posted" --slurpfile receipt "$stage/response" '
+        ($raw|fromjson) as $v | [inputs]==[$v|tostream] and $v==$receipt[0]
+    ' "$stage/posted" >/dev/null 2>&1 || deny receipt
+fi
+mv "$stage/response" "$stage/receipt"
+get browser readback "$blueprint" 'type=="object"'
+jq -e --slurpfile saved "$saved" --slurpfile receipt "$stage/receipt" '
+    $saved[0].binding.capture as $c | $saved[0].command as $op | $receipt[0] as $r
+    | select($r.version==$c.version and $r.revision==$op.expectedRevision+1
+        and ($r.instance|test("^[0-9a-f]{24}\\z")) and .revision>=$r.revision and .published==$c.version)
+    | [.instances[]|select(.id==$r.instance)] as $items
+    | select(($items|length)==1 and $items[0].version==$c.version and $items[0].record==$op.change.record)
+    | [.views[]|select(.key==$c.view)] | select(length==1)
+    | [.[0].rows[]|select(.id==$r.instance)] | select(length==1 and .[0].values==$op.change.record.values)
+    | $r | {revision,version,instance}
+' "$stage/response" >"$stage/verified" 2>/dev/null || deny readback
+cat "$stage/verified"

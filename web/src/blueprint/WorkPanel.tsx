@@ -646,9 +646,9 @@ type OutputItem = {
 
 // One selected document, one fresh authorization. Neither the list nor the
 // page state has submission bodies, draft versions or review notes.
-function OutputDocument({company, item, t, chartCopy, accessFailed, children}: {
+function OutputDocument({company, item, t, chartCopy, accessFailed, lineage, children}: {
   company:CompanyDetail; item:OutputItem; t:Labels; chartCopy:Labels
-  accessFailed?:(error:unknown)=>void; children:React.ReactNode
+  accessFailed?:(error:unknown)=>void; lineage:React.ReactNode; children:React.ReactNode
 }) {
   const {id,run,ticket,view,owner,reviewer} = item
   const [result,show] = useState<{values:Record<string,unknown>; changes:number}>()
@@ -697,6 +697,7 @@ function OutputDocument({company, item, t, chartCopy, accessFailed, children}: {
       <Portrait label={owner}/>{t.deskOwner} {owner}<ArrowRight size={13}/>{t.deskReview} {reviewer}
       {at!=null && <time dateTime={new Date(at*1000).toISOString()}>{new Date(at*1000).toLocaleString()}</time>}
     </div>
+    {lineage}
     {result ? <dl>
       {fields.map(({field,kind})=>Object.hasOwn(result.values,field.key) &&
         <div key={field.key} className={'bp-slot-'+kind}>
@@ -1438,6 +1439,34 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     [o.excerpt,o.owner,o.reviewer,o.view.object.label,o.id].some(s=>s.toLowerCase().includes(query.trim().toLowerCase())))
   const wanted = selection.hash.startsWith('#output-') ? selection.hash.slice(8) : selection.hash ? '' : undefined
   const selected = wanted===undefined ? (query.trim() ? undefined : results[0]) : results.find(o=>o.id===wanted)
+  function deliveryPath(item: OutputItem) {
+    // Follow approved sources, independently of list order and active filters.
+    // A reference in a text field or an outstanding assignment is not adoption.
+    const available = new Map(outputs.map(o=>[o.run,o]))
+    const path = workPath(item.run,documents,subject).map(r=>available.get(r))
+    const first = path[0]?.input
+    if (!first || first.row.origin || path.some(o=>!o)) return null
+    const next = outputs.filter(o=>o.input.row.origin===item.run)
+    const step = (o:OutputItem) => <div key={o.id} aria-current={o===item ? 'step' : undefined}>
+      {o===item ? <strong>{o.view.object.label}</strong> : outputLink(o.id,o.view.object.label)}
+      <small>{o.owner} · {o.id.slice(-6)}</small>
+    </div>
+    return <nav className="desk-lineage" aria-label={t.outputPath}>
+      <div className="desk-lineage-title"><Route size={15}/>{t.outputPath}</div>
+      <div className="desk-lineage-flow">
+        <div>
+          {recordLink(first.view,first.row.id,first.view.object.label,true)}
+          <small>{t.deskSource} · {first.row.id.slice(-6)}</small>
+        </div>
+        {path.map(o=>o && <div className="desk-lineage-step" key={o.id}>
+          <ArrowRight size={16} aria-hidden="true"/>{step(o)}
+        </div>)}
+        {next.length>0 && <div className="desk-lineage-step">
+          <ArrowRight size={16} aria-hidden="true"/><div className="desk-lineage-branches">{next.map(step)}</div>
+        </div>}
+      </div>
+    </nav>
+  }
   function fieldLink(v: StudioView, row: StudioView['rows'][number], field: Field) {
     const value = row.values?.[field.key]
     if (field.fieldType.kind==='reference') {
@@ -1534,7 +1563,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         </div>
         {selected ? <OutputDocument key={JSON.stringify([company.issuer,company.organizationId,subject,data.revision,
             selected.id,selected.ticket.ticket,selected.ticket.revision,selected.ticket.resultDigest])}
-            company={company} item={selected} t={t} chartCopy={chartCopy} accessFailed={accessFailed}>
+            company={company} item={selected} t={t} chartCopy={chartCopy} accessFailed={accessFailed}
+            lineage={deliveryPath(selected)}>
           {selected.view.version===data.published && recordLink(selected.view,selected.id,t.outputVersions,true)}
           <button type="button" onClick={()=>locateJob(selected.run)}>{t.studioTrace}<ArrowUpRight size={14}/></button>
           <div className="desk-references">

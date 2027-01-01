@@ -399,16 +399,41 @@ Guild 领工 -> 当前工单和运行代次 -> brief.sh 核对 -> 本机 Codex �
 
 ### 以 AI 员工身份读取本地合成材料（#130）
 
-采样人在模型工作前读取已授权材料。由受信的本机控制器从仓库根调用 `sh infra/local/employee-read.sh`。沿用本地 `APP_DEV_PORT_BASE`，设 `ORBIT_WORK_SYNTHETIC=1` 和单个授权目录的绝对路径 `ORBIT_READ_DIR`。标准输入只传下述 request 对象。成功时标准输出为一份原始 JSON 响应。拒绝或查证中断时退出非零，不返回正文。调用方核对出处、选择获准字段，再按已发布定义录入。模型看不到授权目录，工单仍然没有工具。
+采样人在模型工作前读取已授权材料。由受信的本机控制器从仓库根调用 `sh infra/local/employee-read.sh`。沿用本地 `APP_DEV_PORT_BASE`，设 `ORBIT_WORK_SYNTHETIC=1` 和单个授权目录的绝对路径 `ORBIT_READ_DIR`。标准输入只传下述 request 对象。纯读取成功时标准输出为一份原始 JSON 响应。受控录入另加 `--record`，只返回经查证的公司记录回执。拒绝或查证中断时退出非零，不返回正文。模型看不到授权目录，工单仍然没有工具。
 
 本机授权人须同时有组织管理权限并持有对应 Guild 成员员工。由授权人在仅控制器可读写的目录预先固定以下文件，禁止把密钥、Cookie、私有目录或它们的摘要放进蓝图、模型输入、网页和公开回执。
 
 * `binding.json` 是本机授权原件。issuer、subject、member、runtime、executionKey、businessKey 固定签发者、所有人、成员、运行端及两把独立密钥的编号。executionStatus 取所有人在授权前查到的唯一 Guild Key 状态原件，要求本把已 works 且无拒绝原因。approvedAt 与 until 使用 Unix 秒。chart、node、department、mapping 固定图版、节点、部门和映射修订。catalog、slug、baseUrl、template、grant 固定本机目录服务、路由、回环地址、路径模板和操作授权修订。
 * binding 内的 request 包含 organization、workspace、agent、connection、endpoint、method、path，可另有 query。connection 是组织 UserService 的编号，endpoint 是操作编号。只允许指定 GET 和已展开的路径。收到的选择必须与整份 request 相等。组织图、显示名、密钥名、工作描述和技能均不授予操作。
 * 如需限定条数、字段、时段或分页，授权人把具体参数固定在 query 非空对象中，同时在 binding 顶层指定 maxBytes 为正的安全整数。控制器用 curl 的 --max-filesize 限制业务响应字节数，超限不返回部分内容。无查询的授权也可指定上限。参数名以 ASCII 字母开头，余下可用字母、数字、点、下划线和连字符。值为不含 ASCII 控制字符的非空字符串。每个值单独编码，代理选路仅来自 connection。缺参、加参、重名、换页或换范围均拒绝。每个获准页面独立核权，收到下一页标识不会自动访问。服务可返回协议默认字段，交给模型前仍需按当前定义选择允许列。
-* `execution.json` 和 `business.json` 各保存一份签发记录，包含 id 与 full_key。分别对 `jq -c .` 输出（含行尾换行）取 SHA-256，固定为 binding 的 executionDigest 与 businessDigest。`operator.json` 保存同一授权人的 NyxID user_id 与 access_token，`browser.json` 保存本地 Orbit 登录 cookies。两份会话只供查权，失效即停。
+* `execution.json` 和 `business.json` 各保存一份签发记录，包含 id 与 full_key。分别对 `jq -c .` 输出（含行尾换行）取 SHA-256，固定为 binding 的 executionDigest 与 businessDigest。`operator.json` 保存同一授权人的 NyxID user_id 与 access_token，`browser.json` 保存本地 Orbit 登录 cookies。两份会话失效即停。录入时用管理员的 Orbit 会话写公司记录，员工的业务密钥仍限于原 GET。
 
 每次先核前次认证，再凭员工自己的执行身份核本人、工作区与成员。只接受单页可完整核对的成员名单。Orbit 从只读清单核对组织连接唯一有效，再按同一连接编号查 NyxID 详情，避免列举密钥时触发开通。核对独立的单服务单端点只读权限、有效期、部门和当前可派资格后，再查员工开关与原认证时间。仅用该员工的业务密钥经 NyxID 取数。回查与代理收件之间仍有时间窗口。停用员工不会自动撤销已发的 NyxID 密钥，另须在签发方撤销。该入口仅供本地成员所有、自行接单的员工使用，不能证明工作区所有员工的 Key 通过 #28，也没有授予写入、付费或外部网络操作。
+
+### 受控录入与交付路径（#130）
+
+仅当授权人在同一私有 binding 固定了 maxBytes 和 capture 时才能使用 `--record`。这种绑定拒绝纯读取，防止直接输出整页。以下是一个映射示例，所有路径都按字面分段，不能放表达式、脚本或网址。
+
+```json
+{
+  "key": "snapshot-1",
+  "version": 8,
+  "view": "selected",
+  "rows": ["items"],
+  "match": [{"path":["id"],"equals":7},{"path":["owner"],"equals":"mine"}],
+  "fields": {
+    "title": [{"path":["parts",0,"title"]}],
+    "origin": [{"literal":"编号 "},{"path":["id"]},{"literal":" · "},{"observedAt":true}],
+    "when": [{"observedAt":true}]
+  }
+}
+```
+
+控制器先核当前发布版、唯一视图、可见列和必填项。rows 指定响应中的数组。match 至少有一项，所有值必须类型和值都相同，且整页只命中一行。fields 按目标列把源字符串或安全整数、固定说明和本次读取后的 UTC 时刻依序拼接。至少有一项来自源字段。只接收文本、日期时间和选项。空白、缺值、行号歧义、列越界或授权变化都停止。写前重验员工和服务权限。公司原 create 接口按读取前的修订、数据类型和管理员权限决定能否保存。员工读取、权限重验和公司写入之间没有跨服务事务。
+
+同一授权目录内按 key 互斥。首次查到该键已有回执就停止。写前在原目录保存完整绑定与选列后的请求，原始业务响应只在临时目录处理。保留原目录和原键，遇到断线或未知结果只按原键读回，核实回执、版本、唯一记录和视图列值。查不到或不一致时保留待查，禁止换键补发。进程被强制终止后若遗留锁，须先核实进程结束及原请求的状态。授权或发布版已变时，由原管理员经公司原键查询入口核对历史。
+
+公司产出在正文上方列出原始记录和实际交付路径。每一步按同公司、同主体的已核工单和明确的上游产物编号连接。只展示已获准清单内的交付，点击另一件产出时另行核权读正文。并列的后续产出各自引用当前交付。台账里的普通文字引用、待派任务和渠道送达分别核对。
 
 ## 创办协议、改章与表决（#40、#41）
 
