@@ -666,3 +666,63 @@ async fn report_member(app: &App, account: &CompanyAccount, org: &str) -> Result
         company: record.company(),
     })
 }
+
+// verus-boundary d76e118bb68faf79122c82b5c9b41721820134330934f4a6e323d336d6133319 Replaces the exact tenant's observed revision under the caller's transaction. After a definite collision, waits at most once for visibility. Only the caller's fresh majority read can confirm a receipt.
+async fn stage_supply(
+    store: &store::Store,
+    session: &mut mongodb::ClientSession,
+    journal: &str,
+    id: &Document,
+    old: i64,
+    row: Document,
+) -> Result<bool> {
+    let written = store
+        .db
+        .collection::<Document>(journal)
+        .replace_one(doc! {"_id":id,"revision":old}, row)
+        .upsert(old == 0)
+        .session(session)
+        .await;
+    match written {
+        Ok(w) => {
+            #[cfg(test)]
+            supply_staged().await;
+            Ok(w.modified_count == 1 || w.upserted_id.is_some())
+        }
+        Err(e) if store::duplicate_key(&e) || e.contains_label("TransientTransactionError") => {
+            // A competing insert or replacement may have locked the row without
+            // committing yet. Neither a change event nor a timeout is a receipt.
+            let rows = store.durable_collection(journal);
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(500), async {
+                let mut events = rows.watch().pipeline(vec![
+                    doc! {"$match":{"documentKey._id":id,"operationType":{"$in":["insert","replace"]}}},
+                    doc! {"$project":{"operationType":1}},
+                ]).await?;
+                let existing = rows.find_one(doc!{"_id":id}).projection(doc!{"revision":1}).await?;
+                let current = existing.as_ref().and_then(|row| row.get_i64("revision").ok()).unwrap_or_default();
+                if current == old {
+                    #[cfg(test)]
+                    let _ = SUPPLY_CONTENDED.try_with(|signal| signal.notify_one());
+                    events.try_next().await?;
+                }
+                Ok::<_,mongodb::error::Error>(())
+            }).await;
+            Ok(false)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static SUPPLY_CONTENDED: std::sync::Arc<tokio::sync::Notify>;
+    pub(crate) static SUPPLY_STAGED: std::sync::Arc<(tokio::sync::Notify, tokio::sync::Notify)>;
+}
+
+#[cfg(test)]
+async fn supply_staged() {
+    if let Ok(gate) = SUPPLY_STAGED.try_with(std::sync::Arc::clone) {
+        gate.0.notify_one();
+        gate.1.notified().await;
+    }
+}

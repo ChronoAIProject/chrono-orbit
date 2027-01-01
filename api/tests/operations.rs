@@ -744,3 +744,79 @@ async fn operations_paused_keeps_receipts_but_cannot_issue_or_reserve() {
     assert_eq!(e["error"], "company_paused");
     app.store.db.drop().await.unwrap()
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn operations_late_issue_cannot_commit_after_pause() {
+    let server = authority(Arc::new(Mutex::new(Authority {
+        peer_admin: true,
+        ..Default::default()
+    })))
+    .await;
+    let db = format!("late_operations_{}", ObjectId::new());
+    let uri = std::env::var("TEST_MONGODB_STREAM_URI")
+        .or_else(|_| std::env::var("TEST_MONGODB_URI"))
+        .unwrap();
+    let app = replica_at(&server, &db, uri.clone()).await;
+    let other = replica_at(&server, &db, uri).await;
+    let h = login(&app, FOUNDER).await;
+    let g = login(&other, GUEST).await;
+    chart::setup(&app, &h, A).await;
+    let p = format!("{DIRECTORY}/{A}/operations");
+    let mut floor = Floor::new(&app, &h, &g);
+    floor.change(false, route(false), 200).await;
+    pause_before_supply_write(
+        &app,
+        &other,
+        &p,
+        &h,
+        action(1, FOUNDER, begin("P", 1, "pulp", 3)),
+        &crate::companies::operations::BEFORE_OPERATIONS,
+    )
+    .await;
+    floor.rev = 2;
+    floor
+        .change(
+            false,
+            json!({"kind":"perform","batch":"P","step":"begin","record":"step","work":null}),
+            200,
+        )
+        .await;
+    floor.change(true, inspection("P", 1, 1, 1), 200).await;
+    floor.change(false, intake("P", &["item"]), 200).await;
+    pause_before_supply_write(
+        &app,
+        &other,
+        &p,
+        &h,
+        action(5, FOUNDER, reserve("item", "new", "customer")),
+        &crate::companies::operations::BEFORE_OPERATIONS,
+    )
+    .await;
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
+async fn operations_replay_while_opening_the_same_batch() {
+    let server = authority(Default::default()).await;
+    let db = format!("opening_{}", ObjectId::new());
+    let uri = std::env::var("TEST_MONGODB_STREAM_URI")
+        .or_else(|_| std::env::var("TEST_MONGODB_URI"))
+        .unwrap();
+    let app = replica_at(&server, &db, uri.clone()).await;
+    let other = replica_at(&server, &db, uri).await;
+    let h = login(&app, FOUNDER).await;
+    chart::setup(&app, &h, A).await;
+    let p = format!("{DIRECTORY}/{A}/operations");
+    expect(&app, M::POST, &p, &h, action(0, FOUNDER, route(false)), 200).await;
+    simultaneous_supply_retry(
+        &app,
+        &other,
+        &p,
+        &h,
+        action(1, FOUNDER, begin("P", 1, "pulp", 3)),
+    )
+    .await;
+    app.store.db.drop().await.unwrap();
+}

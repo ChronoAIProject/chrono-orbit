@@ -411,8 +411,13 @@ async fn load(rows: &Collection<Document>, id: &Document) -> Result<OperationsBo
         .await?
         .unwrap_or_default())
 }
-// verus-boundary 914bb3be537e94db343fb51a896e7510f7ce1113e4dd50cc0b7591f40f864fcb Store the state and its exact receipt together. An ambiguous acknowledgment is resolved from the original journal without issuing a replacement operation.
-async fn save(a: &Actor<'_>, b: &OperationsBook, r: PlantReceipt) -> Result<PlantReceipt> {
+// verus-boundary f61765494888a3eefee4ec3cc27c1aa36fcdf7f409a37ef820a7e71aad54e6ba Stage the tenant revision and exact receipt together. Check guard_operating for new work on transactional stores and resolve an ambiguous commit from the original journal only.
+async fn save(
+    a: &Actor<'_>,
+    b: &OperationsBook,
+    r: PlantReceipt,
+    new_work: bool,
+) -> Result<PlantReceipt> {
     let rows = a.app.store.durable_collection("companyOperations");
     let id = tenant(&a.m.issuer, &a.m.organization_id);
     let mut row = bson::serialize_to_document(b).map_err(|_| LOST)?;
@@ -426,43 +431,69 @@ async fn save(a: &Actor<'_>, b: &OperationsBook, r: PlantReceipt) -> Result<Plan
     if a.account.role(&a.m.organization_id).await? != "admin" {
         return Err(DENIED);
     }
+    #[cfg(test)]
+    if let Ok(gate) = BEFORE_OPERATIONS.try_with(std::sync::Arc::clone) {
+        gate.0.notify_one();
+        gate.1.notified().await;
+    }
     let old = r.input.expected_revision;
     let blueprint = r
         .allocation
         .as_ref()
         .map(|v| v.blueprint)
         .or_else(|| r.facility.as_ref().map(|v| v.revision));
-    if let Some(revision) = blueprint {
+    let db = &a.app.store.db;
+    if blueprint.is_some() || (new_work && crate::budget::transactional(db).await?) {
         use mongodb::options::{Acknowledgment, WriteConcern};
-        let db = &a.app.store.db;
         let mut session = db.client().start_session().await?;
         let concern = WriteConcern::builder()
             .w(Acknowledgment::Majority)
             .journal(true)
             .build();
         session.start_transaction().write_concern(concern).await?;
-        if r.facility.as_ref().is_some_and(|v| v.revision != revision) {
-            return Err(CONFLICT);
+        let staged = async {
+            if let Some(revision) = blueprint {
+                if r.facility.as_ref().is_some_and(|v| v.revision != revision) {
+                    return Err(CONFLICT);
+                }
+                crate::blueprint::guard_revision(a.app, a.m, &mut session, revision).await?;
+                if let Some(v) = &r.allocation {
+                    v.guard(a, &mut session).await?;
+                }
+            }
+            if !stage_supply(
+                &a.app.store,
+                &mut session,
+                "companyOperations",
+                &id,
+                old,
+                row,
+            )
+            .await?
+            {
+                return Err(CONFLICT);
+            }
+            if new_work {
+                crate::blueprint::guard_operating(a.app, a.m, &mut session).await?;
+            }
+            if r.facility
+                .as_ref()
+                .is_some_and(|v| identity::now() >= v.until)
+            {
+                return Err(STOPPED);
+            }
+            Ok(())
         }
-        crate::blueprint::guard_revision(a.app, a.m, &mut session, revision).await?;
-        if let Some(v) = &r.allocation {
-            v.guard(a, &mut session).await?;
-        }
-        let w = db
-            .collection::<Document>("companyOperations")
-            .replace_one(doc! {"_id":&id,"revision":old}, row)
-            .upsert(old == 0)
-            .session(&mut session)
-            .await?;
-        if w.modified_count != 1 && w.upserted_id.is_none() {
-            return Err(CONFLICT);
-        }
-        if r.facility
-            .as_ref()
-            .is_some_and(|v| identity::now() >= v.until)
-        {
-            session.abort_transaction().await?;
-            return Err(STOPPED);
+        .await;
+        if let Err(error) = staged {
+            let _ = session.abort_transaction().await;
+            if error.1 == CONFLICT.1 {
+                if a.account.role(&a.m.organization_id).await? != "admin" {
+                    return Err(DENIED);
+                }
+                return load(&rows, &id).await?.replay(&r.input)?.ok_or(error);
+            }
+            return Err(error);
         }
         if session.commit_transaction().await.is_ok() {
             return Ok(r);
@@ -570,7 +601,7 @@ async fn read(
 #[utoipa::path(post,path="/api/v1/companies/{organization}/operations",operation_id="updateCompanyOperations",
  params(("organization"=String,Path)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),request_body=PlantCommand,
  responses((status=200,body=PlantReceipt),(status=401,description="Sign in"),(status=403,description="Missing role or personal grant"),(status=404,description="Missing"),(status=409,description="Stale, frozen or missing evidence"),(status=413,description="Journal full"),(status=422,description="Invalid data"),(status=503,description="Check original request")))]
-// verus-boundary 56c8a2a162a28d0db14a76bd7fb6cf9d8f24cf012a9a353414387b8eaf6b77ad Retain the original account for Guild calls and consume a delegated assertion once only.
+// verus-boundary 6a3ed82affb889d8d6560a8a96b685b2a61011b00585e62543d998082679a9e4 Retain the original account for Guild calls and consume a delegated assertion once only.
 async fn update(
     State(app): State<App>,
     Path(org): Path<String>,
@@ -606,7 +637,7 @@ async fn update(
     let mut receipt = if let Some(r) = b.replay(&c)? {
         r
     } else {
-        if matches!(
+        let new_work = matches!(
             &c.change,
             PlantAction::Begin { .. }
                 | PlantAction::StartLot { .. }
@@ -617,12 +648,18 @@ async fn update(
                 | PlantAction::Book { .. }
                 | PlantAction::Restart { .. }
                 | PlantAction::Resume { .. }
-        ) {
+        );
+        if new_work {
             crate::blueprint::admit_new(&app, &m.issuer, &m.organization_id, None).await?;
         }
         let r = b.apply(&a, c).await?;
-        save(&a, &b, r).await?
+        save(&a, &b, r, new_work).await?
     };
     receipt.allocation = None;
     Ok(Json(receipt))
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static BEFORE_OPERATIONS: std::sync::Arc<(tokio::sync::Notify, tokio::sync::Notify)>;
 }

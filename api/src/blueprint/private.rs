@@ -48,14 +48,17 @@ impl Cabinet<'_> {
         bson::deserialize_from_document(row).map_err(|_| Failure::Unavailable)
     }
 
-    // verus-boundary 880ddfa24970fd0799ebe8c95c10a41abdaa483968f143f7304901c48286194b Journaled majority transaction over the charter version fence and private document. Explicitly aborts any failed compare or write.
+    // verus-boundary bccaf1a3dfa41b63722c4851c223bb3f30bd2c4ea3a415b8cb2e1bad77977b5c Acquires guard_revision before check_staged_work for new actions. Rechecks live authority and aborts on any guard or MongoDB failure.
     async fn persist(
         &self,
         charter_revision: i64,
         old: i64,
         row: Document,
+        new_work: bool,
         recheck: impl FnOnce(u64) -> Outcome<()>,
     ) -> Outcome<()> {
+        #[cfg(test)]
+        super::effect_tests::checkpoint(super::effect_tests::Cut::BeforeJournal).await;
         let db = &self.app.store.db;
         let mut session = db.client().start_session().await?;
         let concern = WriteConcern::builder()
@@ -67,6 +70,15 @@ impl Cabinet<'_> {
             super::guard_revision(self.app, self.member, &mut session, charter_revision)
                 .await
                 .map_err(Failure::Auth)?;
+            if new_work {
+                // A pause writes this same charter key, including the first
+                // decision when the lifecycle register does not yet exist.
+                super::ledger(self.app, self.member)
+                    .check_staged_work(&mut session, None)
+                    .await?;
+                #[cfg(test)]
+                super::effect_tests::checkpoint(super::effect_tests::Cut::JournalStaged).await;
+            }
             recheck(crate::identity::now())?;
             let stored = db
                 .collection::<Document>(self.collection)
@@ -88,12 +100,26 @@ impl Cabinet<'_> {
         Ok(())
     }
 
-    // verus-boundary 319b1fd3f6f1cf4b68672b25478d6a01f1ef6308827ba5646a65a480f6084069 Canonical command digest, author-scoped replay and CAS. Callers supply live charter authorization and the typed transition.
+    // verus-boundary de74edf0f3322bc256dce29e2623ca3d89eaec0d797aa43c6ea00627eb4365cc Forwards existing private records and lifecycle decisions, including resumption, without an operating prerequisite.
     pub async fn commit<T: Default + Serialize + DeserializeOwned, C: Serialize>(
         &self,
         key: &str,
         expected: i64,
         command: &C,
+        authorize: impl Fn(&Workspace, u64) -> Outcome<()>,
+        mutate: impl FnOnce(&mut T, &Workspace, i64, u64) -> Outcome<()>,
+    ) -> Outcome<Receipt> {
+        self.commit_with_admission(key, expected, command, false, authorize, mutate)
+            .await
+    }
+
+    // verus-boundary a4f4e1e3b9bfa190044fa137b3c6b80102183541a0ca4a6eaf2541a0a42edbf3 Canonical command digest, authorized author-scoped replay before admission, and a guarded CAS on the private document.
+    pub async fn commit_with_admission<T: Default + Serialize + DeserializeOwned, C: Serialize>(
+        &self,
+        key: &str,
+        expected: i64,
+        command: &C,
+        new_work: bool,
         authorize: impl Fn(&Workspace, u64) -> Outcome<()>,
         mutate: impl FnOnce(&mut T, &Workspace, i64, u64) -> Outcome<()>,
     ) -> Outcome<Receipt> {
@@ -150,7 +176,7 @@ impl Cabinet<'_> {
             return Err(Failure::Capacity);
         }
         if let Err(error) = self
-            .persist(workspace.revision, expected, row, |t| {
+            .persist(workspace.revision, expected, row, new_work, |t| {
                 authorize(&workspace, t)
             })
             .await

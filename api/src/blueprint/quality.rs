@@ -515,7 +515,7 @@ pub(super) async fn quality_read(
 #[utoipa::path(post,path="/api/v1/companies/{organization}/blueprint/quality",operation_id="commitOrbitQuality",
  params(("organization"=String,Path),("Idempotency-Key"=String,Header)),request_body=QualityCommand,security(("NyxIDProxy"=[]),("BrowserSession"=[])),
  responses((status=200,body=Receipt),(status=401,description="Sign in"),(status=403,description="Missing personal mandate"),(status=404,description="Not a member"),(status=409,description="Unresolved dependency or stale command"),(status=422,description="Invalid input"),(status=503,description="Unconfirmed")))]
-// verus-boundary 54b6e486c2f323eef8bd4e23c62da9690329ca9fbfc92111a7aa09cf048c9407 Authenticates the original request once and submits a private CAS with fresh typed authorization on replay.
+// verus-boundary e8e49adf6c682610b475596878a0740edb7b5e6ae27888b864f0e17b7fb5c58c Projects trial reservations into both preflight and the guarded private CAS, preserving source checks and authorized receipt recovery.
 pub(super) async fn quality_write(
     State(a): State<App>,
     Path(org): Path<String>,
@@ -532,6 +532,7 @@ pub(super) async fn quality_write(
         collection: "orbitQuality",
     };
     let snapshot = cabinet.load::<QualityBook>().await?;
+    let new_work = matches!(cmd.action, QualityAction::Reserve { .. });
     let observed = if snapshot.revision == cmd.expected_revision {
         let workspace = ledger(&a, &member).load().await?;
         Officer {
@@ -542,7 +543,7 @@ pub(super) async fn quality_write(
             at: now(),
         }
         .authorize(cmd.action.role(), cmd.edition)?;
-        if matches!(cmd.action, QualityAction::Reserve { .. }) {
+        if new_work {
             super::admit_new(&a, &member.issuer, &member.organization_id, None)
                 .await
                 .map_err(Failure::Auth)?;
@@ -552,10 +553,11 @@ pub(super) async fn quality_write(
         None
     };
     cabinet
-        .commit(
+        .commit_with_admission(
             request_key(&h)?,
             cmd.expected_revision,
             &cmd,
+            new_work,
             |workspace, at| {
                 Officer {
                     action: "quality",

@@ -685,7 +685,7 @@ pub(in crate::blueprint) async fn consulting_read(
     ))
 }
 #[utoipa::path(post,path="/api/v1/companies/{organization}/blueprint/consulting",operation_id="commitOrbitConsulting",params(("organization"=String,Path),("Idempotency-Key"=String,Header)),request_body=ConsultingCommand,security(("NyxIDProxy"=[]),("BrowserSession"=[])),responses((status=200,body=Receipt),(status=401,description="Sign in"),(status=403,description="Not assigned"),(status=404,description="Not a member"),(status=409,description="Unresolved evidence, conflict or stale revision"),(status=422,description="Invalid command"),(status=503,description="Unconfirmed")))]
-// verus-boundary 85c56a89f01be1e84e3b489a56ed317a9a64d2060459400c76aed3d9577d16d4 Personal authorization and assignment before body replay. Persist typed rows under the charter and book revision guards.
+// verus-boundary 1fc208bacfe8548a4da970f0dcbd5ab3103c9456c9d7c0ba27a5e0406456e453 Reuses the server's close/dispose distinction in preflight and the guarded consulting CAS, preserving appointment checks.
 pub(in crate::blueprint) async fn consulting_write(
     State(app): State<App>,
     Path(org): Path<String>,
@@ -713,22 +713,22 @@ pub(in crate::blueprint) async fn consulting_write(
         }
         Ok(())
     };
-    if snapshot.revision == c.expected_revision
-        && !matches!(
-            c.action,
-            ConsultingStep::Dispose | ConsultingStep::Close { .. }
-        )
-    {
+    let new_work = !matches!(
+        c.action,
+        ConsultingStep::Dispose | ConsultingStep::Close { .. }
+    );
+    if snapshot.revision == c.expected_revision && new_work {
         authorize(&ledger(&app, &m).load().await?, crate::identity::now())?;
         crate::blueprint::admit_new(&app, &m.issuer, &m.organization_id, None)
             .await
             .map_err(Failure::Auth)?;
     }
     cabinet
-        .commit(
+        .commit_with_admission(
             key,
             c.expected_revision,
             &c,
+            new_work,
             authorize,
             |b: &mut Register, workspace, _, at| {
                 b.change(
