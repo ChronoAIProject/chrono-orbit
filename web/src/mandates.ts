@@ -26,7 +26,9 @@ export type MandateReceipt = Context & Omit<Edit, 'expectedRevision'> & {
   revision: number; recordedAt: number; channel: 'browser' | 'service'
 }
 export type MandatePage = Context & { at: number; items: Mandate[]; next: string | null }
-export type Representation = Context & { target: string; at: number; mandate: Mandate }
+export type Representation = Context & {
+  target: string; at: number; mandate: Mandate; publicationScope?: 'withinScope' | 'blocked'
+}
 
 function invalid(): never { throw new CompanyError(400, 'invalid_mandate') }
 function unknownResult(): never { throw new CompanyError(503, 'mandate_unconfirmed') }
@@ -165,6 +167,8 @@ export async function representation(c: Context, target: string, id: string, sig
   const m = row?.mandate
   if (!matches(c,row) || row.target !== target || !positive(row.at) || !validSummary(m) || m.revoked ||
       m.mandateId !== id || m.grant.delegate.subject !== c.subject || m.grant.delegate.organizationId !== c.organizationId ||
-      m.grant.from > row.at || m.limit.until <= row.at) return unknownResult()
+      m.grant.from > row.at || m.limit.until <= row.at ||
+      (m.grant.action === 'publish' ? row.publicationScope !== 'withinScope' && row.publicationScope !== 'blocked'
+        : row.publicationScope !== undefined)) return unknownResult()
   return row
 }

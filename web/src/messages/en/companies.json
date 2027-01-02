@@ -60,6 +60,8 @@
   "mSaved": "Mandate receipt verified",
   "mCheck": "Check scope",
   "mChecked": "Checked at",
+  "mScopeMatch": "Only permitted fields have changed since the last release. The draft is still unpublished.",
+  "mScopeBlocked": "This mandate cannot release the draft. Ask the owner to check the last release, draft changes and permitted fields.",
   "mNeed": "Read only. Execution identity, decision and independent review still need verification.",
   "mEmpty": "No mandates issued. Delegate one step at a time when another company helps adjust a workflow.",
   "mHistory": "Change history",

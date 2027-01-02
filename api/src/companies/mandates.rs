@@ -132,6 +132,13 @@ struct MandatePage {
 
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
+enum PublicationScope {
+    Blocked,
+    WithinScope,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
 struct RepresentationView {
     issuer: String,
     subject: String,
@@ -139,6 +146,9 @@ struct RepresentationView {
     target: String,
     at: i64,
     mandate: MandateSummary,
+    /// Difference check only. Never permission to publish.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    publication_scope: Option<PublicationScope>,
 }
 
 #[derive(Deserialize)]
@@ -162,7 +172,8 @@ struct Cursor {
         MandatePage,
         MandateSummary,
         MandateReceipt,
-        RepresentationView
+        RepresentationView,
+        PublicationScope
     ))
 )]
 pub(crate) struct MandateApi;
@@ -222,22 +233,35 @@ impl MandateGrant {
         )
     }
 
-    // verus-boundary d6afe4e17ac388e59696c9c5459dacde29cc063aa504e2960b08a24d80474f41 Resolve the pinned workflow version and step against the local department journal in the target workspace.
-    async fn current(&self, app: &App, issuer: &str, target: &str) -> Result<bool> {
-        let Some(role) = blueprint::mandate_role(
+    // verus-boundary 8ce646a9e847aebbac1781f18ebaf0cba86e2da5def454c53d006e00e35d4a10 Resolve the pinned workflow version and step against the local department journal in the target workspace.
+    async fn current(
+        &self,
+        app: &App,
+        issuer: &str,
+        target: &str,
+        limit: MandateLimit,
+    ) -> Result<Option<PublicationScope>> {
+        let publish = self.action == MandateAction::Publish;
+        let Some((role, within)) = blueprint::mandate_scope(
             app,
             issuer,
             target,
             &self.workflow,
             self.version,
             &self.step,
-            self.action == MandateAction::Publish,
+            publish.then_some((limit.role, limit.goal, limit.acceptance)),
         )
         .await?
         else {
-            return Ok(false);
+            return Ok(None);
         };
-        departments::mandate_mapping(app, issuer, target, &self.workspace_id, &role).await
+        let mapped =
+            departments::mandate_mapping(app, issuer, target, &self.workspace_id, &role).await?;
+        Ok(mapped.then_some(if within {
+            PublicationScope::WithinScope
+        } else {
+            PublicationScope::Blocked
+        }))
     }
 }
 
@@ -281,7 +305,7 @@ impl MandateRecord {
         Ok(Some(r.clone()))
     }
 
-    // verus-boundary 311d8dc9141e86434b12b615045d6de6ae7decde2bdb9f0e44d587828458d441 Verify mandate_change and mandate_narrow before opening a write. Revoke remains available when a workflow has moved on or the employee has left.
+    // verus-boundary 8f7bd7fee6862f809eac18b556371504036470525d6648a2ca144665fde45452 Verify mandate_change and mandate_narrow before opening a write. Revoke remains available when a workflow has moved on or the employee has left.
     async fn edit(&self, app: &App, org: &str, input: &MandateCommand, at: i64) -> Result<()> {
         let previous = if self.history.is_empty() {
             None
@@ -302,7 +326,11 @@ impl MandateRecord {
                 if !grant.valid(&input.subject, *limit, at) {
                     return Err(BAD);
                 }
-                if !grant.current(app, &input.issuer, org).await? {
+                if grant
+                    .current(app, &input.issuer, org, *limit)
+                    .await?
+                    .is_none()
+                {
                     return Err(STALE);
                 }
             }
@@ -485,7 +513,7 @@ async fn change_mandate(
 #[utoipa::path(get,path="/api/v1/companies/{organization}/representations/{target}/{mandate}",operation_id="getCompanyRepresentation",
     security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String,Path),("target"=String,Path),("mandate"=String,Path)),
     responses((status=200,body=RepresentationView),(status=401,description="Sign in"),(status=403,description="Membership required"),(status=404,description="No current representation"),(status=409,description="Mapping changed"),(status=503,description="Unconfirmed")))]
-// verus-boundary e9527a8e4c57221f51470a2fe5225d2881f9d20f9bd8001f473fb3cd4c5eef90 Authenticate against the delegate's company, check the appointment, reload the target revision and return only the current grant. Never borrow the target administrator's session.
+// verus-boundary 75a361f3f708fd6b34512ed03e411df47036c0e763ddd86991e90d2b85aab306 Authenticate against the delegate's company, check the appointment, reload the target revision and return only the current grant. Never borrow the target administrator's session.
 async fn representation(
     State(app): State<App>,
     headers: HeaderMap,
@@ -502,12 +530,12 @@ async fn representation(
     if !principal || mandate.revoked {
         return Err(MISSING);
     }
-    let current = mandate
-        .grant
-        .current(&app, &account.issuer, &target)
-        .await?;
     let live = account.role(&org).await?;
     let appointed = staffing::mandate_presence(&app, &account, d).await?;
+    let current = mandate
+        .grant
+        .current(&app, &account.issuer, &target, mandate.limit)
+        .await?;
     let latest = load(&app, &pk).await?.ok_or(MISSING)?;
     let at = identity::now() as i64;
     if !policy::mandate_visible(
@@ -517,7 +545,7 @@ async fn representation(
         principal,
         live == role,
         appointed,
-        current && latest.revision == mandate.revision,
+        current.is_some() && latest.revision == mandate.revision,
     ) {
         return Err(MISSING);
     }
@@ -527,6 +555,7 @@ async fn representation(
         organization_id: org,
         target,
         at,
+        publication_scope: current.filter(|_| mandate.grant.action == MandateAction::Publish),
         mandate,
     }))
 }

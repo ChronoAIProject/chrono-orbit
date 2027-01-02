@@ -292,6 +292,11 @@ function Desk({ company,t,reload }: Props) {
         <button className="primary-button" disabled={locked}>{t.mCheck}</button>
       </form>
       {received && <article><Terms item={received.mandate} target={received.target} company={company} t={t} at={received.at}/>
+        {received.publicationScope && <p className="mandate-term">
+          {received.publicationScope === 'withinScope'
+            ? <span><ClipboardCheck size={16}/>{t.mScopeMatch}</span>
+            : <span><CircleOff size={16}/>{t.mScopeBlocked}</span>}
+        </p>}
         <p>{t.mChecked} {date(received.at)} · {t.mNeed}</p>
       </article>}
     </>}

@@ -885,6 +885,21 @@ test('the grant chooser never falls back to a superseded staff step', () => {
     [{workflow:'second',label:'second',version:8,step:'start',multiStep:false,published:false,role:'abc',department:'Contract review'}])
 })
 
+test('a release scope is required only for a publish mandate and cannot authorize execution', async () => {
+  const reader = {issuer,subject:otherActor,organizationId:b}
+  const draft = {...reader,target:a,at:100,mandate}
+  const release = {...draft,mandate:{...mandate,grant:{...mandate.grant,action:'publish'}}}
+  const check = (body:object)=>representation(reader,a,requestId,signal,async()=>Response.json(body))
+  for (const publicationScope of ['withinScope','blocked']) {
+    const response = {...release,publicationScope}
+    assert.deepEqual(await check(response),response)
+    await assert.rejects(check({...draft,publicationScope}))
+  }
+  for (const invalid of [release,{...release,publicationScope:'approved'},{...release,publicationScope:true}]) {
+    await assert.rejects(check(invalid))
+  }
+})
+
 test('workspace hints keep all distinct choices on this chart and drop other tenants, actors and versions', () => {
   const chart = {...managerCompany, version:9}
   const first = mandate.grant.workspaceId

@@ -179,6 +179,22 @@ pub fn mandate_resource(latest: bool, step: bool, publish: bool, published: bool
 }
 
 #[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures
+    ok == (other_fields_equal && (changed.0 || changed.1 || changed.2)
+      && (changed.0 ==> allowed.0) && (changed.1 ==> allowed.1) && (changed.2 ==> allowed.2)),
+))]
+pub fn mandate_delta(
+    other_fields_equal: bool,
+    changed: (bool, bool, bool),
+    allowed: (bool, bool, bool),
+) -> bool {
+    other_fields_equal
+        && (changed.0 || changed.1 || changed.2)
+        && (!changed.0 || allowed.0)
+        && (!changed.1 || allowed.1)
+        && (!changed.2 || allowed.2)
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures
     ok == ((next.0 || next.1 || next.2)
         && (next.0 ==> prior.0) && (next.1 ==> prior.1) && (next.2 ==> prior.2)
         && start < next.3 <= prior.3 && now < next.3

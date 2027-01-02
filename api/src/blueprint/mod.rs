@@ -445,16 +445,57 @@ pub(crate) mod tests;
 #[path = "../../tests/blueprint_plans.rs"]
 pub(crate) mod plan_tests;
 
-// verus-boundary ca3d94f81e9601623288e5314af05a49d76922ea39ba2f14a70099a3258fb309 Read only the last stored revision of this flow. Project the staff step's routing key for the workspace check, never its text or customer inputs.
-pub(crate) async fn mandate_role(
+impl FlowGraph {
+    // verus-boundary 2c4ce22344cddafc0f1b49ec086a171e0e3767fd01ad23a0fcdb6750dda1ceff Select only the editable fields of the named staff action. No links, costs or timers can be substituted.
+    fn mandate_fields(&mut self, step: &str) -> Option<(&mut String, &mut String, &mut String)> {
+        match &mut self.nodes.iter_mut().find(|n| n.key == step)?.action {
+            Action::Guild {
+                role,
+                goal,
+                acceptance,
+                ..
+            } => Some((role, goal, acceptance)),
+            _ => None,
+        }
+    }
+
+    // verus-boundary 6766faaa58f2d04ea2287bad2350af41e74dbe1210bfca7f05e690c5da8628f2 Reconstruct a candidate from the last publication, then compare the complete typed graph. Every field outside the three masked strings must match, including future additions.
+    fn within_mandate(
+        &self,
+        mut prior: FlowGraph,
+        step: &str,
+        allowed: (bool, bool, bool),
+    ) -> bool {
+        let Some((role, goal, acceptance)) = prior.mandate_fields(step) else {
+            return false;
+        };
+        let Ok(Action::Guild {
+            role: r,
+            goal: g,
+            acceptance: a,
+            ..
+        }) = self.node(step).map(|n| &n.action)
+        else {
+            return false;
+        };
+        let changed = (role != r, goal != g, acceptance != a);
+        role.clone_from(r);
+        goal.clone_from(g);
+        acceptance.clone_from(a);
+        crate::company_policy::mandate_delta(prior == *self, changed, allowed)
+    }
+}
+
+// verus-boundary 174ccb35d49f9772a42ab6b5dc957231a9bc07c22c73d8c3dece340e6d3ebe7a Resolve the pinned staff role and publication delta from a single tenant ledger snapshot. Draft terms never disclose the publication comparison.
+pub(crate) async fn mandate_scope(
     app: &App,
     issuer: &str,
     organization: &str,
     flow: &str,
     revision: i64,
     step: &str,
-    publish: bool,
-) -> crate::Result<Option<String>> {
+    publication: Option<(bool, bool, bool)>,
+) -> crate::Result<Option<(String, bool)>> {
     let space = Ledger {
         store: &app.store,
         issuer,
@@ -464,30 +505,31 @@ pub(crate) async fn mandate_role(
     .load()
     .await
     .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "blueprint_unavailable"))?;
-    let Some(version) = space
+    let mut versions = space
         .workflows
         .versions
-        .iter()
+        .into_iter()
         .rev()
-        .find(|v| v.graph.key == flow)
-    else {
+        .filter(|v| v.graph.key == flow);
+    let Some(version) = versions.next() else {
         return Ok(None);
     };
-    let role = version
-        .graph
-        .nodes
-        .iter()
-        .find(|n| n.key == step)
-        .and_then(|n| match &n.action {
-            Action::Guild { role, .. } => Some(role.clone()),
-            _ => None,
-        });
-    Ok(crate::company_policy::mandate_resource(
+    let role = version.graph.node(step).ok().and_then(|n| match &n.action {
+        Action::Guild { role, .. } => Some(role.clone()),
+        _ => None,
+    });
+    if !crate::company_policy::mandate_resource(
         version.revision == revision,
         role.is_some(),
-        publish,
+        publication.is_some(),
         version.published,
-    )
-    .then_some(role)
-    .flatten())
+    ) {
+        return Ok(None);
+    }
+    let scoped = publication.is_some_and(|allowed| {
+        versions
+            .find(|v| v.published)
+            .is_some_and(|base| version.graph.within_mandate(base.graph, step, allowed))
+    });
+    Ok(role.map(|role| (role, scoped)))
 }

@@ -30,6 +30,17 @@ const TARGET_WS: &str = "wsp_01j00000000000000000000001";
 
 #[test]
 fn every_mandate_read_gate_and_narrowing_boundary_matters() {
+    for changed in 0..8 {
+        for fields in 0..8 {
+            let bits = |m: u8| (m & 1 != 0, m & 2 != 0, m & 4 != 0);
+            for same in [true, false] {
+                assert_eq!(
+                    policy::mandate_delta(same, bits(changed), bits(fields)),
+                    same && changed != 0 && changed & fields == changed
+                );
+            }
+        }
+    }
     for n in 0..32 {
         let b = |i| n & (1 << i) != 0;
         assert_eq!(
@@ -211,6 +222,7 @@ async fn mandates_cross_company_scope_lost_reply_suspension_and_revocation() {
     assert_eq!(first["mandate"], second["mandate"]);
     assert_eq!(first["target"], B);
     assert_eq!(first["mandate"]["grant"]["action"], "draft");
+    assert!(first.get("publicationScope").is_none());
     for private in [FOUNDER, "not-visible-in-mandate", "history", "requestId"] {
         assert!(!first.to_string().contains(private));
     }
@@ -299,6 +311,9 @@ async fn mandates_cross_company_scope_lost_reply_suspension_and_revocation() {
     let share = format!("{DIRECTORY}/{A}/representations/{B}/{}", uuid(16));
     let publish_view = expect(&app, M::GET, &share, &reader, Value::Null, 200).await;
     assert_eq!(publish_view["mandate"]["grant"]["action"], "publish");
+    // Initial publication changes the entire company graph. Registration of
+    // terms before a baseline exists does not qualify as a scoped release.
+    assert_eq!(publish_view["publicationScope"], "blocked");
     write(
         &app,
         &h,
@@ -321,6 +336,147 @@ async fn mandates_cross_company_scope_lost_reply_suspension_and_revocation() {
     .await;
     assert_eq!(flow["revision"], 1);
     assert_eq!(flow["workflows"]["versions"][0]["published"], false);
+    app.store.db.drop().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn publication_checks_the_entire_delta_from_the_last_release_without_disclosing_it() {
+    let state = Arc::new(Mutex::new(Authority {
+        peer_member: true,
+        ..Default::default()
+    }));
+    let (provider, _employees, app, other, h, p, _) = staffing::setup_with(state.clone()).await;
+    let _board = target(&provider, &app, &h).await;
+    let reader = login(&other, GUEST).await;
+    for (i, action) in [
+        approve("change", 1),
+        trial("change", PEER),
+        hire(2, 50),
+        onboard(3),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        write(&app, &h, &p, i as i64, action, 200).await;
+    }
+    let root = format!("{DIRECTORY}/{B}/blueprint");
+    let commit = async |base: i64, action: Value| {
+        let mut headers = h.clone();
+        headers.insert("idempotency-key", format!("change-{base}").parse().unwrap());
+        expect(
+            &app,
+            M::POST,
+            &root,
+            &headers,
+            json!({"expectedRevision":base,"change":{"kind":"flow","action":action}}),
+            200,
+        )
+        .await
+    };
+    commit(1, json!({"kind":"publish","draft":1})).await;
+    // Make the first publication a different baseline. The check must compare
+    // against the latest release of this key, not an earlier version or draft.
+    let mut next = expect(&app, M::GET, &root, &h, Value::Null, 200).await["workflows"]["versions"]
+        [1]["graph"]
+        .clone();
+    next["limits"]["budgetMinor"] = json!(105);
+    commit(2, json!({"kind":"save","base":2,"graph":next})).await;
+    commit(3, json!({"kind":"publish","draft":3})).await;
+    let baseline = expect(&app, M::GET, &root, &h, Value::Null, 200).await["workflows"]["versions"]
+        [3]["graph"]
+        .clone();
+    let mut draft = baseline.clone();
+    draft["nodes"][0]["action"]["goal"] = json!("private proposed goal");
+    let mut revision = 4;
+    let end = now() + 7200;
+    for (pointer, value, status) in [
+        ("/limits/budgetMinor", json!(110), "blocked"),
+        ("/nodes/0/costMinor", json!(6), "blocked"),
+        ("/nodes/1/costMinor", json!(1), "blocked"),
+        ("/nodes/0/action/seconds", json!(800), "blocked"),
+        (
+            "/nodes/0/action/acceptance",
+            json!("private criteria"),
+            "blocked",
+        ),
+        ("/triggers", json!(["manual"]), "blocked"),
+        (
+            "/nodes/0/action/goal",
+            baseline["nodes"][0]["action"]["goal"].clone(),
+            "blocked",
+        ),
+        (
+            "/nodes/0/action/goal",
+            json!("private proposed goal"),
+            "withinScope",
+        ),
+    ] {
+        let mut graph = draft.clone();
+        *graph.pointer_mut(pointer).unwrap() = value;
+        commit(
+            revision,
+            json!({"kind":"save","base":revision,"graph":graph}),
+        )
+        .await;
+        revision += 1;
+        let id = uuid(revision + 100);
+        let mut input = grant_input(end);
+        input["requestId"] = json!(id);
+        input["change"]["grant"]["version"] = json!(revision);
+        input["change"]["grant"]["action"] = json!("publish");
+        let grant = format!("{DIRECTORY}/{B}/mandates/{id}");
+        let read = format!("{DIRECTORY}/{A}/representations/{B}/{id}");
+        expect(&app, M::PUT, &grant, &h, input, 200).await;
+        let before = expect(&app, M::GET, &root, &h, Value::Null, 200).await;
+        for headers in [reader.clone(), proxy(GUEST, "account:read")] {
+            let r = expect(&other, M::GET, &read, &headers, Value::Null, 200).await;
+            assert_eq!(r["publicationScope"], status, "{pointer}");
+            for internal in [
+                "private",
+                "not-visible-in-mandate",
+                "budgetMinor",
+                "graph",
+                "blockers",
+            ] {
+                assert!(!r.to_string().contains(internal));
+            }
+        }
+        if status == "withinScope" {
+            let narrow = json!({"issuer":ISSUER,"subject":FOUNDER,"requestId":OTHER,"expectedRevision":1,
+                "change":{"kind":"narrow","limit":{"role":true,"goal":false,"acceptance":false,"until":end}}});
+            expect(&app, M::PUT, &grant, &h, narrow, 200).await;
+            let narrowed = expect(&other, M::GET, &read, &reader, Value::Null, 200).await;
+            assert_eq!(narrowed["publicationScope"], "blocked");
+            assert_eq!(narrowed["mandate"]["revision"], 2);
+        }
+        assert_eq!(
+            before,
+            expect(&other, M::GET, &root, &h, Value::Null, 200).await
+        );
+    }
+    // A different replica advances the target while live membership is being
+    // confirmed. The previous revision may no longer be presented as current.
+    let read = format!(
+        "{DIRECTORY}/{A}/representations/{B}/{}",
+        uuid(revision + 100)
+    );
+    let pause = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    {
+        let mut s = state.lock().unwrap();
+        s.skip_roles = 1;
+        s.pause_role = Some(pause.clone());
+    }
+    tokio::join!(
+        expect(&other, M::GET, &read, &reader, Value::Null, 404),
+        async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), pause.0.notified())
+                .await
+                .unwrap();
+            commit(revision, json!({"kind":"publish","draft":revision})).await;
+            pause.1.notify_one();
+        }
+    );
     app.store.db.drop().await.unwrap();
 }
 
