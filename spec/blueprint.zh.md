@@ -1,6 +1,6 @@
 # 公司蓝图与合成预演
 
-公司业务调整遵守[AI 经营者与平台边界 · 冻结版 v1](operating-boundary.v1.zh.md)。以下接口说明记录实际能力。管理员入口、技术许可或合成预演都不能代替经营任职与真实 AI 判断。 当前称谓和授权以[公司总经理的服务权限 v2](company-mandate.v2.zh.md)为准。本文标为历史的章节仅保留原始需求和旧验收记录。历史专用接口、旧数据库格式及原实现方式均已退出当前合同。
+公司业务调整遵守[AI 经营者与平台边界 · 冻结版 v1](operating-boundary.v1.zh.md)。以下接口说明记录实际能力。管理员入口、技术许可或合成预演都不能代替经营任职与真实 AI 判断。当前称谓和授权以[公司总经理的服务权限 v2](company-mandate.v2.zh.md)为准。本文标为历史的章节仅保留原始需求和旧验收记录。历史专用接口、旧数据库格式及原实现方式均已退出当前合同。
 
 公司数据格式只有一个当前写入和读取路径。定义版中的职责放在 `definition.roles`，命令回执保存在 `receipts`，组织图只持有本公司节点和边。带未识别字段的旧文档不执行、不覆盖。开发环境更换存储格式时需独立保全原数据，不用线上兼容分支修改历史。
 
@@ -102,7 +102,7 @@ Summer 提供已有 App 和 Store。Axum 路由和两份 OpenAPI 文档共用同
 
 本机绑定在对应成员的 `capture.links` 项增加 `compare`，键恰好是上述核对列。每列用一组 `path` 和可选 `literal` 片段按序拼成，必须至少使用一路响应值。例如编号列可由作者、分隔符和编号组合。所有路径合在一起须与 `capture.match` 中不重复的路径完全相同。读取前以匹配条件中的预期值逐列与本版成员原件核对。该成员须在指定集合的指定边内恰好一次，不能分页。收到的原始响应仍须按类型和值精确匹配唯一一行。写入时两条关系一起保存，修订变化拒绝落库。路径和列之间的业务含义由本机绑定负责，集合是否完整、稿件是否获准及是否已送达各有独立依据。
 
-这些要求约束下文的 `--record` 和 `--resume`，不能授予独立查询权限，也不把普通手工记录认作采集结果。向旧公司迁移前先核清原有绑定及关联用途，升级所有读写程序和本机控制器。旧程序读不懂新定义，首次写入后需保留兼容读者恢复，不能删字段倒退。新授权只影响后续请求。已经抵达服务的读取无法撤回。
+这些要求约束下文的 `--record` 和 `--resume`，不能授予独立查询权限，也不把普通手工记录认作采集结果。切换前先核清原有绑定及用途，停止旧写入，独立转换并核对数据，再启用同版程序和本机控制器。恢复时保全原件和新写入。新授权只影响后续请求。已经抵达服务的读取无法撤回。
 
 ### 字段类型
 
@@ -115,7 +115,7 @@ Summer 提供已有 App 和 Store。Axum 路由和两份 OpenAPI 文档共用同
 | reference / 关系 | 在本公司当前发布版中核对目标类型和实例，拒绝失效、跨版本、跨公司、重复或超出基数的关系 |
 | attachment | 仅内联 UTF-8 text/plain，按字节检查声明上限，最多 32768 字节，拒绝 NUL、链接或其他媒体类型 |
 
-对象、关系和视图分别上限 32、64、32。单一对象最多 32 个字段、32 个状态、64 条转移。每个状态在结构上须可达终态。未知脚本、重复标识和悬空引用返回 422 与 JSON 指针。定义和实例的约束指针相对编辑框内容，序列化结构错误按请求正文定位。单请求上限 128 KiB，单公司文档上限 8 MiB，满额拒绝新写入，历史不会自动清除。每次写入重编码整个公司文档，容量、写放大与并发吞吐仍需在实际规模验证。回退应用时保留集合，用兼容版本读回文档和原键，不删除版本和历史。
+对象、关系和视图分别上限 32、64、32。单一对象最多 32 个字段、32 个状态、64 条转移。每个状态在结构上须可达终态。未知脚本、重复标识和悬空引用返回 422 与 JSON 指针。定义和实例的约束指针相对编辑框内容，序列化结构错误按请求正文定位。单请求上限 128 KiB，单公司文档上限 8 MiB，满额拒绝新写入，历史不会自动清除。每次写入重编码整个公司文档，容量、写放大与并发吞吐仍需在实际规模验证。恢复时按现行格式核对文档和原键。保留版本和历史。
 
 转移的 `when` 可选 `always`、`fieldPresent` 或 `allOf`。下面的条件要求有摘要，且分类符合两个选项中的一个。
 
@@ -244,13 +244,13 @@ openchrono:interrogate、openchrono:implement、openchrono:verify 在对账和�
 
 GET 根路径的 templates 含来源、弃用、升级批次及暂停清单。POST 根路径传 `change.kind=template` 和 TemplateAction。POST `/upgrades/preview` 接受 UpgradePlan，含 base、local、target 和所有实例的 choices。base 沿本地版本向上追到初始来源，升级后为上次采用的模板目标。来源、谱系、当前发布版和最新草稿都须核对。仅当手工编辑的草稿直接以当前发布版为父版本时，按这个父版本比较单方变化。独立导入或从旧版编辑仍按共同来源做三方比较。对象、字段、状态和转移按 key 合并，单方修改保留，双方不同顺序或同字段不同修改拒绝。报告给出路径、逐实例选择、阻塞实例和流程运行号，affected 按唯一标识计数。服务器在建立恢复点时重算。没有默认迁移或跳步。映射需显式目标状态，可用 rename 改字段键、fill 填充新值。禁止覆盖已有值、跨终态、破坏模型引用或改变受生成提案管理的状态图。
 
-版本资料保存在原组织文档。严格的旧定义读取器仍只读 objects、edges、views，岗位元数据存在外层版本。部署时先让所有写者升级到能保留新元数据的版本，再开放模板写入。旧二进制整文档替换写入不能与新写者混用。恢复点保留原始映射行和选择。回填按 offset 和 1 至 32 条的 batch 继续，用原键重放返回原回执。完成后清除暂存行并保留旧记录和版本历史。激活后出现新单或完成切换后只允许后续版本前向修复。激活后尚无新单的回滚会追加原定义的版本，将原发布版对应实例一并恢复到该版本，不更改业务状态、历史或编号。仅建立恢复点时撤销不会改动现行发布版。容量仍受工作区上限限制。
+版本资料保存在原组织文档。每个业务版本的岗位存于该版的 `definition.roles`。模板升级在同一种存储格式内完成，不能用它转换旧数据库。恢复点保留原始映射行和选择。回填按 offset 和 1 至 32 条的 batch 继续，用原键重放返回原回执。完成后清除暂存行并保留旧记录和版本历史。激活后出现新单或完成切换后只允许后续版本前向修复。激活后尚无新单的回滚会追加原定义的版本，将原发布版对应实例一并恢复到该版本，不更改业务状态、历史或编号。仅建立恢复点时撤销不会改动现行发布版。容量仍受工作区上限限制。
 
 | 条件 | 采用方法 | 证据及范围 |
 | --- | --- | --- |
 | #19.1 | prd-development、app-frameworks、openchrono:architect | blueprint_upgrades.rs 的 rollback_republishes、upgrade_keeps_other_company 核对版本链、弃用、分叉、恢复及另一租户完整 BSON |
 | #19.2 | openchrono:interrogate、openchrono:implement | conflict_counts 核对本地覆盖、来源变更、缺值、角色和跨终态，拒绝后比对原文档 |
-| #19.3 | app-frameworks、openchrono:verify | legacy_reader、upgrade_keeps_other_company 验证旧数据和严格定义读取、先开新写、批次中断、两次重放和核对收缩。尚无多镜像滚动部署证据 |
+| #19.3 | app-frameworks、openchrono:verify | 验收用例 `writes_resume_partial_fill_verify_and_contract` 和 `upgrade_keeps_other_company_identical_and_replays_one_batch_twice` 核对分批中断、续跑、原键重放及其他公司数据不变。旧存储格式不参与运行 |
 | #19.4 | openchrono:implement、openchrono:verify | 逐实例检查旧版、映射、暂停、恢复和新单。field_rename 覆盖字段改名和连续两次升级的共同来源 |
 | #19.5 | openchrono:verify、openchrono:ship-change | blueprint_channels.rs 的 template_preview 走真实路由与数据库、模拟身份。Web 测试验证预演输入与来源。真实代理、浏览器、集成部署与生产仍需单独验收 |
 
@@ -318,7 +318,7 @@ verify.blueprint 覆盖 decision_range、decision_hit、decision_leader、decisi
 | #38.1 | openchrono:deploy-local、openchrono:verify | blueprint_effects.rs 的 four_interruptions 检查代次。blueprint_channels.rs 的 blueprint_funded_four_interruptions 取消真实路由请求，在独立副本集库核对原键、服务原件、插入次数和月账。每处重新建立应用和数据库连接两次。覆盖合成接收方和模拟身份，不覆盖进程崩溃、真实外部服务或网络断包 |
 | #38.2 | openchrono:interrogate、openchrono:implement | no_contract_expired_lease 核对换键、异参、过期和旧持有者。revocation_racing_send 竞争相同版本，检查撤权后零送达和金额不符拒绝，对应 #37.4 |
 | #38.3 | app-frameworks、openchrono:verify | 未配置本地演练时不发出请求。已发送但回执未知时保持待核，禁止以客户端状态确认 |
-| #38.4 | openchrono:implement、openchrono:verify | funded_effect_keeps_the_actual_hold_when_compensation_is_unconfirmed 以月账原件检验补偿失败、已结算、盲发、并发及冲销后的显式结算。append_reversal 检查原记录仍在及更正或冲销的引用。外部付款、退款及真实票据未验 |
+| #38.4 | openchrono:implement、openchrono:verify | funded_effect_keeps_the_actual_hold_when_compensation_is_unconfirmed 以月账原件检验补偿失败、已结算、未配置演练时零发送、并发及冲销后的显式结算。append_reversal 检查原记录仍在及更正或冲销的引用。外部付款、退款及真实票据未验 |
 | #38.5 | openchrono:verify、openchrono:ship-change | blueprint_effects_discovered 经 NyxID OpenAPI 发现，在两个入口交换写入、重放、读回，验证越权、跨租户、过期和伪造回执拒绝。真实 NyxID、实际服务回执、生产与落地仍缺 |
 
 ### 按月账核实占用（#38.4、#45）
@@ -344,7 +344,7 @@ verify.blueprint 覆盖 decision_range、decision_hit、decision_leader、decisi
         + 结算先提交 -> 账本版本不符，发送 0 次，受理回执不能证明送达
         + 发送标记先提交 -> 月账保护该编号，后续结算返回 409
             + 查到正确回执 -> 同一事务记录结果并移除限制，实际预占金额仍保留
-            + 未知或盲发 -> 保留限制和占用，按原键核对
+            + 发送结果未知 -> 保留限制和占用，按原键核对
 原结果已证实 -> 申请冲销或更正 -> 同一事务恢复结算限制
   + 写入失败 -> 原结果不变，保留未决、占用和责任人
   + 已证实 -> 记录对原回执的引用，财务另凭账单结算
@@ -647,7 +647,7 @@ Card 的 `rates` 允许在单条记录上声明 1 到 4 个不同名的比值，
 
 `blueprint_projected_work_replays_only_after_live_authorization` 以两次独立应用装配和回环 HTTP 核对失权、失联、原键、错公司、他人待派队列与源记录变化。上述 Guild 用例再用隔离数据库验证器中断派工回执写入，保留已写蓝图。替换审批人、经办人、批准编号或前稿均不得恢复，原稿可恢复且不重复建单。
 
-旧 BSON 无 work 和 outputs 时仍可读。首次新写前升级并排空旧写者，旧程序会拒读含新字段的文档。回退界点为首次新写前，之后保留新读者和原件，禁止删字段倒退。此变更不新增后台轮询、跨公司共享、计费或发布操作。
+切换前停止旧程序写入。恢复时核对原始工单、已审产物和原键回执，不得删字段或重发工单。此变更不新增后台轮询、跨公司共享、计费或发布操作。
 
 ### 以 AI 员工身份读取本地合成材料（#130）
 
@@ -754,7 +754,7 @@ Card 的 `rates` 允许在单条记录上声明 1 到 4 个不同名的比值，
 
 表决从 opens 起到 closes 前，时间均由服务端核对。opens 为 0 表示立即。机构的通知期、书面许可、法定人数、人数或权益计票、类别否决、分数门槛及唱票时限随版本冻结。创办协议要求全体直接同意，唱票窗口使用提交章程中修章机构的 countWindowSeconds。后续按原制度执行。全部表态后可提前唱票。弃权计入到场，回避移出分母和到场人数，法定人数保持原数。一致同意要求全体明确同意。每个主体和代理人限一票，代理有期限且不能代理回避，受派执行人不得批准自己的事项。撤回后另立新案，原票不转移。改章公布时，旧制度下未决事项须重新提案。发行给已有持有人，转让限同类且转出人本人同意并保有正份额。暂不支持退出、新增持有人、跨类别转换或自动变更 NyxID。
 
-参照 [FRC 2024](https://www.frc.org.uk/library/standards-codes-policy/corporate-governance/uk-corporate-governance-code/) 对宗旨和职责的区分、[COSO](https://www.coso.org/internal-control) 对内部控制的说明和 [DMN 1.5](https://www.omg.org/spec/DMN/1.5/) 对决策建模的表达。实际权利取自公司原件。沿用 #16 版本台账和 #37 代理期限判断。对照 chrono-kameo-es 订单演练的受理、持久化与回执恢复，治理与蓝图共用租户的多数派条件写入，命令结果与执行任务同写。失去响应后相同主体用原键同参重送。网页在本次页面存活期间保留重送数据。旧文档缺 governance 时按空台账读取，启用前需要全部写入副本识别新字段。治理数据不进入管理员蓝图快照。
+参照 [FRC 2024](https://www.frc.org.uk/library/standards-codes-policy/corporate-governance/uk-corporate-governance-code/) 对宗旨和职责的区分、[COSO](https://www.coso.org/internal-control) 对内部控制的说明和 [DMN 1.5](https://www.omg.org/spec/DMN/1.5/) 对决策建模的表达。实际权利取自公司原件。沿用 #16 版本台账和 #37 代理期限判断。对照 chrono-kameo-es 订单演练的受理、持久化与回执恢复，治理与蓝图共用租户的多数派条件写入，命令结果与执行任务同写。失去响应后相同主体用原键同参重送。网页在本次页面存活期间保留重送数据。未启用治理的公司没有治理记录。治理数据不进入管理员蓝图快照。
 
 | 验收 | 技能与方法 | 可核对证据与缺口 |
 | --- | --- | --- |
