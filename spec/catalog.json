@@ -3,12 +3,13 @@
   "repository": "ChronoAIProject/chrono-orbit",
   "requirements": [
     {
-      "id": "orbit/company-mandate/v1",
-      "title": "Delegate the AI General Manager role through Orbit",
-      "behavior": "The AI General Manager is the operating mandate defined by orbit/operating-boundary/v1. A company may entrust scoped actions to another company's authorized AI employees under spec/company-mandate.v1.zh.md.",
+      "id": "orbit/company-mandate/v2",
+      "title": "Authorize an individual AI employee to manage a company through the Orbit service",
+      "behavior": "Each company operates independently. Its versioned data defines the work and its AI employees make business decisions. The target company grants scoped permissions to a specific employee under spec/company-mandate.v2.zh.md. The previous company-mandate version is historical.",
       "acceptance": [
-        "Enforce the same action and resource policy for the UI and signed Orbit service calls. Verify the acting employee, both organizations, the current mandate and the requested action on every change.",
-        "Separate advice, editing, publishing and external effects. Verify downstream adoption and revocation with independent company identities. No administrator impersonation or platform changes."
+        "A single company can operate without a second company, a bilateral workflow or any special-purpose endpoint, ledger or panel. All industries use the same release.",
+        "Use normal NyxID service access and the same resource and action policy as the UI. Verify the actual employee and the target company's current authorization. Another employee of the same organization inherits no access.",
+        "Verify model decisions, independent permissions for editing, publishing and external effects, revocation, replay and downstream adoption. Missing decisions or permission produce no new effect."
       ]
     },
     {

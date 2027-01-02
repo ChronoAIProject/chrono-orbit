@@ -959,11 +959,6 @@ impl CompanyAccount {
         })
     }
 
-    // verus-boundary 2b35f8160a3e4b7ce0ce5c315111f665390b2632a04f0bbe878381389f755e9c Report the channel selected during authentication without exposing an access token or consulting request data a second time.
-    pub(crate) fn via_browser(&self) -> bool {
-        self.personal_grant.is_some()
-    }
-
     // verus-boundary e0d6b47a6c7d5e3a509bdf07865b5603f92613ee2790959ecb528cf2fceb98aa Returns only the caller's already verified personal access grant for the configured Guild resource server. A service delegation cannot become an interactive login.
     pub(crate) fn guild_grant(&self) -> Result<&Secret> {
         self.personal_grant

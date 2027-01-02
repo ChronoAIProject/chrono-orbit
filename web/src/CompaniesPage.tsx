@@ -13,7 +13,6 @@ import { StaffingPanel } from './StaffingPanel'
 import { DepartmentsPanel } from './DepartmentsPanel'
 import { DispatchPanel } from './DispatchPanel'
 import { ChartPanel } from './ChartPanel'
-import { MandatePanel } from './MandatePanel'
 import { EmployeeKeys } from './EmployeeKeyPanel'
 import { EmployeeProfile } from './EmployeeProfilePanel'
 import './companies.css'
@@ -267,7 +266,6 @@ function CompanyWorkspace({ company, t, locale, recheck, reload }: {
       </div>}
     </div>
     <div className="company-modules">
-    {company.role !== 'viewer' && <MandatePanel company={company} t={t} reload={reload} />}
     {admin && <>
       <ChartPanel company={company} t={t} reload={reload} />
       <EmployeeKeys company={company} t={t} reload={reload}

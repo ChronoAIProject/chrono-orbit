@@ -16,8 +16,6 @@ mod employee_keys;
 mod employee_profiles;
 #[path = "launch.rs"]
 mod launch;
-#[path = "mandates.rs"]
-mod mandates;
 #[path = "memory.rs"]
 mod memory;
 #[path = "skills.rs"]
