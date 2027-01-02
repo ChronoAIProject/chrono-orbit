@@ -59,16 +59,22 @@ if [ "$mode" != read ]; then
                 or ($paged and keys==["end","more"] and all(.[];type=="string" and length>0))));
         (.request.query // {}) as $query |
         def seconds: type=="number" and floor==. and .>=0 and .<=9007199254740991;
-        def pagination:
-            . as $c | (.key|length<=97) and (.page |
-                (del(.variants,.follow,.sampling,.ranked)|keys)==["count","errors","identity","limit","next","stable"]
-                and (.limit|type=="number" and .==floor and .>=1 and .<=64)
-                and ((has("ranked")|not) or (.ranked |
+        def projection($c;$paged):
+                ((has("ranked")|not) or (.ranked |
                     keys==["field","format","id","kind","order"]
                     and ([.field,.kind,.id]|all(type=="string" and test("^[a-zA-Z0-9_.-]+\\z")))
                     and .id!=.kind and (.format|IN("digits","text"))
                     and (.order|type=="array" and length>0 and length<=64 and (unique|length)==length
                         and all(.[];type=="string" and test("\\S")))))
+                and (.ranked as $ranked | (has("variants")|not) or (.variants|type=="array" and length>0 and length<=64 and all(.[];
+                    keys==["fields","when"] and (.fields|fields($paged;$ranked))
+                    and (.when|matcher or (keys==["absent","path"] and .absent==true and (.path|source)))
+                    and (.fields|keys|all(.[];. as $k | $c.fields|has($k)|not)))));
+        def pagination:
+            . as $c | (.key|length<=97) and (.page |
+                (del(.variants,.follow,.sampling,.ranked)|keys)==["count","errors","identity","limit","next","stable"]
+                and (.limit|type=="number" and .==floor and .>=1 and .<=64)
+                and projection($c;true)
                 and ((has("sampling")|not) or (.sampling |
                     keys==["at","created","futureSeconds","minGapSeconds","repeatBeforeSeconds"]
                     and ([.at,.created]|all(type=="string" and length>0) and (unique|length)==2)
@@ -83,13 +89,9 @@ if [ "$mode" != read ]; then
                 and ([.count,.next,.errors]|all(source) and (unique|length)==3)
                 and (.identity|type=="string" and length>0 and . as $k |
                     $c.fields[$k]|type=="array" and any(.[];has("path")))
-                and (.stable|type=="array" and (unique|length)==length and all(.[];type=="string" and length>0))
-                and ((has("variants")|not) or (.variants|type=="array" and length>0 and length<=64 and all(.[];
-                    keys==["fields","when"] and (.fields|fields(true;$c.page.ranked))
-                    and (.when|matcher or (keys==["absent","path"] and .absent==true and (.path|source)))
-                    and (.fields|keys|all(.[];. as $k | $c.fields|has($k)|not))))));
+                and (.stable|type=="array" and (unique|length)==length and all(.[];type=="string" and length>0)));
         has("maxBytes") and (.capture |
-            (del(.links,.page)|keys)==["fields","key","match","rows","version","view"]
+            (del(.links,.page,.single)|keys)==["fields","key","match","rows","version","view"]
             and ((has("links")|not) or (.links|type=="array" and length>0 and length<=64
                 and (unique_by(.edge,.target)|length)==length
                 and all(.[]; (del(.compare)|keys)==["edge","state","target","view"] and
@@ -104,8 +106,11 @@ if [ "$mode" != read ]; then
             and (.view|type=="string" and length>0)
             and (.rows|path_parts)
             and (.match|type=="array" and length>0 and all(.[];matcher))
-            and (has("page") as $paged | .page.ranked as $ranked | (.fields|fields($paged;$ranked) and any(.[][];has("path")))
-                and (if $paged then pagination else true end)))
+            and (has("page") as $paged | (.page // .single).ranked as $ranked | (.fields|fields($paged;$ranked) and any(.[][];has("path")))
+                and (if has("single") then
+                    . as $c | ($paged|not) and (.single | (del(.variants,.ranked)|keys)==["errors"]
+                        and (.errors|source and .!=$c.rows) and projection($c;false))
+                elif $paged then pagination else true end)))
     ' "$plan" >/dev/null 2>&1 || deny capture
 else
     jq -e 'has("capture") or has("read") | not' "$plan" >/dev/null || deny mode
@@ -312,7 +317,7 @@ else
         | ([.views[]|select(.key==$c.view)] | unique_row) as $v
         | [.objects[]|select(.key==$v.object)] | unique_row
         | . as $o
-        | ([$c.page.variants[]?.fields] | if length==0 then [{}] else . end) as $variants
+        | ([($c.page // $c.single).variants[]?.fields] | if length==0 then [{}] else . end) as $variants
         | [$variants[] | $c.fields + .] as $options
         | select(all($options[]; . as $opt |
             all($o.fields[]; .key as $k | .required==false or ($opt|has($k)))))
@@ -471,8 +476,8 @@ else
                 | if length==1 then .[0] else error("unclassified row") end
             else {} end;
         def project($c;$d;$at;$more):
-            $c.page.ranked as $r | ranked($r)
-            | . as $row | ($c.fields + extra($c.page)) as $fields
+            ($c.page // $c.single) as $mode | $mode.ranked as $r | ranked($r)
+            | . as $row | ($c.fields + extra($mode)) as $fields
             | reduce ($d.fields[]|select(.key as $k|$fields|has($k))) as $f ({}; .[$f.key]=(
                 [$fields[$f.key][] |
                     if .observedAt then $at elif has("literal") then .literal
@@ -480,11 +485,16 @@ else
                     elif has("more") then (if $more then .more else .end end)
                     else .path as $path | $row | getpath($path) | render end] | join("")
                 | . as $value | if $f.fieldType.kind=="choice" then select($f.fieldType.options|index($value)!=null)
-                    elif $f.fieldType.kind=="dateTime" then select(utf8bytelength<=35 and ($c.page==null or timestamp))
+                    elif $f.fieldType.kind=="dateTime" then select(utf8bytelength<=35 and ($mode==null or timestamp))
                     else select(test("\\S") and utf8bytelength<=2000) end))
             | if keys==($fields|keys) then . else error("incomplete row") end;
         $plan[0].capture as $c | $c.page as $p | $dest[0] as $d | (now|todateiso8601) as $at
-        | . as $response | getpath($c.rows) | select(type=="array") | length as $size
+        | . as $response
+        | if $c.single then
+            select(missing($c.single.errors) or getpath($c.single.errors)==[])
+            | getpath($c.rows) | select(type=="object") | [.]
+          else getpath($c.rows) | select(type=="array") end
+        | length as $size
         | [.[]|select(type=="object" and (. as $row|all($c.match[]; . as $m | $row|matches($m))))]
         | if $p then
             select(length==$size and $size<=$p.limit and ($response|getpath($p.count))==$size)

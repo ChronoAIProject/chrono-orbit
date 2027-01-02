@@ -476,6 +476,45 @@ record recovered || { cat "$d/err"; exit 1; }
 test "$(wc -l <"$d/sent")" -eq 6 && test "$(wc -l <"$d/writes")" -eq 5 || exit 1
 echo 'One member passed: set, exact visible facts, wrong item, no silent substitution, original receipt.'
 
+# A direct lookup returns one object. Never reinterpret a list or an
+# error-bearing response as a successful lookup, even on a matching ID.
+rm "$d/receipt"
+cp "$d/member-rule" "$d/workspace"
+jq '.capture.key="direct" | .capture.single={errors:["warnings"],
+    ranked:{field:"links",kind:"tag",id:"ref",format:"digits",order:["first","second"]},
+    variants:[{when:{path:["links",0,"tag"],equals:"first"},fields:{title:.capture.fields.title}}]}
+    | del(.capture.fields.title)' "$d/one-member" >"$d/direct"
+jq '{items:(.items[0]+{links:[{tag:"second",ref:"9"},{tag:"first",ref:"8"}]}),warnings:[]}' "$d/rows" >"$d/item"
+: >"$d/sent"
+: >"$d/writes"
+cp "$d/direct" "$d/binding.json"
+cp "$d/item" "$d/source"
+record member || { cat "$d/err"; exit 1; }
+record recovered || { cat "$d/err"; exit 1; }
+test "$(cat "$d/sent")" = sent && test "$(cat "$d/writes")" = write || exit 1
+if grep -q 'never-export' "$d/record-direct.json"; then exit 1;fi
+rm "$d/receipt"
+cp "$d/member-rule" "$d/workspace"
+: >"$d/sent"
+: >"$d/writes"
+for bad in 'del(.single.errors)' '.single.errors=[]' '.single.errors=.rows' '.single.limit=2' \
+           '.single.variants[0].fields.title=[{more:"partial",end:"done"}]' '.page={}' '.single=null'; do
+    jq ".capture|=(.key=\"reject-item\"|$bad)" "$d/direct" >"$d/binding.json"
+    refuse_record invalid capture
+done
+test ! -s "$d/sent"
+jq '.capture.key="reject-item"' "$d/direct" >"$d/binding.json"
+for bad in '.items=[.items]' '.items=null' 'del(.items)' '.items.owner="other"' '.items.id=8' \
+           '.warnings=[{code:404}]' '.warnings=null' '.items.links=[]' '.items.links+=.items.links'; do
+    jq "$bad" "$d/item" >"$d/source"
+    refuse_record invalid projection
+done
+test ! -s "$d/writes" && test ! -e "$d/record-reject-item.json" || exit 1
+jq 'del(.warnings)' "$d/item" >"$d/source"
+record member || { cat "$d/err"; exit 1; }
+test "$(cat "$d/writes")" = write
+echo 'Direct object: one lookup, scoped projections, variants, errors, mismatched identity and replay passed'
+
 # One owner has two different entries on the same page. Both must originate
 # from a single request. No raw page, cursor or unselected fields are saved.
 touch "$d/batch"
