@@ -37,6 +37,7 @@
   "recordState": "按状态筛选",
   "recordNext": "推进记录",
   "recordRequires": "需要",
+  "recordRecheck": "请重新核对这条记录的原有条件",
   "recordUnavailable": "当前视图未提供的资料",
   "recordUses": "引用",
   "recordUsedBy": "被引用",

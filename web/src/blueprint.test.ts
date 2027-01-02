@@ -150,6 +150,34 @@ test('a linked state must have a unique live projection in this publication', ()
   assert.deepEqual(check(base),[link])
 })
 
+test('rechecking entry requires the last recorded transition and its still visible conditions', () => {
+  const data = linkedWorkspace()
+  data.templates = {paused:[]} as Workspace['templates']
+  const ref = {key:'original',label:'Original',required:true,fieldType:{kind:'reference' as const,object:'event'}}
+  const rule = {kind:'referenceStateIn' as const,field:'original',states:['new']}
+  const step = {key:'enter',from:'new',to:'current',when:{kind:'allOf' as const,rules:[rule]}}
+  const model = data.versions[0].definition.objects[1]
+  model.states.push({key:'current',terminal:false})
+  model.fields.push(ref)
+  model.transitions.push(step)
+  data.versions[0].definition.views[1].columns.push('original')
+  const set = data.instances[3]
+  set.state = data.views[1].rows[0].state = 'current'
+  set.record.values.original = data.views[1].rows[0].values.original = 'a'
+  const gate = {...rule,states:['current'],recheckEntry:true}
+  const destination = [{...ref,fieldType:{kind:'reference' as const,object:'bundle'}}]
+  const run = () => transitionBlockers({kind:'allOf',rules:[gate]},destination,{original:'set'},
+    transitionTargets(data,studioRecords(data,studioViews(data,'reader'))),2)
+  assert.equal(run(),null)
+  set.history.push({revision:7,author:'author',transition:'enter',state:'current'})
+  assert.deepEqual(run(),[])
+  data.versions[0].definition.objects[0].states.push({key:'stale',terminal:true})
+  data.instances[0].state=data.views[0].rows[0].state='stale'
+  assert.deepEqual(run(),[gate])
+  data.versions[0].definition.views[1].columns.pop()
+  assert.equal(run(),null)
+})
+
 test('a completed migration keeps the exact source from the original publication, without granting a new action', () => {
   const data = linkedWorkspace()
   const old = structuredClone(data.instances[0])

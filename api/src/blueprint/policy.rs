@@ -75,6 +75,12 @@ pub fn reference_state(
     valid_reference(same_version, correct_type, unique) && !paused && allowed_state
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (same_step && same_destination && same_recorded_state)))]
+pub fn entry_matches(same_step: bool, same_destination: bool, same_recorded_state: bool) -> bool {
+    same_step && same_destination && same_recorded_state
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures valid == (draft && latest)))]
 pub fn can_publish(draft: bool, latest: bool) -> bool {
     draft && latest

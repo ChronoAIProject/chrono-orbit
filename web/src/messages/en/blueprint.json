@@ -37,6 +37,7 @@
   "recordState": "Filter by status",
   "recordNext": "Advance record",
   "recordRequires": "Requires",
+  "recordRecheck": "Recheck the conditions that put this record in its current state",
   "recordUnavailable": "data outside this view",
   "recordUses": "References",
   "recordUsedBy": "Referenced by",

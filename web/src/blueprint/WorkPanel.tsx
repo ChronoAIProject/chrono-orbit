@@ -1914,7 +1914,9 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
                     const state = rule.kind==='referenceStateIn' && linkedStates?.get(String(row.values?.[field.key]))
                     return <small key={rule.field}>{t.recordRequires} {field.label}
                       {rule.kind==='choiceIn' && ' · '+rule.options.map(v=>displayValue(view,field,v)).join(' / ')}
-                      {state && rule.kind==='referenceStateIn' && <> · {state.labels.get(state.state)} → {rule.states.map(s=>state.labels.get(s)).join(' / ')}</>}
+                      {state && rule.kind==='referenceStateIn' && (rule.states.includes(state.state)
+                        ? ' · '+t.recordRecheck
+                        : <> · {state.labels.get(state.state)} → {rule.states.map(s=>state.labels.get(s)).join(' / ')}</>)}
                     </small>
                   })}
                 </div>

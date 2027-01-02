@@ -291,9 +291,10 @@
                                     "properties": {
                                       "kind": {"type": "string", "enum": ["referenceStateIn"]},
                                       "field": {"type": "string"},
-                                      "states": {"type": "array", "items": {"type": "string"}}
+                                      "states": {"type": "array", "items": {"type": "string"}},
+                                      "recheckEntry": {"type": ["boolean", "null"]}
                                     },
-                                    "required": ["kind", "field", "states"],
+                                    "required": ["kind", "field", "states", "recheckEntry"],
                                     "additionalProperties": false
                                   }
                                 ]

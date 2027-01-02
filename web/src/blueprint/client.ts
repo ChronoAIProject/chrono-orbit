@@ -9,13 +9,13 @@ export type FieldType =
 export type Field = { key: string; label: string; required: boolean; fieldType: FieldType }
 type Presence = {kind:'fieldPresent';field:string}
 type FieldRule = Presence | {kind:'choiceIn';field:string;options:string[]} |
-  {kind:'referenceStateIn';field:string;states:string[]}
+  {kind:'referenceStateIn';field:string;states:string[];recheckEntry?:boolean|null}
 type Condition = {kind:'always'} | Presence | {kind:'allOf';rules:FieldRule[]}
 
 // A null result means we cannot explain this action from the current projection.
 // Only an explicit reference can depend on a second record. Captions never decide eligibility.
 export function transitionBlockers(when: Condition, columns: Field[], values?: Record<string, unknown>,
-    targets?: ReturnType<typeof transitionTargets>, version?: number): FieldRule[] | null {
+    targets?: ReturnType<typeof transitionTargets>, version?: number, checkingEntry = false): FieldRule[] | null {
   if (when.kind==='always') return []
   const rules = when.kind==='fieldPresent' ? [when] : when.kind==='allOf' ? when.rules : undefined
   if (!rules?.length || rules.length>32 || new Set(rules.map(r=>r.field)).size!==rules.length) return null
@@ -41,7 +41,14 @@ export function transitionBlockers(when: Condition, columns: Field[], values?: R
       const target = typeof id==='string' && targets.get(id)
       if (!target || target.version!==version || target.object!==type.object ||
           !rule.states.every(s=>target.labels.has(s))) return null
+      if (rule.recheckEntry!=null && typeof rule.recheckEntry!=='boolean') return null
       if (!rule.states.includes(target.state)) missing.push(rule)
+      else if (rule.recheckEntry) {
+        if (checkingEntry || !target.entry) return null
+        const blocked = transitionBlockers(target.entry.when,target.columns,target.values,targets,version,true)
+        if (blocked===null) return null
+        if (blocked.length) missing.push(rule)
+      }
     } else return null
   }
   return missing
@@ -662,7 +669,8 @@ export function studioRecords(data: Workspace, views: StudioView[]) {
 // The editor has the authorized record inventory. The desk further restricts it
 // to records checked against a unique current projection by studioRecords.
 export function transitionTargets(data: Workspace, contexts?: ReturnType<typeof studioRecords>) {
-  const targets = new Map<string,{version:number; object:string; state:string; labels:Map<string,string>}>()
+  const targets = new Map<string,{version:number; object:string; state:string; labels:Map<string,string>
+    entry?:ObjectType['transitions'][number]; columns:Field[]; values:Record<string,unknown>}>()
   const paused = new Set(data.templates.paused)
   const versions = uniqueBy(data.versions,v=>String(v.revision))
   const visible = contexts && uniqueBy([...contexts].flatMap(([view,rows])=>
@@ -674,7 +682,14 @@ export function transitionTargets(data: Workspace, contexts?: ReturnType<typeof 
     const version = versions.get(String(row.version))
     const object = version?.definition.objects.find(o=>o.key===row.record.object)
     if (version?.draft==null || !object || !object.states.some(s=>s.key===row.state)) continue
-    targets.set(id,{version:row.version,object:object.key,state:row.state,
+    const last = row.history?.at(-1)
+    const previous = row.history?.at(-2)?.state ?? object.initial
+    const entry = last?.state===row.state ? object.transitions.find(t=>
+      t.key===last.transition && t.from===previous && t.to===row.state) : undefined
+    const columns = view?.columns ?? object.fields
+    const values = view ? Object.fromEntries(columns.filter(f=>Object.hasOwn(row.record.values,f.key))
+      .map(f=>[f.key,row.record.values[f.key]])) : row.record.values
+    targets.set(id,{version:row.version,object:object.key,state:row.state,entry,columns,values,
       labels:new Map(object.states.map(s=>[s.key,view?.captions?.states.get(s.key) ?? s.key]))})
   }
   return targets

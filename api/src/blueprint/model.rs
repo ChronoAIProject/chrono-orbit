@@ -111,9 +111,23 @@ pub enum Condition {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum FieldRule {
-    FieldPresent { field: String },
-    ChoiceIn { field: String, options: Vec<String> },
-    ReferenceStateIn { field: String, states: Vec<String> },
+    FieldPresent {
+        field: String,
+    },
+    ChoiceIn {
+        field: String,
+        options: Vec<String>,
+    },
+    ReferenceStateIn {
+        field: String,
+        states: Vec<String>,
+        #[serde(
+            default,
+            rename = "recheckEntry",
+            skip_serializing_if = "Option::is_none"
+        )]
+        recheck_entry: Option<bool>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
@@ -246,7 +260,7 @@ fn field_rule(field: &FieldType, objects: &BTreeSet<&str>) -> bool {
     }
 }
 
-// verus-boundary cec60b635246e77b125e944bba8eeffd10af18e1b5f04ef7d988debbc80ec0d4 Resolve fields, choices and target state identifiers within this definition for policy::option_set, policy::object_limits and policy::valid_transition.
+// verus-boundary 5c1004e0cff66e696b69dd0cf9b7bf98860532f45698e7fbe83fee09f01beb1b Resolve fields, choices and target state identifiers within this definition for policy::option_set, policy::object_limits and policy::valid_transition.
 fn validate_object(
     object: &BlueprintObject,
     at: &str,
@@ -323,7 +337,7 @@ fn validate_object(
                                     |key| declared.iter().any(|v| v == key)))
                             })
                     }
-                    FieldRule::ReferenceStateIn { field, states } => {
+                    FieldRule::ReferenceStateIn { field, states, .. } => {
                         used.insert(field)
                             && object.fields.iter().any(|f| {
                                 f.key == *field

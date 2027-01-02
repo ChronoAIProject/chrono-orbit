@@ -27,7 +27,7 @@ pub struct Preview {
 }
 
 /// No actor, network client, credential or storage handle enters this interpreter.
-// verus-boundary c678301db8d1666d4181b4682c5f1a8cc3651b3d73570e20dd0f9c56dbbb8d73 Maps synthetic inputs to policy::simulation_limit and policy::affordable, with no real reference targets and a trace bounded by policy::stop_simulation.
+// verus-boundary 7b1ad3c916776b3c5fe52f3c18524759bc819bce686e8242d9cab3ad13fd4c18 Maps synthetic inputs to policy::simulation_limit and policy::affordable, with no real reference targets and a trace bounded by policy::stop_simulation.
 pub fn simulate(scenario: Scenario) -> Outcome<Preview> {
     let mut problems = validate(&scenario.definition);
     if !policy::simulation_limit(scenario.step_limit) {
@@ -100,7 +100,7 @@ pub fn simulate(scenario: Scenario) -> Outcome<Preview> {
         let Some(step) = object
             .transitions
             .iter()
-            .find(|step| enabled(step, &sample, object, &[], &[]))
+            .find(|step| enabled(step, &sample, &sample.state, object, &[], &[], &[]))
         else {
             preview
                 .problems

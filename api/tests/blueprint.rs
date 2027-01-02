@@ -163,6 +163,11 @@ fn reference_state_requires_the_current_unique_target_in_the_same_publication() 
     let path = "/objects/0/transitions/0/when";
     let check = json!({"kind":"referenceStateIn","field":"parent","states":["delivered"]});
     *d.pointer_mut(path).unwrap() = json!({"kind":"allOf","rules":[check]});
+    let mut dependent = d["objects"][0].clone();
+    dependent["key"] = json!("dependent");
+    dependent["fields"][1]["fieldType"]["object"] = json!("brief");
+    dependent["transitions"][0]["when"]["rules"][0]["recheckEntry"] = json!(true);
+    d["objects"].as_array_mut().unwrap().push(dependent);
     let mut w = Workspace::default();
     for (field, states) in [
         ("title", json!(["delivered"])),
@@ -236,8 +241,25 @@ fn reference_state_requires_the_current_unique_target_in_the_same_publication() 
         rejected(&mut broken, &first);
     }
     advance(&mut w, &first, "review").unwrap();
+    let last = create(
+        &mut w,
+        json!({"object":"dependent","values":{"title":"D","parent":first}}),
+    );
+    advance(&mut w.clone(), &last, "review").unwrap();
+    for fault in ["missing", "step", "state", "paused"] {
+        let mut broken = w.clone();
+        match fault {
+            "missing" => broken.instances[1].history.clear(),
+            "step" => broken.instances[1].history[0].transition = "other".into(),
+            "state" => broken.instances[1].history[0].state = "other".into(),
+            "paused" => broken.templates.paused.push(root.clone()),
+            _ => unreachable!(),
+        }
+        rejected(&mut broken, &last);
+    }
     advance(&mut w, &root, "withdraw").unwrap();
     rejected(&mut w, &second);
+    rejected(&mut w, &last);
     assert_eq!(w.instances[1].state, "delivered");
     assert_eq!(w.instances[1].history.len(), 1);
 }

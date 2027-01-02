@@ -178,13 +178,15 @@ pub struct BlueprintRow {
     values: BTreeMap<String, Value>,
 }
 
-// verus-boundary d3a56736c742bb8c4e18217ee21bcd3e1d727d6415c93f0402c3b443b3e7d0cc Extract stored JSON values, reference identity, pause and state from the same tenant snapshot for policy::reference_state, policy::all_conditions and policy::can_advance.
+// verus-boundary 52dc8f44d5c7f749386b64a95a1b3c99423bba26a7ce8b8d5869d2ae04cebc72 Extract stored JSON values, reference identity, pause and state from the same tenant snapshot for policy::reference_state, policy::entry_matches, policy::all_conditions and policy::can_advance.
 pub fn enabled(
     step: &Transition,
     item: &Instance,
+    state: &str,
     object: &BlueprintObject,
     instances: &[Instance],
     paused: &[String],
+    entry_types: &[BlueprintObject],
 ) -> bool {
     let condition_met = match &step.when {
         Condition::Always {} => true,
@@ -200,13 +202,13 @@ pub fn enabled(
                         .get(field)
                         .and_then(Value::as_str)
                         .is_some_and(|value| options.iter().any(|v| v == value)),
-                    FieldRule::ReferenceStateIn { field, states } => {
+                    FieldRule::ReferenceStateIn { field, states, recheck_entry } => {
                         let Some(id) = item.record.values.get(field).and_then(Value::as_str) else {
                             return false;
                         };
                         let mut targets = instances.iter().filter(|row| row.id == id);
                         let Some(target) = targets.next() else { return false };
-                        policy::reference_state(
+                        let available = policy::reference_state(
                             targets.next().is_none(),
                             target.version == item.version,
                             object.fields.iter().any(|f| f.key == *field && matches!(
@@ -214,14 +216,33 @@ pub fn enabled(
                             )),
                             paused.contains(&target.id),
                             states.contains(&target.state),
-                        )
+                        );
+                        if !available || *recheck_entry != Some(true) {
+                            return available;
+                        }
+                        let Some((last, prior)) = target.history.split_last() else {
+                            return false;
+                        };
+                        let Some(model) = entry_types.iter().find(|o| o.key == target.record.object) else {
+                            return false;
+                        };
+                        let previous = prior.last().map_or(&model.initial, |s| &s.state);
+                        // Only the original entry may read its direct targets. Passing
+                        // no entry types makes a further recheck fail closed.
+                        model.transitions.iter().any(|entry| {
+                            policy::entry_matches(
+                                entry.key == last.transition,
+                                entry.to == target.state,
+                                last.state == target.state,
+                            ) && enabled(entry, target, previous, model, instances, paused, &[])
+                        })
                     }
                 })
                 .count();
             policy::all_conditions(rules.len(), matched)
         }
     };
-    policy::can_advance(step.from == item.state, condition_met)
+    policy::can_advance(step.from == state, condition_met)
 }
 
 impl Workspace {
@@ -260,7 +281,7 @@ impl Workspace {
         }
     }
 
-    // verus-boundary 8c7c30d21ffbd5c2dad51357ca09722f7438d09b2e723d71d529aa0ffd93f5e1 Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
+    // verus-boundary b66d8cc7df6bc14d3053870678f7ce7f8f9e5a1735fa4da2305dea7a5930be9a Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
     pub fn apply(&mut self, author: &str, command: Command) -> Outcome<Receipt> {
         let revision = policy::next_revision(self.revision, command.expected_revision)
             .ok_or(Failure::Conflict("revision_conflict"))?;
@@ -482,16 +503,22 @@ impl Workspace {
                     .position(|item| item.id == id)
                     .ok_or(Failure::Missing)?;
                 let item = &self.instances[index];
-                let step = self
-                    .version(item.version)?
-                    .definition
-                    .objects
+                let objects = &self.version(item.version)?.definition.objects;
+                let step = objects
                     .iter()
                     .find(|o| o.key == item.record.object)
                     .and_then(|object| {
                         object.transitions.iter().find(|t| {
                             t.key == transition
-                                && enabled(t, item, object, &self.instances, &self.templates.paused)
+                                && enabled(
+                                    t,
+                                    item,
+                                    &item.state,
+                                    object,
+                                    &self.instances,
+                                    &self.templates.paused,
+                                    objects,
+                                )
                         })
                     })
                     .ok_or_else(|| {
