@@ -464,6 +464,34 @@ test('history orders by creation, reads the latest sample and keeps missing coun
   }
 })
 
+test('compare across the full eligible history before limiting, including ties and exact day boundaries',()=>{
+  const spec=archiveFixture().latest!
+  const row=(id:string,day:number,ref?:string,kind='alpha')=>({id,state:'ok',values:{
+    id,text:'Body '+id,class:kind,ref,name:'0',private:'never show',
+    issued:'2027-01-0'+day+'T00:00:00Z',read:'2027-01-08T00:00:00Z'}})
+  const rows=[row('first',7),row('latest',6,'0'),row('old',1,'9007199254740993'),
+    row('tie',2,'9007199254740993'),row('low',3,'9007199254740992'),row('out',5,'999999999999999999','gamma')]
+  const focus={metric:'ref',days:7}
+  const report=recentRecords(spec,rows,focus)!
+  assert.deepEqual(report.entries.map(r=>r.id),['first','latest'])
+  const chart=report.chart!
+  assert.deepEqual(chart.newest.map(r=>r.id),['first'])
+  assert.deepEqual(chart.bars.map(r=>[r.id,r.value,r.peak]),[
+    ['tie','9007199254740993',true],['old','9007199254740993',true]])
+  assert.deepEqual([chart.missing,chart.omitted,chart.size,chart.ties],[1,2,5,2])
+  assert.equal(chart.start,Date.parse('2027-01-01T00:00:00Z'))
+  assert.equal(JSON.stringify(chart).includes('never show'),false)
+  assert.deepEqual(recentRecords(spec,[...rows].reverse(),focus)!.chart,chart)
+  const narrow=recentRecords(spec,rows,{metric:'ref',days:2})!.chart!
+  assert.deepEqual([narrow.size,narrow.missing,narrow.bars[0].value,narrow.bars[0].share],[2,1,'0',0])
+  const empty=recentRecords(spec,rows,{metric:'ref',days:1})!.chart!
+  assert.deepEqual([empty.bars.length,empty.missing,empty.ties],[0,1,0])
+  assert.equal(recentRecords(spec,rows,{metric:'name'})!.chart!.ties,5)
+  for(const invalid of [{metric:'private'},{metric:'ref',days:0},{metric:'ref',days:1.5},{metric:'ref',days:Infinity}]){
+    assert.equal(recentRecords(spec,rows,invalid)!.chart,null)
+  }
+})
+
 test('latest totals weight counts once, independent of order, without reviving an older usable value',()=>{
   const {latest,rates}=summaryFixture()
   const rows=[countRow('1','x','2','2'),countRow('2','x','1','2','2027-01-01T01:00:00Z'),

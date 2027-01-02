@@ -600,9 +600,37 @@ function latestIndex(spec:Latest,rows:Reading[]) {
   return {winners,classified}
 }
 
+type HistoryFocus = {metric:string;days?:number}
+type HistoryEntry = {id:string;key:string;at:number;created:number;body:string;category:string;counts:(string|null)[];samples:number}
+
+// Use the last eligible observation as a reproducible cutoff. The list limit
+// only affects display, never which rows can supply the maximum.
+function compareHistory(history:RecordHistory,entries:HistoryEntry[],focus:HistoryFocus) {
+  const metric=history.metrics.findIndex(m=>m.key===focus.metric)
+  const end=entries.reduce((last,row)=>Math.max(last,row.at),-Infinity)
+  const span=focus.days===undefined ? null : focus.days*86400000
+  if (metric<0 || !Number.isFinite(end) || (span!==null &&
+      (!Number.isSafeInteger(focus.days) || span<=0 || !Number.isSafeInteger(span) || end-span < -8640000000000000))) return null
+  const start=span===null ? null : end-span
+  const eligible=entries.filter(row=>start===null || row.created>=start)
+  const newest=eligible.filter(row=>row.created===eligible[0].created)
+  const ranked=eligible.flatMap(row=>{
+    const value=row.counts[metric]
+    return value===null ? [] : [{id:row.id,key:row.key,body:row.body,created:row.created,value}]
+  })
+  // Stable sort keeps the more recent entry first on a tie.
+  ranked.sort((a,b)=>a.value===b.value ? 0 : BigInt(a.value)>BigInt(b.value) ? -1 : 1)
+  const maximum=ranked[0]?.value
+  const bars=ranked.slice(0,history.limit).map(row=>({...row,peak:row.value===maximum,
+    share:maximum==='0'?0:Number(BigInt(row.value)*10000n/BigInt(maximum))/100}))
+  return {start,end,bars,newest:newest.slice(0,history.limit),newestCount:newest.length,
+    ties:ranked.filter(row=>row.value===maximum).length,size:eligible.length,
+    missing:eligible.length-ranked.length,omitted:ranked.length-bars.length}
+}
+
 // Order entities by their own creation time, not by the time we last read them.
 // A later missing metric must remain missing, even when an earlier sample has it.
-export function recentRecords(spec:Latest,rows:Reading[]) {
+export function recentRecords(spec:Latest,rows:Reading[],focus?:HistoryFocus) {
   const history=spec.history
   if (!history) return null
   const index=latestIndex(spec,rows)
@@ -659,7 +687,8 @@ export function recentRecords(spec:Latest,rows:Reading[]) {
   }
   entries.sort((a,b)=>b.created-a.created || (a.key<b.key?-1:1))
   gaps.sort((a,b)=>a.key<b.key?-1:1)
-  return {entries:entries.slice(0,history.limit),extra:Math.max(0,entries.length-history.limit),unidentified,unresolved:gaps.length,gaps,outside}
+  return {entries:entries.slice(0,history.limit),extra:Math.max(0,entries.length-history.limit),unidentified,
+    unresolved:gaps.length,gaps,outside,chart:focus?compareHistory(history,entries,focus):null}
 }
 
 export function latestRates(spec:Latest,rates:DisplayRate[],rows:Reading[]) {

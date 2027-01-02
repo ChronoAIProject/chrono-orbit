@@ -665,6 +665,8 @@ function ObservationWindows({view,t,locate}:RecordSummaryProps) {
 }
 
 function LatestRates({view,t,locate}:RecordSummaryProps) {
+  const [metric,setMetric]=useState('')
+  const [days,setDays]=useState('')
   const spec=view.latest
   if (!spec || !view.rates || !view.rows.length) return null
   const readings=view.rows.flatMap(r=>r.values && !r.origin ? [{id:r.id,state:r.state,values:r.values}] : [])
@@ -677,7 +679,12 @@ function LatestRates({view,t,locate}:RecordSummaryProps) {
     const field=view.columns.find(f=>f.key===k)!
     return field.label+' · '+values.map(v=>displayValue(view,field,v)).join(' / ')
   })
-  const history=spec.history,report=recentRecords(spec,readings)
+  const history=spec.history
+  const measure=history?.metrics.find(m=>m.key===metric) ?? history?.metrics[0]
+  const validDays=!days || /^[1-9]\d{0,5}$/.test(days)
+  const report=recentRecords(spec,readings,measure && validDays ?
+    {metric:measure.key,days:days ? Number(days) : undefined} : undefined)
+  const chart=report?.chart
   const time=(stamp:number)=>new Date(stamp+(history?.offsetMinutes ?? 0)*60000).toISOString().slice(0,19).replace('T',' ')
   return <><section className="desk-total" aria-label={spec.label}>
     <h3><Layers3 size={16}/>{spec.label}</h3>
@@ -714,6 +721,47 @@ function LatestRates({view,t,locate}:RecordSummaryProps) {
       {!!report.outside && <span>{t.totalOutside} {report.outside}</span>}
       {!!report.unidentified && <span>{t.matrixUnmatched} {report.unidentified}</span>}
     </div>
+    {measure && report.entries.length>0 && <div className="desk-ranking">
+      <div className="desk-rank-tools">
+        <label>{t.recentMetric}
+          <select value={measure.key} onChange={e=>setMetric(e.target.value)}>
+            {history.metrics.map(m=><option key={m.key} value={m.key}>{m.label}</option>)}
+          </select>
+        </label>
+        <label>{t.recentDays}
+          <input inputMode="numeric" maxLength={6} placeholder={t.recentAllDays} value={days}
+            aria-invalid={!validDays} onChange={e=>setDays(e.target.value)}/>
+        </label>
+      </div>
+      {!validDays && <p role="status">{t.recentInvalidDays}</p>}
+      {chart && <>
+        <div className="desk-rank-time" role="status">
+          {chart.start!==null && <span>{time(chart.start)} – </span>}
+          {t.recentAsOf} {time(chart.end)} · {t.recentCandidates} {chart.size}
+          {!!chart.missing && <> · {t.recentMissing} {chart.missing}</>}
+          {!!chart.omitted && <> · {t.recentOmitted} {chart.omitted}</>}
+          {!!report.unresolved && <> · {t.recentUnclear} {report.unresolved}</>}
+        </div>
+        {chart.newest.length>0 && <div className="desk-rank-new">
+          <Clock3 size={15}/><b>{t.recentNewest}{chart.newestCount>1 && ' × '+chart.newestCount}</b>
+          {chart.newest.map(row=><button type="button" key={row.id} onClick={()=>locate(row.id)} title={row.key}>
+            <span dir="auto">{row.body}</span><ArrowUpRight size={14}/>
+          </button>)}
+        </div>}
+        <div className="desk-bars" role="group" aria-label={measure.label}>
+          {!chart.bars.length && <small>{t.recentNoMetrics}</small>}
+          {chart.bars.map(row=>
+            <button type="button" key={row.id} title={row.key+' · '+row.body} data-peak={row.peak}
+              onClick={()=>locate(row.id)}>
+              <time dateTime={new Date(row.created).toISOString()}>{time(row.created).slice(0,10)}</time>
+              <span dir="auto">{row.body}</span>
+              <i aria-hidden="true"><i style={{width:row.share+'%'}}/></i>
+              <strong>{row.value}</strong>
+              {row.peak && <em>{chart.ties===1?t.recentTop:t.recentTie+' × '+chart.ties}</em>}
+            </button>)}
+        </div>
+      </>}
+    </div>}
     {!!report.unresolved && <details className="desk-recent-gaps">
       <summary>{t.recentUnclear} · {report.unresolved}</summary>
       {report.gaps.map(({key,id,fields})=><div className="desk-total-row" key={key}>
@@ -2194,7 +2242,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           <RecordMatrix view={view} t={t} records={contexts} open={(v,id)=>select(v.key,'#'+recordId(v,id))}
             locate={id=>select(view.key,'#'+recordId(view,id))}/>}
         {!home && !refreshing && !selectedState && view.latest && layout && contexts?.get(view)?.size===view.rows.length &&
-          <LatestRates key={view.version+':'+view.key} view={view} t={t} locate={id=>select(view.key,'#'+recordId(view,id))}/>}
+          <LatestRates key={JSON.stringify([company?.organizationId,subject,view.version,view.key])} view={view} t={t} locate={id=>select(view.key,'#'+recordId(view,id))}/>}
         {!home && !refreshing && !selectedState && view.windows && layout && contexts?.get(view)?.size===view.rows.length &&
           <ObservationWindows view={view} t={t} locate={id=>select(view.key,'#'+recordId(view,id))}/>}
         {processing && <div className="desk-filters" role="group" aria-label={t.recordState}>
