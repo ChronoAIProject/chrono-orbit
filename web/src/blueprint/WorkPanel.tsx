@@ -718,6 +718,7 @@ function ObservationWindows({view,t,locate}:RecordSummaryProps) {
 function LatestRates({view,t,locate}:RecordSummaryProps) {
   const [metric,setMetric]=useState('')
   const [days,setDays]=useState('')
+  const [comparison,setComparison]=useState('')
   const spec=view.latest
   if (!spec || !view.rates || !view.rows.length) return null
   const readings=view.rows.flatMap(r=>r.values && !r.origin ? [{id:r.id,state:r.state,values:r.values}] : [])
@@ -733,8 +734,9 @@ function LatestRates({view,t,locate}:RecordSummaryProps) {
   const history=spec.history
   const measure=history?.metrics.find(m=>m.key===metric) ?? history?.metrics[0]
   const validDays=!days || /^[1-9]\d{0,5}$/.test(days)
+  const unit=history?.unit ?? history?.choices.find(f=>f.key===comparison)
   const report=recentRecords(spec,readings,measure && validDays ?
-    {metric:measure.key,days:days ? Number(days) : undefined} : undefined)
+    {metric:measure.key,days:days ? Number(days) : undefined} : undefined,comparison)
   const chart=report?.chart
   const time=(stamp:number)=>new Date(stamp+(history?.offsetMinutes ?? 0)*60000).toISOString().slice(0,19).replace('T',' ')
   return <><section className="desk-total" aria-label={spec.label}>
@@ -820,15 +822,42 @@ function LatestRates({view,t,locate}:RecordSummaryProps) {
         <span>{fields.length ? fields.map(k=>view.columns.find(c=>c.key===k)?.label).join(' · ') : t.recordState}</span>
       </div>)}
     </details>}
+    {history.choices.length>0 && report.entries.some(r=>r.samples>1) && <div className="desk-read-pair">
+      <div className="desk-rank-tools">
+        <b><GitCompareArrows size={16}/>{t.readPair}</b>
+        {history.unit ? <span>{t.readUnit} · {history.unit.label}</span> :
+          <label>{t.readUnit}<select value={comparison} onChange={e=>setComparison(e.target.value)}>
+            <option value="">{t.readChoose}</option>
+            {history.choices.map(f=><option key={f.key} value={f.key}>{f.label}</option>)}
+          </select></label>}
+      </div>
+      {unit && <small role="status">{!history.unit && t.readTrial+' · '}{t.readComparable} {report.entries.filter(r=>r.comparison).length}
+        {' · '}{t.readGap} {report.entries.filter(r=>r.comparison===null).length} · {t.readScope}</small>}
+    </div>}
     {report.entries.map(row=><div className="desk-recent-row" key={row.id}>
       <div>
         <button type="button" onClick={()=>locate(row.id)}>{row.key}<ArrowUpRight size={14}/></button>
         <small>{displayValue(view,history.category,row.category)} · <time dateTime={new Date(row.created).toISOString()}>{time(row.created)}</time></small>
         <p dir="auto">{row.body}</p>
         <small>{t.recentSamples} {row.samples} · {spec.at.label} <time dateTime={new Date(row.at).toISOString()}>{time(row.at)}</time></small>
+        {unit && row.comparison && <button type="button" className="desk-read-prior" onClick={()=>locate(row.comparison!.id)}>
+          <HistoryIcon size={14}/>{t.readPrior} · <time dateTime={new Date(row.comparison.at).toISOString()}>{time(row.comparison.at)}</time>
+          {displayValue(view,unit,row.comparison.unit)}<ArrowUpRight size={14}/>
+        </button>}
+        {row.comparison===null && <small className="desk-read-gap">{t.readBlocked}</small>}
       </div>
-      <dl>{history.metrics.map((field,i)=><div key={field.key}><dt>{field.label}</dt>
-        <dd>{row.counts[i] ?? '—'}</dd></div>)}</dl>
+      <dl>{history.metrics.map((field,i)=>{
+        const delta=row.comparison?.delta[i]
+        return <div key={field.key}><dt>{field.label}</dt>
+          <dd>{row.counts[i] ?? '—'}
+            {row.comparison && <small>
+              {t.readPrior} {row.comparison.counts[i] ?? '—'}
+              <b data-trend={delta==null || delta==='0' ? 'flat' : delta.startsWith('-')?'down':'up'}>
+                {t.readChange} {delta==null?'—':(delta==='0'||delta.startsWith('-')?'':'+')+delta}
+              </b>
+            </small>}
+          </dd></div>
+      })}</dl>
     </div>)}
   </section>}
   </>
@@ -2294,6 +2323,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           <RecordMatrix view={view} t={t} records={contexts} open={(v,id)=>select(v.key,'#'+recordId(v,id))}
             locate={id=>select(view.key,'#'+recordId(view,id))}/>}
         {!home && !refreshing && !selectedState && view.latest && layout && contexts?.get(view)?.size===view.rows.length &&
+          view.rows.every(r=>contexts.get(view)?.get(r.id)?.paused===false) &&
           <LatestRates key={JSON.stringify([company?.organizationId,subject,view.version,view.key])} view={view} t={t} locate={id=>select(view.key,'#'+recordId(view,id))}/>}
         {!home && !refreshing && !selectedState && view.windows && layout && contexts?.get(view)?.size===view.rows.length &&
           <ObservationWindows view={view} t={t} locate={id=>select(view.key,'#'+recordId(view,id))}/>}

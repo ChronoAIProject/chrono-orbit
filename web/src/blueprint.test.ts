@@ -414,6 +414,7 @@ function archiveFixture(patch:Record<string,unknown>={}) {
   const item=listView().object
   const fields:Field[]=[...item.fields,...['id','text'].map(key=>({key,label:key,required:true,fieldType:{kind:'text' as const}})),
     ...['issued','read'].map(key=>({key,label:key,required:false,fieldType:{kind:'dateTime' as const}})),
+    {key:'unit',label:'Unit',required:false,fieldType:{kind:'choice',options:['cycles','hours']}},
     {key:'class',label:'Class',required:false,fieldType:{kind:'choice',options:['alpha','beta','gamma']}}]
   const object={...item,fields,states:[{key:'ok',terminal:true},{key:'blocked',terminal:true}]}
   const columns=fields.map(f=>f.key).filter(k=>k!=='private')
@@ -463,6 +464,43 @@ test('history orders by creation, reads the latest sample and keeps missing coun
     assert.equal(result.unresolved,1)
     assert.equal(result.entries.length,0)
   }
+})
+
+test('compare the latest pair in one unit, independently of sort, missing counts and display rounding',()=>{
+  const spec=archiveFixture({unit:'unit'}).latest!
+  const row=(id:string,day:number,ref:string,name?:string)=>({id,state:'ok',values:{
+    id:'press',text:'Series',class:'alpha',unit:'cycles',ref,name,private:'never show',
+    issued:'2026-12-01T00:00:00Z',read:'2027-01-0'+day+'T00:00:00Z'}})
+  const first=row('first',1,'5','7'),prev=row('middle',2,'9007199254740995','0'),last=row('newest',3,'2','0')
+  const report=recentRecords(spec,[prev,first,last])!
+  const pair=report.entries[0].comparison!
+  assert.deepEqual(pair,{id:prev.id,at:Date.parse(prev.values.read),unit:'cycles',
+    counts:['9007199254740995','0'],delta:['-9007199254740993','0']})
+  assert.deepEqual(recentRecords(spec,[last,prev,first]),report)
+  assert.equal(JSON.stringify(report).includes('never show'),false)
+  const incomplete=recentRecords(spec,[row('past',2,'5'),row('now',3,'8','1')])!.entries[0]
+  assert.deepEqual(incomplete.comparison?.delta,['3',null])
+  assert.deepEqual(recentRecords(spec,[prev,row('bad',3,'-3','6')])!.entries[0].comparison?.delta,[null,'6'])
+  assert.equal(recentRecords(spec,[last])!.entries[0].comparison,undefined)
+  const manual=archiveFixture().latest!
+  assert.equal(recentRecords(manual,[prev,last])!.entries[0].comparison,undefined)
+  assert.deepEqual(recentRecords(manual,[prev,last],undefined,'unit')!.entries[0].comparison,pair)
+  for (const unit of ['private','ref','class','issued','absent']) {
+    assert.equal(recentRecords(manual,[prev,last],undefined,unit)!.entries[0].comparison,undefined)
+    assert.deepEqual(archiveFixture({unit}),{openUi:''})
+  }
+  const invalid=[
+    [{...prev,state:'blocked'}],[prev,{...prev,id:'tie'}],
+    ...[{unit:'hours'},{unit:undefined},{unit:'invented'},{text:'Changed'},{issued:undefined},{class:undefined}]
+      .map(change=>[{...prev,values:{...prev.values,...change}}])
+  ]
+  for (const middle of invalid) {
+    const current=recentRecords(spec,[first,...middle,last])!.entries[0]
+    assert.equal(current.id,'newest')
+    assert.equal(current.comparison,null)
+  }
+  const changed={...last,values:{...last.values,unit:'hours'}}
+  assert.equal(recentRecords(spec,[prev,changed],undefined,'class')!.entries[0].comparison,null)
 })
 
 test('compare across the full eligible history before limiting, including ties and exact day boundaries',()=>{

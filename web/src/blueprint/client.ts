@@ -501,7 +501,7 @@ type Captions = {
 type TimelinePoint = {at:Field; item?:Field; note?:Field}
 type DisplayRate = {label:string; numerator:Field; denominator:Field; scale:number; digits:number}
 type RecordHistory = {label:string; created:Field; category:Field; include:string[]; body:Field; metrics:Field[];
-  limit:number; offsetMinutes:number}
+  limit:number; offsetMinutes:number; unit?:Field; choices:Field[]}
 type Latest = {label:string; by:Field; at:Field; states:string[]; where:Map<string,string[]>; history?:RecordHistory}
 type Matrix = {label:string; group:Field; row:Field; column:Field; levels:string[]; at:Field;
   observed?:Field; note?:Field; where:Map<string,string[]>; pairs?:unknown}
@@ -601,7 +601,40 @@ function latestIndex(spec:Latest,rows:Reading[]) {
 }
 
 type HistoryFocus = {metric:string;days?:number}
-type HistoryEntry = {id:string;key:string;at:number;created:number;body:string;category:string;counts:(string|null)[];samples:number}
+type PreviousReading = {id:string;at:number;unit:string;counts:(string|null)[];delta:(string|null)[]}
+type HistoryEntry = {id:string;key:string;at:number;created:number;body:string;category:string;counts:(string|null)[];samples:number;
+  comparison?:PreviousReading|null}
+
+function readCounts(history:RecordHistory,row:Reading) {
+  return history.metrics.map(m=>{
+    const n=row.values[m.key]
+    return unsignedCount(n)?n:null
+  })
+}
+
+// Pick the predecessor by time first. A gap, tie or unit change must not
+// silently move the baseline back to an older, more convenient observation.
+function previousReading(spec:Latest,history:RecordHistory,unit:Field,list:Reading[],row:Reading,entry:HistoryEntry):PreviousReading|null {
+  let at=-Infinity, prior:Reading|undefined
+  for (const sample of list) {
+    if (sample.id===row.id) continue
+    const stamp=instant(sample.values[spec.at.key])
+    if (stamp===null || stamp>=entry.at) return null
+    if (stamp>at) {at=stamp;prior=sample}
+    else if (stamp===at) prior=undefined
+  }
+  const value=row.values[unit.key]
+  if (!prior || !spec.states.includes(prior.state) ||
+      unit.fieldType.kind!=='choice' || typeof value!=='string' || !unit.fieldType.options.includes(value) ||
+      prior.values[unit.key]!==value || prior.values[history.category.key]!==entry.category ||
+      prior.values[history.body.key]!==entry.body || instant(prior.values[history.created.key])!==entry.created) return null
+  const counts=readCounts(history,prior)
+  const delta=entry.counts.map((now,i)=>{
+    const before=counts[i]
+    return now===null || before===null ? null : String(BigInt(now)-BigInt(before))
+  })
+  return {id:prior.id,at,unit:value,counts,delta}
+}
 
 // Use the last eligible observation as a reproducible cutoff. The list limit
 // only affects display, never which rows can supply the maximum.
@@ -630,9 +663,10 @@ function compareHistory(history:RecordHistory,entries:HistoryEntry[],focus:Histo
 
 // Order entities by their own creation time, not by the time we last read them.
 // A later missing metric must remain missing, even when an earlier sample has it.
-export function recentRecords(spec:Latest,rows:Reading[],focus?:HistoryFocus) {
+export function recentRecords(spec:Latest,rows:Reading[],focus?:HistoryFocus,compareBy?:string) {
   const history=spec.history
   if (!history) return null
+  const unit=history.unit ?? history.choices.find(f=>f.key===compareBy)
   const index=latestIndex(spec,rows)
   if (!index) return null
   const groups=new Map<string,Reading[]>()
@@ -679,11 +713,9 @@ export function recentRecords(spec:Latest,rows:Reading[],focus?:HistoryFocus) {
       continue
     }
     if (!history.include.includes(category)) {outside++;continue}
-    const counts=history.metrics.map(m=>{
-      const n=row.values[m.key]
-      return unsignedCount(n)?n:null
-    })
-    entries.push({key,id:row.id,created,category,body,at:winner.at,counts,samples:list.length})
+    const entry:HistoryEntry={key,id:row.id,created,category,body,at:winner.at,counts:readCounts(history,row),samples:list.length}
+    if (unit && list.length>1) entry.comparison=previousReading(spec,history,unit,list,row,entry)
+    entries.push(entry)
   }
   entries.sort((a,b)=>b.created-a.created || (a.key<b.key?-1:1))
   gaps.sort((a,b)=>a.key<b.key?-1:1)
@@ -835,13 +867,17 @@ export function viewPresentation(view: Definition['views'][number], object: Obje
         states:subset(l.states,object.states.map(s=>s.key)),where:choices(l.where)}
       if (l.history!==undefined) {
         const h=l.history
-        entries(h,['label','created','category','include','body','metrics','limit','offsetMinutes'])
+        entries(h,['label','created','category','include','body','metrics','limit','offsetMinutes','unit'])
         const category=visible(h.category,'choice'),metrics=subset(h.metrics,view.columns)
         const keys=[l.by,l.at,h.created,h.category,h.body,...metrics]
         if (category.fieldType.kind!=='choice' || new Set(keys).size!==keys.length ||
             !Number.isSafeInteger(h.limit) || h.limit<1 || metrics.length>8 ||
             !Number.isInteger(h.offsetMinutes) || Math.abs(h.offsetMinutes)>840) throw Error()
-        latest.history={label:label(h.label),created:visible(h.created,'dateTime'),category,
+        const choices=object.fields.filter(f=>f.fieldType.kind==='choice' && view.columns.includes(f.key) &&
+          !keys.includes(f.key) && !latest!.where.has(f.key))
+        const unit=choices.find(f=>f.key===h.unit)
+        if (h.unit!==undefined && (!unit || visible(h.unit,'choice')!==unit)) throw Error()
+        latest.history={label:label(h.label),created:visible(h.created,'dateTime'),category,choices,unit,
           include:subset(h.include,category.fieldType.options),body:visible(h.body,'text'),
           metrics:metrics.map(m=>visible(m,'text')),limit:h.limit,offsetMinutes:h.offsetMinutes}
       }
