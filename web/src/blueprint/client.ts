@@ -1318,6 +1318,27 @@ export function unchangedRecord(data: Workspace, current: Instance | undefined, 
   return version===publication
 }
 
+export function recordAddress(hash:string) {
+  const match=/^#record-([1-9][0-9]{0,15})-([a-f0-9]{24})$/.exec(hash)
+  const version=Number(match?.[1])
+  return match && Number.isSafeInteger(version) ? {version,id:match[2]} : null
+}
+
+// Offer an explicit link to today's projection. Never render today's row
+// under a historical address or expose a field outside the original view.
+export function migratedRecord(data:Workspace, records:ReturnType<typeof studioRecords>, view:StudioView, hash:string) {
+  const from=recordAddress(hash)
+  if (!from || from.version>=view.version || view.version!==data.published) return null
+  const current=records.get(view)?.get(from.id)?.instance
+  if (!current || !unchangedRecord(data,current,from.version)) return null
+  const versions=data.versions.filter(v=>v.revision===from.version)
+  if (versions.length!==1 || !versions[0].draft) return null
+  const source=versions[0].definition.views.filter(v=>v.key===view.key)
+  if (source.length!==1 || source[0].object!==view.object.key ||
+      changedPaths(source[0].columns,view.columns.map(f=>f.key)).length) return null
+  return from
+}
+
 // Read a migrated source only from its own completed checkpoint. The current
 // instance can establish uniqueness, but cannot supply the old column values.
 function historicalInputs(data: Workspace, publication: number) {

@@ -11,6 +11,46 @@ import { pairedResults } from './blueprint/pairing.ts'
 import { eventWindows } from './blueprint/windows.ts'
 import { referenceGroups, recentRecords, changedColumns } from './blueprint/client.ts'
 import { memberOptions, addMembers, recordInput as createInput, listAtReceipt, isListCreation } from './blueprint/client.ts'
+import { recordAddress, migratedRecord } from './blueprint/client.ts'
+
+test('old links offer the current record only after checking migration and the same view',()=>{
+  const data=linkedWorkspace()
+  const id='a'.repeat(24), hash='#record-2-'+id
+  const original=data.instances[3]
+  original.id=id
+  data.views[1].rows[0].id=id
+  data.versions.push({...structuredClone(data.versions[0]),revision:6,source:'upgrade',draft:5,parent:5})
+  data.published=6
+  data.revision=8
+  data.templates={origins:[],retired:[],paused:[],jobs:[{id:5,publication:6,closed:8,phase:'finished',
+    author:'a',copies:[],before:[structuredClone(original)],plan:{local:2,base:1,target:4,
+      choices:[{id,disposition:'map',state:original.state}]}}]}
+  original.version=6
+  function locate(d:Workspace, fragment=hash) {
+    const views=studioViews(d,'a')
+    return migratedRecord(d,studioRecords(d,views),views[1],fragment)
+  }
+  assert.deepEqual(recordAddress(hash),{version:2,id})
+  assert.deepEqual(locate(data),{version:2,id})
+  for(const fragment of ['#record-6-'+id,'#record-8-'+id,'#record-2-'+'f'.repeat(24)]) assert.equal(locate(data,fragment),null)
+  for(const fragment of [hash+'x','#record-02-'+id,'#record-0-'+id,'#record-9007199254740992-'+id,
+    '#output-'+id,hash.slice(0,-1)]) assert.equal(recordAddress(fragment),null)
+  for (const mutate of [
+    (d:Workspace)=>d.templates.paused.push(id),
+    (d:Workspace)=>d.templates.jobs[0].before[0].record.values.name='other',
+    (d:Workspace)=>d.templates.jobs[0].phase='active',
+    (d:Workspace)=>d.instances.push(d.instances[3]),
+    (d:Workspace)=>d.views[1].rows[0].values.name='mismatch',
+    (d:Workspace)=>d.versions[0].definition.views[1].object='event',
+    (d:Workspace)=>d.versions[0].definition.views[1].columns=['private'],
+    (d:Workspace)=>d.versions[0].definition.views.push(d.versions[0].definition.views[1]),
+    (d:Workspace)=>d.versions.push(d.versions[0]),
+  ]) {
+    const copy=structuredClone(data)
+    mutate(copy)
+    assert.equal(locate(copy),null)
+  }
+})
 
 function windowFixture(changes:Record<string,unknown>={}) {
   const field=(key:string,options?:string[]):Field=>({key,label:key,required:false,fieldType:options?

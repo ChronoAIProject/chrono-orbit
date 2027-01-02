@@ -16,7 +16,7 @@ import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, A
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
 import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord, timelinePoints, displayRate, comparedSource, latestRates } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field, ListRow } from './client'
-import { sameHandoff, matrixRows, referenceGroups, recentRecords, listAtReceipt, changedColumns, type Receipt } from './client'
+import { sameHandoff, matrixRows, referenceGroups, recentRecords, listAtReceipt, changedColumns, recordAddress, migratedRecord, type Receipt } from './client'
 import { pairedResults } from './pairing'
 import { eventWindows } from './windows'
 
@@ -1608,7 +1608,7 @@ function TeamMap({ chart, company, node, select, chartCopy, t, accessFailed, rol
 
 export function StudioPanel({data, company, queue, changeCompany, settings, refresh, refreshing, recordsUnavailable, accessFailed, initialSection, initialView, initialHash, subject, published, companyHref, locked, t, write, navigate, recordForm, chart, chartCopy,listReceipt}:
   Pick<ListSources,'listReceipt'> &
-  Props & {changeCompany?: string; settings?: React.ReactNode; refresh?: () => void; refreshing?: boolean; recordsUnavailable?: boolean; initialSection?: string | null; accessFailed?: (error: unknown) => void; initialView?: string; initialHash?: string; company?: CompanyDetail | null; queue?: Queue | null; chart: ChartView | null | undefined; chartCopy: Record<string, string>; recordForm: (view: StudioView, contexts?: ReturnType<typeof studioRecords>) => React.ReactNode}) {
+  Props & {changeCompany?: string; settings?: React.ReactNode; refresh?: (automatic?: boolean) => void; refreshing?: boolean; recordsUnavailable?: boolean; initialSection?: string | null; accessFailed?: (error: unknown) => void; initialView?: string; initialHash?: string; company?: CompanyDetail | null; queue?: Queue | null; chart: ChartView | null | undefined; chartCopy: Record<string, string>; recordForm: (view: StudioView, contexts?: ReturnType<typeof studioRecords>) => React.ReactNode}) {
   const [selection, setSelection] = useState<{key:string; hash:string; group?:ListRequest}>({key: initialView ?? '', hash: initialHash ?? ''})
   const [stateFilter, setStateFilter] = useState('')
   const [menu, showMenu] = useState(false)
@@ -1717,6 +1717,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     published?.revision===data.published && (!queue || queue.organizationId===company.organizationId &&
       queue.issuer===company.issuer && queue.subject===subject)
   const contexts = useMemo(()=>allowed && (library || page==='view') ? studioRecords(data,views) : undefined,[allowed,page,library,data,views])
+  const replacement = missingRecord && contexts && view && !refreshing && !locked
+    ? migratedRecord(data,contexts,view,selection.hash) : null
   const linkedStates = useMemo(()=>contexts && processing ? transitionTargets(data,contexts) : undefined,[data,contexts,processing])
   const counts = new Map<string,number>()
   for (const row of view?.rows ?? []) counts.set(row.state,(counts.get(row.state) ?? 0)+1)
@@ -1910,6 +1912,13 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         }
         setStateFilter('')
         setSelection({key,hash})
+        // A newer publication may have arrived in another tab. Refresh once
+        // for this navigation. Older and missing rows stay on their own URLs.
+        const requested=recordAddress(hash)
+        if (requested && view && key===view.key && requested.version>view.version &&
+            allowed && !locked && !refreshing && company.organizationId===new URLSearchParams(location.search).get('organization')) {
+          refresh?.(true)
+        }
         return
       }
       chooseKind('')
@@ -1918,7 +1927,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     }
     window.addEventListener('hashchange',changed)
     return ()=>window.removeEventListener('hashchange',changed)
-  },[library,page,selection,view])
+  },[library,page,selection,view,allowed,locked,refreshing,company,refresh])
   // A text field can cite a document by its exact library fragment. Offer a
   // link only after matching the projected value to a verified local output.
   // This identifies a reference, not a verified handoff or a delivery.
@@ -2122,7 +2131,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       </div>
       <div className="desk-tools">
         {team && current && <ChartMode t={chartCopy} detailed={detailed} change={setDetailed}/>}
-        {refresh && <button type="button" title={t.reload} aria-label={t.deskRefresh} disabled={refreshing} onClick={refresh}><RotateCw size={15}/>{t.deskRefresh}</button>}
+        {refresh && <button type="button" title={t.reload} aria-label={t.deskRefresh} disabled={refreshing} onClick={()=>refresh()}><RotateCw size={15}/>{t.deskRefresh}</button>}
         {settings && <details><summary aria-label={t.deskOptions} title={t.deskOptions}><Settings2 size={16}/>{t.deskOptions}<ChevronDown size={14}/></summary><div>{settings}</div></details>}
       </div>
     </header>
@@ -2373,7 +2382,13 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       {roster?.unavailable.map(role=><p key={role}>{name(role)} · {t.deskUnavailable}</p>)}
       {team && current && <p>{t.deskHint}</p>}
       {!team && <div>
-      {missingRecord ? <p role="status" className="bp-problems">{t.studioMissingRecord}</p> :
+      {missingRecord && refreshing ? <p role="status">{t.loading}</p> :
+        replacement && view ? <section className="desk-migrated" role="status">
+          <div><HistoryIcon size={18}/><b>v{replacement.version}</b><ArrowRight size={16}/><b>v{view.version}</b></div>
+          <p>{t.studioMigratedRecord}</p>
+          {recordLink(view,replacement.id,t.studioOpenCurrent,true)}
+        </section> :
+        missingRecord ? <p role="status" className="bp-problems">{t.studioMissingRecord}</p> :
         !view ? <section><h2>{t.studioEmpty}</h2><p>{t.workNeed_model}</p>
         <button className="primary-button" disabled={locked} onClick={() => navigate('model')}>{t.model} <ArrowRight size={16}/></button></section>
       : <details key={page + ':' + view.key} className="desk-data" open={!home || !view.rows.length}>

@@ -260,6 +260,8 @@
   "studioConfigure": "编辑定义",
   "studioEmpty": "暂无已发布的视图",
   "studioMissingRecord": "当前可见的视图中找不到这条记录。请重新选择视图，或从消息流转打开原件。",
+  "studioMigratedRecord": "链接指向旧版。这条记录已迁入当前版本，内容、状态和历史记录均未变化。",
+  "studioOpenCurrent": "打开当前版本的记录",
   "studioNoRows": "这里还没有可查看的记录。",
   "studioMapHint": "组织图不授予服务访问或领工权限。实际经办人以工单记录为准。",
   "studioNoRole": "当前图中未找到岗位",

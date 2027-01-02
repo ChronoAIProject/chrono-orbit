@@ -40,6 +40,9 @@
 .bp-reads summary svg { vertical-align:middle; }
 .bp-reads small { display:block; margin-top:6px; color:var(--muted); }
 .bp-reads details p { font-size:13px; margin-bottom:0; }
+.desk-migrated { border:1px solid var(--line); padding:16px; border-radius:12px; overflow-wrap:anywhere; }
+.desk-migrated > div { display:flex; align-items:center; gap:8px; color:var(--text-accent); }
+.desk-migrated p { margin:10px 0; }
 .bp-records { grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr); }
 .bp-grid section, .bp-grid details { padding-block: 16px; border-bottom: 1px solid var(--line); }
 .bp-grid details summary { cursor: pointer; }

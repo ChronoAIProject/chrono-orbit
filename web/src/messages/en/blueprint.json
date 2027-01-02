@@ -260,6 +260,8 @@
   "studioConfigure": "Edit definition",
   "studioEmpty": "No published views yet",
   "studioMissingRecord": "This record is unavailable in the current views. Choose another view or open a record from message history.",
+  "studioMigratedRecord": "This link points to an earlier version. The record moved to the current version with its content, status and history intact.",
+  "studioOpenCurrent": "Open the current record",
   "studioNoRows": "There are no records in this view yet.",
   "studioMapHint": "The organization chart does not grant service access or permission to claim work. Check the work order for the assignee.",
   "studioNoRole": "Role absent from the current chart",
