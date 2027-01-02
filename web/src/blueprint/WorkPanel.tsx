@@ -19,8 +19,8 @@ import type { Change, Version, Workspace, StudioView, FlowRun, Field, ListRow } 
 import { sameHandoff, matrixRows, referenceGroups, recentRecords, listAtReceipt, changedColumns, recordAddress, migratedRecord, type Receipt } from './client'
 import { pairedResults } from './pairing'
 import { eventWindows } from './windows'
-import { filterRecords, type RecordFilter } from './client'
-import { Search, ChartBar } from 'lucide-react'
+import { filterRecords, outputCitations, type RecordFilter } from './client'
+import { Search, ChartBar, Link2 } from 'lucide-react'
 
 type Props = {
   data: Workspace; subject: string; published?: Version; companyHref: string
@@ -1289,6 +1289,11 @@ function OutputDocument({company, item, t, chartCopy, accessFailed, lineage, chi
     </>}
     <footer>
       {!!result?.changes && <span><Undo2 size={14}/>{t.outputReturned} × {result.changes}</span>}
+      {result && <details className="desk-citation-key">
+        <summary><Link2 size={14}/> {t.outputCite}</summary>
+        <input aria-label={t.outputCite} readOnly value={'#output-'+id} onFocus={e=>e.currentTarget.select()}
+          onClick={e=>e.currentTarget.select()}/>
+      </details>}
       {children}
     </footer>
   </article>
@@ -2010,15 +2015,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   // A text field can cite a document by its exact library fragment. Offer a
   // link only after matching the projected value to a verified local output.
   // This identifies a reference, not a verified handoff or a delivery.
-  const citations = contexts && !refreshing && queue ? views.flatMap(v=>{
-    const columns = v.columns.filter(f=>f.fieldType.kind==='text')
-    const records = contexts.get(v)
-    return v.rows.flatMap(row=>records?.has(row.id) ? columns.flatMap(field=>{
-      const value = row.values?.[field.key]
-      return typeof value==='string' && /^#output-[a-f0-9]{24}$/.test(value)
-        ? [{view:v,row,field,id:value.slice(8)}] : []
-    }) : [])
-  }) : []
+  const citations = useMemo(()=>contexts && !refreshing && queue ? outputCitations(contexts) : [],
+    [contexts,refreshing,queue])
   const cited = new Set(citations.filter(c=>c.view===view).map(c=>c.id))
   const showPrevious = home && historyEnabled && route && !route.some(step=>step.run)
   const outputs:OutputItem[] = (library || cited.size>0 || showPrevious) && company?.role==='admin' && !recordsUnavailable && !refreshing ?
@@ -2115,6 +2113,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         })}
       </section>
     })
+    const mentions=citations.filter(c=>c.id===item.id &&
+      unchangedRecord(data,contexts?.get(c.view)?.get(c.row.id)?.instance,item.view.version))
     return <><nav className="desk-lineage" aria-label={t.outputPath}>
       <div className="desk-lineage-title"><Route size={15}/>{t.outputPath}</div>
       <div className="desk-lineage-flow">
@@ -2137,6 +2137,17 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         </dl>
       </details>}
     </nav>
+      {mentions.length>0 && <aside className="desk-citations" aria-label={t.outputMentions}>
+        <div className="desk-lineage-title"><Link2 size={15}/>{t.outputMentions} · {mentions.length}</div>
+        {mentions.map(c=><div className="desk-citation" key={c.view.key+':'+c.row.id}>
+          <div><small>{c.view.object.label} · {c.row.id.slice(-6)}</small><strong>{c.state}</strong></div>
+          {recordLink(c.view,c.row.id,c.title,true)}
+          {c.links.map((l,i)=><div key={i}><span>{l.via}</span>
+            {recordLink(l.view,l.id,l.title,true)}
+          </div>)}
+        </div>)}
+        <small>{t.outputMentionScope}</small>
+      </aside>}
       {references.length>0 && <aside className="desk-input-links" aria-label={t.outputInputLinks}>
         <div className="desk-lineage-title"><Network size={15}/>{t.outputInputLinks}</div>
         {references.slice(0,3)}
@@ -2153,7 +2164,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       const ref = contexts?.get(v)?.get(row.id)?.outgoing.find(r=>r.id===value)
       return ref && recordLink(ref.view,ref.id,ref.title,true)
     }
-    const reference = citations.find(c=>c.view===v && c.row===row && c.field===field)
+    const reference = citations.find(c=>c.view===v && c.row===row && c.fields.includes(field))
     const output = reference && outputs.find(o=>o.id===reference.id &&
       unchangedRecord(data,contexts?.get(v)?.get(row.id)?.instance,o.view.version))
     if (output) return outputLink(output.id,output.view.object.label+' · '+output.owner)
@@ -2256,11 +2267,6 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           <div className="desk-references">
             {recordLink(selected.input.view,selected.input.row.id,t.deskProcessInput)}
             {children.get(selected.run)?.map(child=>transferLink(selected.run,child,false))}
-            {citations.filter(c=>c.id===selected.id &&
-              unchangedRecord(data,contexts?.get(c.view)?.get(c.row.id)?.instance,selected.view.version)).map(c=>
-              <span key={c.view.key+':'+c.row.id+':'+c.field.key}>
-                {recordLink(c.view,c.row.id,t.recordUsedBy+' · '+c.row.id.slice(-6))}
-              </span>)}
           </div>
         </OutputDocument> : <section className="desk-placeholder" role="status">
           <FileText size={32}/>{wanted!==undefined ? t.outputMissing : results.length ? t.outputPick : t.deskNoData}

@@ -1188,6 +1188,36 @@ export function studioRecords(data: Workspace, views: StudioView[]) {
   return records
 }
 
+// The index describes text references in the current projection only. The
+// caller still needs a verified delivery and an unchanged publication path.
+export function outputCitations(records:ReturnType<typeof studioRecords>) {
+  const fragment=/^#output-[a-f0-9]{24}$/
+  return [...records].flatMap(([view,contexts])=>{
+    const text=view.columns.filter(f=>f.fieldType.kind==='text')
+    return view.rows.flatMap(row=>{
+      const context=contexts.get(row.id)
+      if (!context || context.paused || !row.values) return []
+      const fieldsById=new Map<string,Field[]>()
+      let title=''
+      for (const field of text) {
+        const value=row.values[field.key]
+        if (typeof value!=='string') continue
+        if (fragment.test(value)) {
+          const id=value.slice(8)
+          const fields=fieldsById.get(id) ?? []
+          fields.push(field)
+          fieldsById.set(id,fields)
+        } else if (!title) title=value.trim().slice(0,64)
+      }
+      if (!fieldsById.size) return []
+      const links=context.outgoing.filter(link=>!link.group &&
+        records.get(link.view)?.get(link.id)?.paused===false)
+      const state=view.captions?.states.get(row.state) ?? row.state
+      return [...fieldsById].map(([id,fields])=>({view,row,id,fields,state,links,title:title || view.object.label}))
+    })
+  })
+}
+
 // The editor has the authorized record inventory. The desk further restricts it
 // to records checked against a unique current projection by studioRecords.
 export function transitionTargets(data: Workspace, contexts?: ReturnType<typeof studioRecords>) {

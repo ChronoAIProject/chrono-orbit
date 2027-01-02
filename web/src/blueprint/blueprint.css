@@ -236,6 +236,15 @@
 .desk-document dl > div:first-child dd { font-size:19px; font-weight:550; line-height:1.55; }
 .desk-document footer { border-top:1px solid var(--line); padding-top:15px; margin-top:24px; gap:10px 17px; }
 .desk-document footer button:not(.primary-button) { color:var(--text-accent); border:0; padding:2px; }
+.desk-citation-key { min-width:0; max-width:100%; }
+.desk-citation-key summary { cursor:pointer; color:var(--text-accent); }
+.desk-citation-key input { width:min(36ch,100%); margin-top:6px; font:12px monospace; }
+.desk-citations { margin:0 0 24px; font-size:13px; overflow-wrap:anywhere; }
+.desk-citations small { color:var(--muted); font-size:12px; }
+.desk-citation { display:grid; gap:7px; border-left:3px solid #9485e3; background:#f8f7ff; padding:12px 14px; margin-bottom:6px; border-radius:0 9px 9px 0; }
+.desk-citation > div { display:flex; gap:4px 10px; flex-wrap:wrap; align-items:baseline; color:var(--muted); }
+.desk-citation > a { justify-self:start; font-size:14px; font-weight:600; }
+.desk-citation strong { margin-left:auto; border-radius:6px; background:#eae6ff; color:#4934b4; padding:2px 7px; font-size:12px; }
 .desk-references { width:100%; }
 @media (max-width:1000px) {
   .desk-catalog { grid-template-columns:minmax(0,1fr); gap:12px; }

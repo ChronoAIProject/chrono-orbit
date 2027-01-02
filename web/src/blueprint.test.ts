@@ -13,6 +13,57 @@ import { referenceGroups, recentRecords, changedColumns } from './blueprint/clie
 import { memberOptions, addMembers, recordInput as createInput, listAtReceipt, isListCreation } from './blueprint/client.ts'
 import { recordAddress, migratedRecord } from './blueprint/client.ts'
 import { filterRecords, type RecordFilter } from './blueprint/client.ts'
+import { outputCitations } from './blueprint/client.ts'
+
+test('output reference names the current record and its explicit destination, not every member',()=>{
+  const data=linkedWorkspace()
+  data.templates={paused:[],jobs:[],origins:[],retired:[]}
+  const id='a'.repeat(24), ref='#output-'+id
+  const d=data.versions[0].definition
+  d.objects[1].fields=[...d.objects[1].fields,
+    {key:'second',label:'Other',required:false,fieldType:{kind:'text'}},
+    {key:'source',label:'Selected',required:false,fieldType:{kind:'reference',object:'event'}}]
+  d.views[1].columns=['ref','name','second','source']
+  for (const values of [data.instances[3].record.values,data.views[1].rows[0].values])
+    Object.assign(values,{ref,second:ref,source:'b'})
+  data.instances[1].record.values.private=ref
+  const read=(x:Workspace)=>{
+    const views=studioViews(x,'reader')
+    return outputCitations(studioRecords(x,views))
+  }
+  const found=read(data)
+  assert.equal(found.length,1)
+  assert.deepEqual([found[0].id,found[0].title,found[0].state],[id,'Item set','new'])
+  assert.deepEqual(found[0].fields.map(f=>f.key),['ref','second'])
+  assert.deepEqual(found[0].links.map(l=>[l.via,l.title,l.id]),[['Selected','Item b','b']])
+  for(const mutate of [
+    (x:Workspace)=>x.templates.paused.push('b'),
+    (x:Workspace)=>x.versions[0].definition.views[1].columns.pop(),
+    (x:Workspace)=>x.views[0].rows[1].values.name='wrong',
+    (x:Workspace)=>x.instances.push(x.instances[1]),
+  ]){
+    const x=structuredClone(data)
+    mutate(x)
+    assert.deepEqual(read(x)[0].links,[])
+  }
+  for(const mutate of [
+    (x:Workspace)=>x.templates.paused.push('set'),
+    (x:Workspace)=>x.instances.push(x.instances[3]),
+    (x:Workspace)=>x.views[1].rows[0].state='other',
+    (x:Workspace)=>x.versions[0].definition.views[1].columns=['name','source'],
+    (x:Workspace)=>x.instances[3].version++,
+    (x:Workspace)=>x.views[1].rows[0].values.ref='stale'
+  ]){
+    const x=structuredClone(data)
+    mutate(x)
+    assert.deepEqual(read(x),[])
+  }
+  for(const value of [ref+'\n',' '+ref,ref+'x',ref.toUpperCase(),'https://test.invalid/'+ref]){
+    for(const values of [data.instances[3].record.values,data.views[1].rows[0].values])
+      Object.assign(values,{ref:value,second:value})
+    assert.deepEqual(read(data),[])
+  }
+})
 
 test('record search uses visible columns only and separates missing options from zero matches',()=>{
   const view=listView()
