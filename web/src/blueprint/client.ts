@@ -674,7 +674,7 @@ function historicalInputs(data: Workspace, publication: number) {
   const live = uniqueBy(data.instances,r=>r.id)
   const versions = uniqueBy(data.versions,v=>String(v.revision))
   const rows = data.instances.filter(r=>r.version===publication)
-  for (const job of data.templates.jobs) {
+  for (const job of data.templates?.jobs ?? []) {
     if (job.phase!=='finished' || job.plan.local!==publication || !job.publication || !job.closed ||
         !(publication<job.id && job.id<job.publication && job.publication<job.closed && job.closed<=data.revision)) continue
     const published = versions.get(String(job.publication))
@@ -725,7 +725,11 @@ export function deliveryViews(data: Workspace, subject: string, current: StudioV
     const version = {...old,definition:{...old.definition,views:definitions}}
     return studioViews({...data,versions:[version],published:old.revision,views},subject).map(view=>({
       ...view,object:{...view.object,fields:view.columns},rows:view.rows.filter(r=>counts.get(r.id)===1)
-        .map(r=>r.origin ? r : {...r,historyRevision:sources.get(r.id)?.history.at(-1)?.revision ?? 0}),
+        .map(r=>{
+          if (r.origin) return r
+          const history = sources.get(r.id)?.history
+          return {...r,historyRevision:history ? (history.at(-1)?.revision ?? 0) : undefined}
+        }),
       // Retain the original handoff constraints for source checks, never enable submission.
       actions:view.actions.map(a=>({...a,workflow:undefined})),
     }))
