@@ -285,6 +285,16 @@
                                     },
                                     "required": ["kind", "field", "options"],
                                     "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "kind": {"type": "string", "enum": ["referenceStateIn"]},
+                                      "field": {"type": "string"},
+                                      "states": {"type": "array", "items": {"type": "string"}}
+                                    },
+                                    "required": ["kind", "field", "states"],
+                                    "additionalProperties": false
                                   }
                                 ]
                               }

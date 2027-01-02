@@ -4,7 +4,7 @@ import { workInputs, workRequest, workFlows, softwareStep, supportAction, regula
 
 import type { Pending, Version, Workspace } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
-import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers, deliveryViews } from './blueprint/client.ts'
+import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers, transitionTargets, deliveryViews } from './blueprint/client.ts'
 
 test('a transition needs all projected fields and an allowed choice, never a caption or hidden value', () => {
   const columns = [
@@ -116,6 +116,39 @@ function linkedWorkspace(edge = 'contains') {
     .map(i=>({id:i.id,state:i.state,values:{name:i.record.values.name}}))}))
   return {published:2,views,instances,versions:[{revision:2,draft:1,definition}],workflows:{versions:[],runs:[]}} as unknown as Workspace
 }
+
+test('a linked state must have a unique live projection in this publication', () => {
+  const base = linkedWorkspace()
+  base.templates = {paused:[]} as Workspace['templates']
+  const columns = [{key:'ref',label:'Origin',required:false,fieldType:{kind:'reference' as const,object:'event'}}]
+  const link = {kind:'referenceStateIn' as const,field:'ref',states:['new']}
+  const when = {kind:'allOf' as const,rules:[link]}
+  const check = (data:Workspace) => {
+    const contexts = studioRecords(data,studioViews(data,'reader'))
+    const targets = transitionTargets(data,contexts)
+    return transitionBlockers(when,columns,{ref:'a'},targets,2)
+  }
+  assert.deepEqual(check(base),[])
+  const targets = transitionTargets(base)
+  assert.equal(transitionBlockers(when,columns,{ref:'a'}),null)
+  assert.equal(transitionBlockers(when,columns,{ref:'a'},targets,1),null)
+  assert.equal(transitionBlockers(when,columns,{ref:'set'},targets,2),null)
+  assert.deepEqual(transitionBlockers(when,columns,{},targets,2),[link])
+  for (const alter of [
+    (d:Workspace)=>d.views.splice(0,1),
+    (d:Workspace)=>d.instances[0].version++,
+    (d:Workspace)=>d.views[0].rows[0].state='unconfirmed',
+    (d:Workspace)=>d.instances.push(d.instances[0]),
+    (d:Workspace)=>d.templates.paused.push('a'),
+  ]) {
+    const data = structuredClone(base)
+    alter(data)
+    assert.equal(check(data),null)
+  }
+  base.versions[0].definition.objects[0].states.push({key:'closed',terminal:true})
+  base.instances[0].state = base.views[0].rows[0].state = 'closed'
+  assert.deepEqual(check(base),[link])
+})
 
 test('a completed migration keeps the exact source from the original publication, without granting a new action', () => {
   const data = linkedWorkspace()

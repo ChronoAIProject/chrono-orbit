@@ -145,6 +145,104 @@ fn typed_transition_rules_require_every_field_on_the_original_publication() {
 }
 
 #[test]
+fn reference_state_requires_the_current_unique_target_in_the_same_publication() {
+    let mut d = graph();
+    let mut source = d["objects"][0].clone();
+    source["key"] = json!("source");
+    source["fields"] = json!([source["fields"][0]]);
+    source["states"][1]["terminal"] = json!(false);
+    source["states"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"key":"removed","terminal":true}));
+    source["transitions"].as_array_mut().unwrap().push(json!({
+        "key":"withdraw","from":"delivered","to":"removed","when":{"kind":"always"}
+    }));
+    d["objects"].as_array_mut().unwrap().push(source);
+    d["objects"][0]["fields"][1]["fieldType"]["object"] = json!("source");
+    let path = "/objects/0/transitions/0/when";
+    let check = json!({"kind":"referenceStateIn","field":"parent","states":["delivered"]});
+    *d.pointer_mut(path).unwrap() = json!({"kind":"allOf","rules":[check]});
+    let mut w = Workspace::default();
+    for (field, states) in [
+        ("title", json!(["delivered"])),
+        ("parent", json!([])),
+        ("parent", json!(["delivered", "delivered"])),
+        ("parent", json!(["unknown"])),
+    ] {
+        let mut invalid = d.clone();
+        let rule = &mut invalid.pointer_mut(path).unwrap()["rules"][0];
+        rule["field"] = json!(field);
+        rule["states"] = states;
+        let Err(Failure::Invalid(problems)) = w.apply("a", draft(0, invalid)) else {
+            panic!()
+        };
+        assert!(problems.contains(&issue(path, "invalid_transition")));
+    }
+    w.apply("a", draft(0, d.clone())).unwrap();
+    w.apply("a", publish(1)).unwrap();
+    let create = |w: &mut Workspace, record: Value| {
+        let cmd = serde_json::from_value(json!({"expectedRevision":w.revision,
+            "change":{"kind":"create","version":2,"record":record}}))
+        .unwrap();
+        w.apply("a", cmd).unwrap().instance.unwrap()
+    };
+    let root = create(&mut w, json!({"object":"source","values":{"title":"A"}}));
+    let record = json!({"object":"brief","values":{"title":"B","parent":root}});
+    let sample = serde_json::from_value(json!({"definition":d,"sample":record,
+        "budgetMinor":1,"estimatedMinor":1,"stepLimit":2}))
+    .unwrap();
+    let preview = preview::simulate(sample).unwrap();
+    assert_eq!(preview.status, "rejected");
+    assert_eq!(preview.problems[0].code, "missing_sample_target");
+    let first = create(&mut w, record.clone());
+    let second = create(&mut w, record);
+    let absent = create(&mut w, json!({"object":"brief","values":{"title":"C"}}));
+    let advance = |w: &mut Workspace, id: &str, name: &str| {
+        w.apply(
+            "a",
+            Command {
+                expected_revision: w.revision,
+                change: Change::Advance {
+                    id: id.into(),
+                    transition: name.into(),
+                },
+            },
+        )
+    };
+    let rejected = |w: &mut Workspace, id: &str| {
+        let before = snapshot(w);
+        assert!(matches!(advance(w, id, "review"), Err(Failure::Invalid(_))));
+        assert_eq!(snapshot(w), before);
+    };
+    rejected(&mut w, &absent);
+    rejected(&mut w, &first);
+    advance(&mut w, &root, "review").unwrap();
+    let mut w: Workspace =
+        mongodb::bson::deserialize_from_document(mongodb::bson::serialize_to_document(&w).unwrap())
+            .unwrap();
+    for fault in ["missing", "duplicate", "paused", "version", "object"] {
+        let mut broken = w.clone();
+        match fault {
+            "missing" => {
+                broken.instances.remove(0);
+            }
+            "duplicate" => broken.instances.push(broken.instances[0].clone()),
+            "paused" => broken.templates.paused.push(root.clone()),
+            "version" => broken.instances[0].version += 1,
+            "object" => broken.instances[0].record.object = "brief".into(),
+            _ => unreachable!(),
+        }
+        rejected(&mut broken, &first);
+    }
+    advance(&mut w, &first, "review").unwrap();
+    advance(&mut w, &root, "withdraw").unwrap();
+    rejected(&mut w, &second);
+    assert_eq!(w.instances[1].state, "delivered");
+    assert_eq!(w.instances[1].history.len(), 1);
+}
+
+#[test]
 fn invalid_graphs_report_the_offending_positions_before_any_publication() {
     let mut model = graph();
     model["objects"] = json!([]);

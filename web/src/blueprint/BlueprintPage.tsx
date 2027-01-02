@@ -9,7 +9,7 @@ import { dispatches } from '../dispatch'
 import type { Queue } from '../dispatch'
 import { organizationChart } from '../chart'
 import type { ChartView } from '../chart'
-import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, portableWork, previewWork, recordInput, emptyDefinition, viewPresentation, transitionBlockers } from './client'
+import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, portableWork, previewWork, recordInput, emptyDefinition, viewPresentation, transitionBlockers, transitionTargets } from './client'
 import { Lifecycle } from './Lifecycle'
 import { Controls } from './Controls'
 import { Governance } from './Governance'
@@ -635,6 +635,7 @@ function RecordForm({ version, data, locked, write, t, only, viewKey }: {
 function Records({ version, data, locked, write, t }: {
   version: Version; data: Workspace; locked: boolean; write: (change: Change) => void; t: Copy
 }) {
+  const targets = useMemo(()=>transitionTargets(data),[data])
   return <div className="bp-grid bp-records">
     <RecordForm version={version} data={data} locked={locked} write={write} t={t} />
 
@@ -657,7 +658,7 @@ function Records({ version, data, locked, write, t }: {
           {data.templates.paused.includes(item.id) && <p>{t.held}</p>}
           {model?.transitions.filter(step => step.from === item.state).map(step =>
             <button key={step.key} disabled={locked || data.templates.paused.includes(item.id) ||
-              transitionBlockers(step.when,model.fields,item.record.values)?.length!==0}
+              transitionBlockers(step.when,model.fields,item.record.values,targets,item.version)?.length!==0}
               onClick={() => write({ kind: 'advance', id: item.id, transition: step.key })}>
               {step.key} → {step.to}</button>)}
         </details>

@@ -178,8 +178,14 @@ pub struct BlueprintRow {
     values: BTreeMap<String, Value>,
 }
 
-// verus-boundary 6550eaa9add50ceae690dc1703ca6d7831dac05af455fca7ec8a452955905079 Extract state, field presence and exact JSON string matches from the stored record for policy::all_conditions and policy::can_advance.
-pub fn enabled(step: &Transition, item: &Instance) -> bool {
+// verus-boundary d3a56736c742bb8c4e18217ee21bcd3e1d727d6415c93f0402c3b443b3e7d0cc Extract stored JSON values, reference identity, pause and state from the same tenant snapshot for policy::reference_state, policy::all_conditions and policy::can_advance.
+pub fn enabled(
+    step: &Transition,
+    item: &Instance,
+    object: &BlueprintObject,
+    instances: &[Instance],
+    paused: &[String],
+) -> bool {
     let condition_met = match &step.when {
         Condition::Always {} => true,
         Condition::FieldPresent { field } => item.record.values.contains_key(field),
@@ -194,6 +200,22 @@ pub fn enabled(step: &Transition, item: &Instance) -> bool {
                         .get(field)
                         .and_then(Value::as_str)
                         .is_some_and(|value| options.iter().any(|v| v == value)),
+                    FieldRule::ReferenceStateIn { field, states } => {
+                        let Some(id) = item.record.values.get(field).and_then(Value::as_str) else {
+                            return false;
+                        };
+                        let mut targets = instances.iter().filter(|row| row.id == id);
+                        let Some(target) = targets.next() else { return false };
+                        policy::reference_state(
+                            targets.next().is_none(),
+                            target.version == item.version,
+                            object.fields.iter().any(|f| f.key == *field && matches!(
+                                &f.field_type, FieldType::Reference { object } if *object == target.record.object
+                            )),
+                            paused.contains(&target.id),
+                            states.contains(&target.state),
+                        )
+                    }
                 })
                 .count();
             policy::all_conditions(rules.len(), matched)
@@ -238,7 +260,7 @@ impl Workspace {
         }
     }
 
-    // verus-boundary f210ea41f2c76b4014307a6bbe838e38fa5fba533b98a1657cbd34f02e29dfef Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
+    // verus-boundary 8c7c30d21ffbd5c2dad51357ca09722f7438d09b2e723d71d529aa0ffd93f5e1 Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
     pub fn apply(&mut self, author: &str, command: Command) -> Outcome<Receipt> {
         let revision = policy::next_revision(self.revision, command.expected_revision)
             .ok_or(Failure::Conflict("revision_conflict"))?;
@@ -467,10 +489,10 @@ impl Workspace {
                     .iter()
                     .find(|o| o.key == item.record.object)
                     .and_then(|object| {
-                        object
-                            .transitions
-                            .iter()
-                            .find(|t| t.key == transition && enabled(t, item))
+                        object.transitions.iter().find(|t| {
+                            t.key == transition
+                                && enabled(t, item, object, &self.instances, &self.templates.paused)
+                        })
                     })
                     .ok_or_else(|| {
                         Failure::Invalid(vec![issue("/transition", "transition_unavailable")])

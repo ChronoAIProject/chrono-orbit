@@ -113,6 +113,7 @@ pub enum Condition {
 pub enum FieldRule {
     FieldPresent { field: String },
     ChoiceIn { field: String, options: Vec<String> },
+    ReferenceStateIn { field: String, states: Vec<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
@@ -245,11 +246,12 @@ fn field_rule(field: &FieldType, objects: &BTreeSet<&str>) -> bool {
     }
 }
 
-// verus-boundary a80b61b5de52e034e59550d6682be1881bcdb2707f439f73b5ea4d2eb04c7203 Resolve field and choice names against this object and index terminal paths for policy::option_set, policy::object_limits and policy::valid_transition.
+// verus-boundary cec60b635246e77b125e944bba8eeffd10af18e1b5f04ef7d988debbc80ec0d4 Resolve fields, choices and target state identifiers within this definition for policy::option_set, policy::object_limits and policy::valid_transition.
 fn validate_object(
     object: &BlueprintObject,
     at: &str,
     objects: &BTreeSet<&str>,
+    definitions: &[BlueprintObject],
     problems: &mut Vec<Problem>,
 ) {
     let fields = keys(
@@ -321,6 +323,17 @@ fn validate_object(
                                     |key| declared.iter().any(|v| v == key)))
                             })
                     }
+                    FieldRule::ReferenceStateIn { field, states } => {
+                        used.insert(field)
+                            && object.fields.iter().any(|f| {
+                                f.key == *field
+                                    && matches!(&f.field_type,
+                                    FieldType::Reference { object: key } if definitions.iter()
+                                        .find(|o| o.key == *key)
+                                        .is_some_and(|target| unique_options(states, |s|
+                                            target.states.iter().any(|node| node.key == s))))
+                            })
+                    }
                 });
                 policy::option_set(rules.len(), used.len(), valid)
             }
@@ -356,7 +369,7 @@ fn validate_object(
     }
 }
 
-// verus-boundary 1674102ae5301154d4273b90d5c832684f700e65bc53dcf04ea7596fb0fe35ce Maps the JSON graph and field indexes to policy::graph_limits, policy::cardinality, policy::valid_column and policy::handoff_schema. Resolve projection keys against this definition only.
+// verus-boundary 4425aef1960556d1a51084098735c8540131f2f9fc36e3bd91fbd953aa8a4d7f Maps the JSON graph and field indexes to policy::graph_limits, policy::cardinality, policy::valid_column and policy::handoff_schema. Resolve projection keys against this definition only.
 pub fn validate(definition: &Definition) -> Vec<Problem> {
     let mut problems = Vec::new();
     if !policy::graph_limits(
@@ -399,6 +412,7 @@ pub fn validate(definition: &Definition) -> Vec<Problem> {
             object,
             &format!("/objects/{index}"),
             &objects,
+            &definition.objects,
             &mut problems,
         );
     }

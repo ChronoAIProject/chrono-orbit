@@ -8,12 +8,14 @@ export type FieldType =
 
 export type Field = { key: string; label: string; required: boolean; fieldType: FieldType }
 type Presence = {kind:'fieldPresent';field:string}
-type FieldRule = Presence | {kind:'choiceIn';field:string;options:string[]}
+type FieldRule = Presence | {kind:'choiceIn';field:string;options:string[]} |
+  {kind:'referenceStateIn';field:string;states:string[]}
 type Condition = {kind:'always'} | Presence | {kind:'allOf';rules:FieldRule[]}
 
 // A null result means we cannot explain this action from the current projection.
-// Never infer eligibility from another view or from a localized caption.
-export function transitionBlockers(when: Condition, columns: Field[], values?: Record<string, unknown>): FieldRule[] | null {
+// Only an explicit reference can depend on a second record. Captions never decide eligibility.
+export function transitionBlockers(when: Condition, columns: Field[], values?: Record<string, unknown>,
+    targets?: ReturnType<typeof transitionTargets>, version?: number): FieldRule[] | null {
   if (when.kind==='always') return []
   const rules = when.kind==='fieldPresent' ? [when] : when.kind==='allOf' ? when.rules : undefined
   if (!rules?.length || rules.length>32 || new Set(rules.map(r=>r.field)).size!==rules.length) return null
@@ -30,6 +32,16 @@ export function transitionBlockers(when: Condition, columns: Field[], values?: R
           new Set(rule.options).size!==rule.options.length || !rule.options.every(o=>type.options.includes(o))) return null
       const value = values?.[field.key]
       if (!present || typeof value!=='string' || !rule.options.includes(value)) missing.push(rule)
+    } else if (rule.kind==='referenceStateIn') {
+      const type = field.fieldType
+      if (type.kind!=='reference' || !targets || version===undefined || !rule.states?.length ||
+          rule.states.length>32 || new Set(rule.states).size!==rule.states.length) return null
+      if (!present) { missing.push(rule); continue }
+      const id = values?.[field.key]
+      const target = typeof id==='string' && targets.get(id)
+      if (!target || target.version!==version || target.object!==type.object ||
+          !rule.states.every(s=>target.labels.has(s))) return null
+      if (!rule.states.includes(target.state)) missing.push(rule)
     } else return null
   }
   return missing
@@ -645,6 +657,27 @@ export function studioRecords(data: Workspace, views: StudioView[]) {
     }
   }
   return records
+}
+
+// The editor has the authorized record inventory. The desk further restricts it
+// to records checked against a unique current projection by studioRecords.
+export function transitionTargets(data: Workspace, contexts?: ReturnType<typeof studioRecords>) {
+  const targets = new Map<string,{version:number; object:string; state:string; labels:Map<string,string>}>()
+  const paused = new Set(data.templates.paused)
+  const versions = uniqueBy(data.versions,v=>String(v.revision))
+  const visible = contexts && uniqueBy([...contexts].flatMap(([view,rows])=>
+    [...rows.keys()].map(id=>({id,view}))),row=>row.id)
+  for (const [id,row] of uniqueBy(data.instances,row=>row.id)) {
+    if (!row || paused.has(id)) continue
+    const view = visible?.get(id)?.view
+    if (visible && (!view || view.version!==row.version || view.object.key!==row.record.object)) continue
+    const version = versions.get(String(row.version))
+    const object = version?.definition.objects.find(o=>o.key===row.record.object)
+    if (version?.draft==null || !object || !object.states.some(s=>s.key===row.state)) continue
+    targets.set(id,{version:row.version,object:object.key,state:row.state,
+      labels:new Map(object.states.map(s=>[s.key,view?.captions?.states.get(s.key) ?? s.key]))})
+  }
+  return targets
 }
 
 // Use the complete declared relationship. Navigation links may omit a target

@@ -63,6 +63,18 @@ pub fn all_conditions(count: usize, matched: usize) -> bool {
     (1..=32).contains(&count) && matched == count
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (unique && same_version && correct_type && !paused && allowed_state)))]
+pub fn reference_state(
+    unique: bool,
+    same_version: bool,
+    correct_type: bool,
+    paused: bool,
+    allowed_state: bool,
+) -> bool {
+    valid_reference(same_version, correct_type, unique) && !paused && allowed_state
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(valid => ensures valid == (draft && latest)))]
 pub fn can_publish(draft: bool, latest: bool) -> bool {
     draft && latest

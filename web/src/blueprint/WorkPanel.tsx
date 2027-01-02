@@ -14,7 +14,7 @@ import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal, Undo2, ClipboardCheck, CircleX, Play, Timer, Hourglass,
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
-import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers } from './client'
+import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field } from './client'
 
 type Props = {
@@ -1245,6 +1245,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     published?.revision===data.published && (!queue || queue.organizationId===company.organizationId &&
       queue.issuer===company.issuer && queue.subject===subject)
   const contexts = useMemo(()=>allowed && (library || page==='view') ? studioRecords(data,views) : undefined,[allowed,page,library,data,views])
+  const linkedStates = useMemo(()=>contexts && processing ? transitionTargets(data,contexts) : undefined,[data,contexts,processing])
   const counts = new Map<string,number>()
   for (const row of view?.rows ?? []) counts.set(row.state,(counts.get(row.state) ?? 0)+1)
   const selectedState = processing && counts.has(stateFilter) ? stateFilter : ''
@@ -1899,7 +1900,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
             {paused && <p role="status">{t.held}</p>}
             {!!steps.length && <div className="desk-actions" role="group" aria-label={t.recordNext}>
               {steps.map(step=>{
-                const blockers = transitionBlockers(step.when,view.columns,row.values)
+                const blockers = transitionBlockers(step.when,view.columns,row.values,linkedStates,view.version)
                 const disabled = locked || paused || refreshing || blockers?.length!==0
                 return <div key={step.key}>
                   <button type="button" data-transition={step.key} disabled={disabled} onClick={()=>{
@@ -1910,8 +1911,10 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
                   {!blockers && <small>{t.recordRequires} {t.recordUnavailable}</small>}
                   {blockers?.map(rule=>{
                     const field = view.columns.find(f=>f.key===rule.field)!
+                    const state = rule.kind==='referenceStateIn' && linkedStates?.get(String(row.values?.[field.key]))
                     return <small key={rule.field}>{t.recordRequires} {field.label}
                       {rule.kind==='choiceIn' && ' · '+rule.options.map(v=>displayValue(view,field,v)).join(' / ')}
+                      {state && rule.kind==='referenceStateIn' && <> · {state.labels.get(state.state)} → {rule.states.map(s=>state.labels.get(s)).join(' / ')}</>}
                     </small>
                   })}
                 </div>
