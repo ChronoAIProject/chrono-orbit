@@ -170,6 +170,7 @@ export function StaffingPanel({ company, t, reload }: Props) {
         <h3>{t.staffTerms}</h3>
         {appointments.map(a => <article key={a.id}>
           <strong>{a.share}%</strong> <code>{a.agentId}</code>
+          <p>{t.mAppointment} <code>{a.id}</code> · {t.mScope} <strong>{job.scope}</strong></p>
           <p>{date(a.from)} → {a.until !== null ? date(a.until) : t.staffOpen}</p>
           {a.onboardedAt ? <p>{t.staffChecked} · {date(a.onboardedAt)}</p> : a.until === null &&
             <button className="company-link" onClick={() => save({ kind: 'onboard', appointment: a.id })}>{t.staffOnboard}</button>}

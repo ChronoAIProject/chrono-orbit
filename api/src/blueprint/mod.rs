@@ -444,3 +444,50 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "../../tests/blueprint_plans.rs"]
 pub(crate) mod plan_tests;
+
+// verus-boundary ca3d94f81e9601623288e5314af05a49d76922ea39ba2f14a70099a3258fb309 Read only the last stored revision of this flow. Project the staff step's routing key for the workspace check, never its text or customer inputs.
+pub(crate) async fn mandate_role(
+    app: &App,
+    issuer: &str,
+    organization: &str,
+    flow: &str,
+    revision: i64,
+    step: &str,
+    publish: bool,
+) -> crate::Result<Option<String>> {
+    let space = Ledger {
+        store: &app.store,
+        issuer,
+        organization,
+        author: "",
+    }
+    .load()
+    .await
+    .map_err(|_| ApiError(StatusCode::SERVICE_UNAVAILABLE, "blueprint_unavailable"))?;
+    let Some(version) = space
+        .workflows
+        .versions
+        .iter()
+        .rev()
+        .find(|v| v.graph.key == flow)
+    else {
+        return Ok(None);
+    };
+    let role = version
+        .graph
+        .nodes
+        .iter()
+        .find(|n| n.key == step)
+        .and_then(|n| match &n.action {
+            Action::Guild { role, .. } => Some(role.clone()),
+            _ => None,
+        });
+    Ok(crate::company_policy::mandate_resource(
+        version.revision == revision,
+        role.is_some(),
+        publish,
+        version.published,
+    )
+    .then_some(role)
+    .flatten())
+}

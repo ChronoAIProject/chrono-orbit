@@ -937,3 +937,35 @@ async fn route(
     };
     staff.route(selection).await.map(Json)
 }
+
+// verus-boundary 8c878c0c7f89fa0a4b4223c7372a717444d66dcde240095dcf186e61f239f135 Resolve a named appointment from the authenticated company's own journal and current organization chart for the read-only mandate view. Do not substitute a colleague or a fallback handler.
+pub(super) async fn mandate_presence(
+    app: &App,
+    account: &CompanyAccount,
+    delegate: &mandates::MandateDelegate,
+) -> Result<bool> {
+    let staff = Staff {
+        app,
+        account,
+        org: &delegate.organization_id,
+        workspace: &delegate.workspace_id,
+    };
+    let book = staff.load().await?;
+    let Some(a) = book
+        .appointments
+        .iter()
+        .find(|a| a.id == delegate.appointment_id)
+    else {
+        return Ok(false);
+    };
+    let p = book.position(&a.position)?;
+    let (version, graph) = chart::current(app, &account.issuer, staff.org).await?;
+    let current = staff.load().await?.revision;
+    Ok(company_policy::mandate_appointment(
+        a.agent_id == delegate.agent_id,
+        p.job.scope == delegate.scope,
+        staff.eligible(&book, p, a, identity::now() as i64),
+        p.job.version == version && graph.nodes.iter().any(|n| n.id == p.job.node),
+        book.revision == current,
+    ))
+}

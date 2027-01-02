@@ -769,3 +769,108 @@ test('delivery separates every submitter from all reviewers and pins each revisi
     await assert.rejects(read(bad), /dispatch_unconfirmed/)
   }
 })
+
+import { mandates, mandateHistory, mandateRef, writeMandate, recoverMandate, representation, mandateTargets } from './mandates.ts'
+import type { Mandate, Edit } from './mandates.ts'
+
+const managerCompany = { issuer, subject, organizationId: a }
+const otherActor = 'a6666666-a666-4666-8666-666666666666'
+const mandate: Mandate = {
+  mandateId: requestId, revision: 1, revoked: false,
+  grant: {
+    workflow: 'route', step:'review', version: 10, action: 'draft', from: 100,
+    workspaceId: 'wsp_01j00000000000000000000001',
+    delegate: { organizationId:b, subject:otherActor, appointmentId:requestId, agentId:'agt_01j00000000000000000000002',
+      workspaceId: 'wsp_01j00000000000000000000000', scope:'routing' },
+  },
+  limit: { role:true, goal:false, acceptance:false, until:200 },
+}
+const grantOp: Edit = {
+  requestId, mandateId:requestId, expectedRevision:0,
+  change:{ kind:'grant',grant:mandate.grant,limit:mandate.limit },
+}
+const originalReceipt = {
+  ...managerCompany, change:grantOp.change, requestId, mandateId:requestId, recordedAt:100, revision:1, channel:'browser',
+}
+const grantJournal = { mandateId:requestId, revision:1, history:[originalReceipt] }
+const mandateUrl = '/api/v1/companies/' + a + '/mandates/' + requestId
+
+test('a lost mandate reply is read back without issuing a second grant', async () => {
+  const calls:string[]=[]
+  const request:typeof fetch=async (url,init) => {
+    assert.equal(url,mandateUrl)
+    assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'),subject)
+    calls.push(init!.method!)
+    if (init?.method==='PUT') {
+      const body=JSON.parse(String(init.body))
+      assert.deepEqual(body,{issuer,subject,change:grantOp.change,expectedRevision:0,requestId})
+      throw new TypeError('lost reply')
+    }
+    return Response.json(grantJournal)
+  }
+  await assert.rejects(writeMandate(managerCompany,grantOp,signal,request), /lost reply/)
+  assert.deepEqual((await recoverMandate(managerCompany,grantOp,signal,request)).receipt,originalReceipt)
+  assert.deepEqual(calls,['PUT','GET'])
+  await assert.rejects(recoverMandate(managerCompany,{...grantOp,change:{kind:'revoke'}},signal,request))
+  await assert.rejects(recoverMandate({...managerCompany,subject:otherActor},grantOp,signal,
+    async()=>Response.json(grantJournal)))
+  await assert.rejects(writeMandate(managerCompany,grantOp,signal,
+    async(_,init)=>Response.json(init?.method==='PUT'?originalReceipt:
+      {...grantJournal,history:[{...originalReceipt, recordedAt:101}]})))
+})
+
+test('a stored mandate reference can only look up an existing request, even with a substituted command', async () => {
+  const locator = mandateRef({...grantOp, change:{kind:'revoke'}})
+  assert.ok(locator)
+  assert.deepEqual(locator, {mandateId:requestId, requestId, expectedRevision:0})
+  assert.equal(mandateRef({...locator,requestId:'../invalid'}), undefined)
+  assert.equal(mandateRef({...locator,expectedRevision:1}), undefined)
+  const result = await recoverMandate(managerCompany,locator,signal,async (url,init) => {
+    assert.equal(url,mandateUrl)
+    assert.equal(init?.method,'GET')
+    return Response.json(grantJournal)
+  })
+  assert.deepEqual(result.receipt,originalReceipt)
+})
+
+test('mandate pages and history bind the target, row, and unique request sequence', async () => {
+  const page={...managerCompany, items:[mandate], at:110,next:requestId}
+  assert.deepEqual(await mandates(managerCompany,signal,undefined,async()=>Response.json(page)),page)
+  for(const invalid of [{...page,subject:b},{...page,organizationId:b},{...page,next:b},{...page,items:[mandate,mandate]}]){
+    await assert.rejects(mandates(managerCompany,signal,undefined,async()=>Response.json(invalid)))
+  }
+  for (const invalid of [{...grantJournal,revision:2},{...grantJournal,mandateId:b},
+    {...grantJournal,history:[{...originalReceipt,channel:'unverified'}]},
+    {...grantJournal,history:[{...originalReceipt,organizationId:b}]},
+    {...grantJournal,revision:2,history:[originalReceipt,{...originalReceipt,revision:2,requestId:b,
+      change:{kind:'narrow',limit:{...mandate.limit,acceptance:true}}}]},
+    {...grantJournal,revision:2,history:[originalReceipt,{...originalReceipt,revision:2,change:{kind:'revoke'}}]}]) {
+    await assert.rejects(mandateHistory(managerCompany,requestId,signal,async()=>Response.json(invalid)))
+  }
+})
+
+test('the representative sees only a matching recipient and an unexpired mandate at the server read time', async()=>{
+  const reader={issuer,subject:otherActor,organizationId:b}
+  const view={...reader,target:a,at:100,mandate}
+  const receive=(response:object)=>representation(reader,a,requestId,signal,async(url,init)=>{
+    assert.equal(url,'/api/v1/companies/'+b+'/representations/'+a+'/'+requestId)
+    assert.equal(init?.method,'GET')
+    return Response.json(response)
+  })
+  assert.deepEqual(await receive(view),view)
+  for (const invalid of [{...view,at:99},{...view,at:200},{...view,target:b},{...view,organizationId:a},
+    {...view,mandate:{...mandate,revoked:true}},{...view,mandate:{...mandate,mandateId:a}},
+    {...view,mandate:{...mandate,grant:{...mandate.grant,delegate:{...mandate.grant.delegate,subject}}}}]){
+    await assert.rejects(receive(invalid))
+  }
+})
+
+test('the grant chooser never falls back to a superseded staff step', () => {
+  const flow=(key:string,revision:number,kind:'guild'|'exit')=>({
+    author:subject,published:false,base:null,revision, graph:{key,entry:'start',fields:[],triggers:[],
+      limits:{starts:1,depth:1,budgetMinor:0},nodes:[{key:'start',costMinor:0,action:{kind,role:'abc'}}]},
+  })
+  const versions=[flow('second',8,'guild'),flow('first',7,'exit'),flow('first',2,'guild')]
+  assert.deepEqual(mandateTargets({published:null,versions:[],workflows:{versions,runs:[],schedules:[],effects:[]}}),
+    [{workflow:'second',label:'second',version:8,step:'start',published:false,role:'abc'}])
+})

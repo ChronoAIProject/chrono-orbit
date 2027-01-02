@@ -950,3 +950,32 @@ async fn target(
         .await
         .map(Json)
 }
+
+// verus-boundary b4b61215c31c4ccef68e9c3a9afcbb1472442dcffff28ebafa5cb9eb27cae780 Check the recorded workspace and current chart before disclosing mandate terms. This is a local binding check, never permission to dispatch.
+pub(super) async fn mandate_mapping(
+    app: &App,
+    issuer: &str,
+    org: &str,
+    workspace: &str,
+    node: &str,
+) -> Result<bool> {
+    let id = journal_id(issuer, org, workspace, node);
+    let Some(last) = app
+        .store
+        .durable_collection("companyDepartments")
+        .clone_with_type::<Journal>()
+        .find_one(doc! {"_id":id})
+        .await?
+        .and_then(|row| row.latest)
+    else {
+        return Ok(false);
+    };
+    let (version, graph) = chart::current(app, issuer, org).await?;
+    let projected = design(&graph, node, last.input.mapping.as_ref());
+    Ok(company_policy::mandate_mapping(
+        !last.pending && !last.rejected,
+        last.department.is_some() && last.revision > 0,
+        last.input.version == version,
+        matches!(projected, Ok(Some(ref d)) if last.design.as_ref()==Some(d)),
+    ))
+}
