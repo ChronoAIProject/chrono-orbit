@@ -500,7 +500,9 @@ type Captions = {
 }
 type TimelinePoint = {at:Field; item?:Field; note?:Field}
 type DisplayRate = {label:string; numerator:Field; denominator:Field; scale:number; digits:number}
-type Latest = {label:string; by:Field; at:Field; states:string[]; where:Map<string,string[]>}
+type RecordHistory = {label:string; created:Field; category:Field; include:string[]; body:Field; metrics:Field[];
+  limit:number; offsetMinutes:number}
+type Latest = {label:string; by:Field; at:Field; states:string[]; where:Map<string,string[]>; history?:RecordHistory}
 type Matrix = {label:string; group:Field; row:Field; column:Field; levels:string[]; at:Field;
   observed?:Field; note?:Field; where:Map<string,string[]>; pairs?:unknown}
 
@@ -582,7 +584,7 @@ export function matrixRows(spec:Matrix,rows:Reading[]) {
 // Select the last observation of each key before inspecting the numbers or the state.
 // Invalid times prevent ordering that key. A tie at the latest instant has no winner.
 type Omission = 'ambiguous'|'excluded'|'older'|'missing'|'zero'|'invalid'
-export function latestRates(spec:Latest,rates:DisplayRate[],rows:Reading[]) {
+function latestIndex(spec:Latest,rows:Reading[]) {
   if (new Set(rows.map(r=>r.id)).size!==rows.length) return null
   const winners=new Map<string,{at:number; id:string|null}>()
   const classified=rows.map(row=>{
@@ -595,6 +597,57 @@ export function latestRates(spec:Latest,rates:DisplayRate[],rows:Reading[]) {
     else if (winner.at===at) winner.id=null
     return {row,key}
   })
+  return {winners,classified}
+}
+
+// Order entities by their own creation time, not by the time we last read them.
+// A later missing metric must remain missing, even when an earlier sample has it.
+export function recentRecords(spec:Latest,rows:Reading[]) {
+  const history=spec.history
+  if (!history) return null
+  const index=latestIndex(spec,rows)
+  if (!index) return null
+  const groups=new Map<string,Reading[]>()
+  let unidentified=0,unresolved=0,outside=0
+  for (const {key,row,reason} of index.classified) {
+    if (key===undefined) {
+      if (reason==='ambiguous') unidentified++
+      continue
+    }
+    const list=groups.get(key) ?? []
+    list.push(row)
+    groups.set(key,list)
+  }
+  const entries=[]
+  for (const [key,list] of groups) {
+    const winner=index.winners.get(key)
+    const row=list.find(r=>r.id===winner?.id)
+    if (!winner || !row || !spec.states.includes(row.state)) {unresolved++;continue}
+    const created=instant(row.values[history.created.key])
+    const category=row.values[history.category.key]
+    const body=row.values[history.body.key]
+    if (created===null || typeof category!=='string' || history.category.fieldType.kind!=='choice' ||
+        !history.category.fieldType.options.includes(category) || typeof body!=='string' || !body.trim() ||
+        created>winner.at || list.some(r=>{
+          const t=r.values[history.created.key],c=r.values[history.category.key]
+          const at=instant(r.values[spec.at.key])
+          return (t!=null && instant(t)!==created) || (c!=null && c!==category) || at===null || at<created
+        })) {unresolved++;continue}
+    if (!history.include.includes(category)) {outside++;continue}
+    const counts=history.metrics.map(m=>{
+      const n=row.values[m.key]
+      return unsignedCount(n)?n:null
+    })
+    entries.push({key,id:row.id,created,category,body,at:winner.at,counts,samples:list.length})
+  }
+  entries.sort((a,b)=>b.created-a.created || (a.key<b.key?-1:1))
+  return {entries:entries.slice(0,history.limit),extra:Math.max(0,entries.length-history.limit),unidentified,unresolved,outside}
+}
+
+export function latestRates(spec:Latest,rates:DisplayRate[],rows:Reading[]) {
+  const index=latestIndex(spec,rows)
+  if (!index) return null
+  const {winners,classified}=index
   return rates.map(rate=>{
     let a=0n,b=0n,used=0
     const reasons=new Map<string,Omission|'used'>()
@@ -729,10 +782,22 @@ export function viewPresentation(view: Definition['views'][number], object: Obje
     let latest:Latest|undefined
     if (envelope.latest!==undefined) {
       const l=envelope.latest
-      entries(l,['label','by','at','states','where'])
+      entries(l,['label','by','at','states','where','history'])
       if (!rates || rates.some(r=>r.numerator.key===l.by || r.denominator.key===l.by)) throw Error()
       latest={label:label(l.label),by:visible(l.by,'text'),at:visible(l.at,'dateTime'),
         states:subset(l.states,object.states.map(s=>s.key)),where:choices(l.where)}
+      if (l.history!==undefined) {
+        const h=l.history
+        entries(h,['label','created','category','include','body','metrics','limit','offsetMinutes'])
+        const category=visible(h.category,'choice'),metrics=subset(h.metrics,view.columns)
+        const keys=[l.by,l.at,h.created,h.category,h.body,...metrics]
+        if (category.fieldType.kind!=='choice' || new Set(keys).size!==keys.length ||
+            !Number.isSafeInteger(h.limit) || h.limit<1 || metrics.length>8 ||
+            !Number.isInteger(h.offsetMinutes) || Math.abs(h.offsetMinutes)>840) throw Error()
+        latest.history={label:label(h.label),created:visible(h.created,'dateTime'),category,
+          include:subset(h.include,category.fieldType.options),body:visible(h.body,'text'),
+          metrics:metrics.map(m=>visible(m,'text')),limit:h.limit,offsetMinutes:h.offsetMinutes}
+      }
     }
     let matrix:Matrix|undefined
     if (envelope.matrix!==undefined) {

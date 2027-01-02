@@ -9,7 +9,7 @@ import { recordList, compareLists, linkedLists, studioViews, studioRecords, tran
 
 import { pairedResults } from './blueprint/pairing.ts'
 import { eventWindows } from './blueprint/windows.ts'
-import { referenceGroups } from './blueprint/client.ts'
+import { referenceGroups, recentRecords } from './blueprint/client.ts'
 
 function windowFixture(changes:Record<string,unknown>={}) {
   const field=(key:string,options?:string[]):Field=>({key,label:key,required:false,fieldType:options?
@@ -408,6 +408,55 @@ test('latest totals only bind visible, distinct keys, times, states and option v
 
 const countRow=(id:string,key:string,ref?:string,name?:string,logged='2027-01-01T00:00:00Z',state='new',team='a')=>
   ({id,state,values:{key,ref,name,logged,team}})
+
+function archiveFixture(patch:Record<string,unknown>={}) {
+  const item=listView().object
+  const fields:Field[]=[...item.fields,...['id','text'].map(key=>({key,label:key,required:true,fieldType:{kind:'text' as const}})),
+    ...['issued','read'].map(key=>({key,label:key,required:false,fieldType:{kind:'dateTime' as const}})),
+    {key:'class',label:'Class',required:false,fieldType:{kind:'choice',options:['alpha','beta','gamma']}}]
+  const object={...item,fields,states:[{key:'ok',terminal:true},{key:'blocked',terminal:true}]}
+  const columns=fields.map(f=>f.key).filter(k=>k!=='private')
+  const layout='root=Card(['+columns.map(k=>'Paragraph("'+k+'")').join(',')+'])'
+  const latest={label:'Totals',by:'id',at:'read',states:['ok'],where:{},history:{
+    label:'History',created:'issued',category:'class',include:['alpha','beta'],body:'text',
+    metrics:['ref','name'],limit:2,offsetMinutes:300,...patch}}
+  return viewPresentation({key:'test',object:item.key,columns,countByState:false,openUi:JSON.stringify({
+    layout,captions:{},latest,rates:[{label:'Ratio',numerator:'ref',denominator:'name',scale:1,digits:1}]
+  })},object,[])
+}
+
+test('history is opt-in and can only select approved columns, instants and distinct categories',()=>{
+  assert.equal(summaryFixture().latest?.history,undefined)
+  assert.equal(archiveFixture().latest?.history?.offsetMinutes,300)
+  for(const patch of [{category:'ref'},{include:[]},{include:['alpha','alpha']},{include:['missing']},
+    {offsetMinutes:845},{limit:0},{limit:2.5},{created:'read'},{body:'private'},{metrics:['private']},
+    {metrics:['text']},{metrics:['id']},{metrics:['ref','ref']},{url:'https://example.org'}]){
+    assert.deepEqual(archiveFixture(patch),{openUi:''})
+  }
+})
+
+test('history orders by creation, reads the latest sample and keeps missing counts separate from zero',()=>{
+  const spec=archiveFixture().latest!
+  const row=(id:string,key:string,day:number,at:number,value?:string,kind='alpha',state='ok')=>({
+    id,state,values:{id:key,class:kind,text:'Title '+id,ref:value,private:'never show',
+      issued:'2026-12-0'+day+'T00:00:00Z',read:'2027-01-0'+at+'T00:00:00Z'}})
+  const rows=[row('a','x',2,1,'4'),row('b','x',2,5,'0'),row('c','y',3,2,undefined,'beta'),
+    row('d','z',1,7,'2'),row('e','outside',5,8,'3','gamma')]
+  const report=recentRecords(spec,rows)!
+  assert.deepEqual(report.entries.map(e=>[e.id,e.samples,e.counts]),[['c',1,[null,null]],['b',2,['0',null]]])
+  assert.equal(report.extra,1)
+  assert.equal(report.outside,1)
+  assert.equal(JSON.stringify(report).includes('never show'),false)
+  assert.deepEqual(recentRecords(spec,[...rows].reverse()),report)
+  assert.equal(recentRecords(spec,[...rows,rows[0]]),null)
+  for(const bad of [row('t','x',2,5,'4'),row('t','x',3,6,'5'),row('t','x',2,6,'3','beta'),
+    row('t','x',2,6,'4','alpha','blocked'),row('t','x',2,6,'1',''),
+    {...rows[1],id:'t',values:{...rows[1].values,read:'bad'}}]){
+    const result=recentRecords(spec,[rows[0],rows[1],bad])!
+    assert.equal(result.unresolved,1)
+    assert.equal(result.entries.length,0)
+  }
+})
 
 test('latest totals weight counts once, independent of order, without reviving an older usable value',()=>{
   const {latest,rates}=summaryFixture()

@@ -16,7 +16,7 @@ import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, A
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
 import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord, timelinePoints, displayRate, comparedSource, latestRates } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field, ListRow } from './client'
-import { sameHandoff, matrixRows, referenceGroups } from './client'
+import { sameHandoff, matrixRows, referenceGroups, recentRecords } from './client'
 import { pairedResults } from './pairing'
 import { eventWindows } from './windows'
 
@@ -677,7 +677,9 @@ function LatestRates({view,t,locate}:RecordSummaryProps) {
     const field=view.columns.find(f=>f.key===k)!
     return field.label+' · '+values.map(v=>displayValue(view,field,v)).join(' / ')
   })
-  return <section className="desk-total" aria-label={spec.label}>
+  const history=spec.history,report=recentRecords(spec,readings)
+  const time=(stamp:number)=>new Date(stamp+(history?.offsetMinutes ?? 0)*60000).toISOString().slice(0,19).replace('T',' ')
+  return <><section className="desk-total" aria-label={spec.label}>
     <h3><Layers3 size={16}/>{spec.label}</h3>
     <small>{spec.by.label} · {t.totalLatest} {spec.at.label}</small>
     <dl className="desk-rates">{results.map(({rate,value,used,a,b})=>
@@ -702,6 +704,29 @@ function LatestRates({view,t,locate}:RecordSummaryProps) {
       </div>)}
     </details>
   </section>
+  {history && report && <section className="desk-total desk-recent" aria-label={history.label}>
+    <h3><HistoryIcon size={16}/>{history.label}</h3>
+    <small>{history.include.map(k=>displayValue(view,history.category,k)).join(' / ')} · {history.created.label} ↓
+      {' · UTC'}{history.offsetMinutes>=0?'+':''}{history.offsetMinutes/60} · {t.recentLimit} {history.limit}</small>
+    <div className="desk-coverage">
+      <span>{t.recentShown} {report.entries.length}</span>
+      {!!report.extra && <span>{t.recentMore} {report.extra}</span>}
+      {!!report.outside && <span>{t.totalOutside} {report.outside}</span>}
+      {!!report.unidentified && <span>{t.matrixUnmatched} {report.unidentified}</span>}
+      {!!report.unresolved && <span>{t.recentUnclear} {report.unresolved}</span>}
+    </div>
+    {report.entries.map(row=><div className="desk-recent-row" key={row.id}>
+      <div>
+        <button type="button" onClick={()=>locate(row.id)}>{row.key}<ArrowUpRight size={14}/></button>
+        <small>{displayValue(view,history.category,row.category)} · <time dateTime={new Date(row.created).toISOString()}>{time(row.created)}</time></small>
+        <p dir="auto">{row.body}</p>
+        <small>{t.recentSamples} {row.samples} · {spec.at.label} <time dateTime={new Date(row.at).toISOString()}>{time(row.at)}</time></small>
+      </div>
+      <dl>{history.metrics.map((field,i)=><div key={field.key}><dt>{field.label}</dt>
+        <dd>{row.counts[i] ?? '—'}</dd></div>)}</dl>
+    </div>)}
+  </section>}
+  </>
 }
 
 function RecordTimeline({view, values, fieldLink, t}: {

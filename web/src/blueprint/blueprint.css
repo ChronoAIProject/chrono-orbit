@@ -508,6 +508,15 @@
 .desk-total summary { cursor:pointer; font-size:14px; font-weight:550; }
 .desk-total-row { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); align-items:center; gap:8px; font-size:13px; padding:10px 0; border-top:1px solid var(--line); margin-top:10px; }
 .desk-total-row button { text-align:start; white-space:normal; min-width:0; }
+.desk-recent .desk-coverage { margin:12px 0; }
+.desk-recent .desk-coverage span { padding:3px 8px; background:var(--wash); border-radius:6px; }
+.desk-recent-row { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); gap:12px; align-items:center; border-top:1px solid var(--line); padding-block:14px 4px; }
+.desk-recent-row + .desk-recent-row { margin-top:12px; }
+.desk-recent-row button { max-width:100%; margin:0 10px 6px 0; text-align:start; white-space:normal; }
+.desk-recent-row p { white-space:pre-wrap; font-size:14px; line-height:1.55; margin:5px 0 8px; }
+.desk-recent-row dl { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,85px),1fr)); gap:10px; margin:0; }
+.desk-recent-row dt { color:var(--muted); font-size:12px; }
+.desk-recent-row dd { font-size:18px; font-variant-numeric:tabular-nums; margin:2px 0 0; font-weight:600; }
 .desk-periods { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,158px),1fr)); gap:8px; margin:12px 0; }
 .desk-periods>div { display:grid; align-content:start; padding:12px; gap:4px; border:1px solid var(--line); border-radius:10px; background:var(--wash); font-size:14px; }
 .desk-periods>div.is-complete { border-color:var(--accent); }
