@@ -20,7 +20,6 @@ pub(crate) mod skills;
 pub(crate) mod staffing;
 use launch::{
     FrozenPlan, Launch, LaunchInput, LaunchInstance, LaunchResource, LaunchState, LaunchStep,
-    LaunchTask,
 };
 mod dispatch;
 mod employee_keys;
@@ -90,7 +89,6 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
         LaunchInput,
         LaunchInstance,
         LaunchResource,
-        LaunchTask,
         LaunchState,
         LaunchStep,
         KeyAction,
@@ -387,7 +385,7 @@ async fn bound(
 }
 
 /// Every child resource must use the returned issuer and organization in its own database filter.
-// verus-boundary be9dab1cefa3994d107fdba0c1c7831350103f81414f46bd2181da73ead593ed Returns the member authorized by authorize_retained and discards the request-scoped client.
+// verus-boundary 3b634c9c91fc073e94d3afbfc94fe4d88f366355e06e715fd938834894532fb2 Use the current account and its bound organization for one member lookup.
 pub(crate) async fn authorize(
     app: &App,
     headers: &HeaderMap,
@@ -395,31 +393,14 @@ pub(crate) async fn authorize(
     organization: &str,
     action: CompanyAction,
 ) -> Result<CompanyMember> {
-    Ok(
-        authorize_retained(app, headers, method, organization, action)
-            .await?
-            .0,
-    )
-}
-
-/// Keep this request's authenticated client for a final membership read.
-// verus-boundary 6f2fa9d6ef62e4c2cecee5f35679f2f55c84520c75585e946dbe30c5acfc2f76 Uses bound once for the requested action and returns its authenticated account and matching tenant member.
-pub(crate) async fn authorize_retained(
-    app: &App,
-    headers: &HeaderMap,
-    method: &Method,
-    organization: &str,
-    action: CompanyAction,
-) -> Result<(CompanyMember, CompanyAccount)> {
     let (account, role, company) = bound(app, headers, method, organization, action).await?;
-    let member = CompanyMember {
-        issuer: account.issuer.clone(),
+    Ok(CompanyMember {
+        issuer: account.issuer,
         organization_id: organization.to_owned(),
-        subject: account.subject.clone(),
+        subject: account.subject,
         role,
         company,
-    };
-    Ok((member, account))
+    })
 }
 
 /// Read one bound company. Proxy calls require matching personal account:read delegation.
@@ -625,49 +606,4 @@ pub(crate) async fn responsibility_context(
         facts.present = present;
     }
     Ok((member, facts))
-}
-
-/// The incoming identity or delegation is consumed once. Each company still needs a live role and binding.
-// verus-boundary 4b89e3383d72dc99a156894ab65b7403d42fcf4de28c10710f2ec84d03a76c2d Validates the two canonical UUIDs with company_pair and consumes only one incoming account proof.
-pub(crate) async fn authorize_pair(
-    app: &App,
-    headers: &HeaderMap,
-    method: &Method,
-    first: &str,
-    second: &str,
-) -> Result<(CompanyMember, CompanyMember)> {
-    if !company_policy::company_pair(
-        canonical_uuid(first.as_bytes()),
-        canonical_uuid(second.as_bytes()),
-        first == second,
-    ) {
-        return Err(MISSING);
-    }
-    let account = CompanyAccount::authenticate(app, headers, method).await?;
-    let first_member = report_member(app, &account, first).await?;
-    let second_member = report_member(app, &account, second).await?;
-    Ok((first_member, second_member))
-}
-
-// verus-boundary b702578fdf822e578c44e35e84b0a9bacceaf50f2a8fe89e8dfecda092aa9cec Binds one live account.role and allowed result to the matching tenant record using the verified issuer.
-async fn report_member(app: &App, account: &CompanyAccount, org: &str) -> Result<CompanyMember> {
-    let role = account.role(org).await?;
-    if !company_policy::allowed(
-        CompanyAction::Read,
-        role == "admin",
-        role == "member",
-        role == "viewer",
-    ) {
-        return Err(MISSING);
-    }
-    let record = read(app, &tenant(&account.issuer, org))
-        .await?
-        .ok_or(MISSING)?;
-    Ok(CompanyMember {
-        issuer: account.issuer.clone(),
-        organization_id: org.to_owned(),
-        subject: account.subject.clone(),
-        role,
-        company: record.company(),
-    })
 }

@@ -154,6 +154,8 @@ pub(crate) struct DispatchTarget {
     pub(crate) revision: i64,
     pub(crate) leader_id: String,
     pub(crate) routing: String,
+    #[serde(skip)]
+    pub(super) agents: BTreeMap<String, String>,
 }
 
 // verus-boundary 761139e5f9a40aababd4966d76768440c286b806807a3e6f794b83c9ea0ddc63 Encode the department's tenant-scoped MongoDB key in the same order for reads and writes.
@@ -165,7 +167,7 @@ fn journal_id(issuer: &str, org: &str, workspace: &str, node: &str) -> Document 
 }
 
 impl DispatchTarget {
-    // verus-boundary 4fee9ed0fcffbbb4d779058921ead00e79257314fba0a8e6d1749159f3169ce9 After remote authorization, bind the observed Guild revision to the latest local mapping and effective chart via send_current, then reread restrictions on exactly those agents.
+    // verus-boundary 74f49ab125e710b177615b55b453150425fef66eada6670e5131318690e925b5 After remote authorization, bind the observed Guild revision to the latest local mapping and effective chart via send_current, then reread restrictions on exactly those agents.
     pub(super) async fn confirm_send(
         &self,
         app: &App,
@@ -197,7 +199,14 @@ impl DispatchTarget {
             last.department.as_ref() == Some(&self.department_id),
             self.revision,
             last.revision,
-            saved.leader.id == self.leader_id
+            last.input.mapping.as_ref().is_some_and(|m| {
+                m.parties
+                    .iter()
+                    .filter(|p| valid(&p.id, "agt_"))
+                    .map(|p| (p.node.clone(), p.id.clone()))
+                    .collect::<BTreeMap<_, _>>()
+                    == self.agents
+            }) && saved.leader.id == self.leader_id
                 && saved.routing == self.routing
                 && matches!(projected, Ok(Some(ref d)) if *d == saved),
         ) {
@@ -824,7 +833,7 @@ pub(crate) async fn dispatch_target(
     Ok(target)
 }
 
-// verus-boundary b75f319d8fe3d81f7f5c58caa7f8fe072c367e70b13c379d82c7e6f42efb5e3a Reuse the same live target proof for staffing, with the actual eligible worker IDs distinct from the leader.
+// verus-boundary 1962b631ef31730e80d7651f731e6432e314a56236d366fd6a0bf328f2dbef66 Reuse the same live target proof for staffing, with the actual eligible worker IDs distinct from the leader.
 pub(super) async fn staffing_roster(
     app: &App,
     account: &CompanyAccount,
@@ -861,6 +870,14 @@ pub(super) async fn staffing_roster(
             revision: v.revision,
             leader_id,
             routing: v.routing.ok_or(CHANGED)?,
+            agents: v
+                .mapping
+                .ok_or(CHANGED)?
+                .parties
+                .into_iter()
+                .filter(|p| valid(&p.id, "agt_"))
+                .map(|p| (p.node, p.id))
+                .collect(),
         },
         workers,
     ))

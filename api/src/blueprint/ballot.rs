@@ -264,7 +264,7 @@ impl Motion {
 }
 
 impl Governance {
-    // verus-boundary e663eb339f5945a17d6e5d3110c241d94dcf5e5efd210d1d13cb0b70a0b37d3c Resolves the effective articles and freezes the exact voter record after constitution_authority and notice_period.
+    // verus-boundary 7d46be74768eb33bf375c32c9f69d08bef795a52d53a3b00539746b533766dbb Resolves the effective articles and freezes the exact voter record after constitution_authority and notice_period.
     pub(super) fn convene(
         &self,
         action: GovernanceAction,
@@ -348,13 +348,26 @@ impl Governance {
             if !document.holdings.iter().any(|h| h.subject == actor) {
                 return Err(denied());
             }
+            // No authority has been delegated before founding. Each initial
+            // holder consents in person. The submitted charter sets the count window.
+            let assembly = document
+                .article("amend")
+                .and_then(|a| a.assembly.as_ref())
+                .ok_or_else(denied)?;
+            let count_window_seconds = document
+                .assemblies
+                .iter()
+                .find(|b| b.key == *assembly)
+                .ok_or_else(denied)?
+                .procedure
+                .count_window_seconds;
             let p = Procedure {
                 weighted: false,
                 numerator: 1,
                 denominator: 1,
                 quorum: document.holdings.len() as u32,
                 notice_seconds: 0,
-                count_window_seconds: 86400,
+                count_window_seconds,
                 written: true,
                 proxy: false,
                 veto_class: None,

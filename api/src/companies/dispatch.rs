@@ -112,7 +112,29 @@ fn fingerprint(value: &[u8]) -> String {
 }
 
 impl Intent {
-    // verus-boundary 58b8d0e64cfa63f89b9b8cccbfe9b5121755c89db08c2e5c3537f74b1e965ea9 Builds a backlog item from the immutable step and a live department mapping. Only Guild can accept, assign and review the work.
+    // verus-boundary 1ae563e4df991b623f113feb306fd8baa1da36a4bfbd4238984bd2b75053c308 Resolve selected local nodes only in the verified live department. A partial, unknown or conflicting pair cannot fall back to the group.
+    fn assignment(job: &Dispatch, target: &departments::DispatchTarget) -> Result<(Value, Value)> {
+        match (&job.assignee_node, &job.reviewer_node) {
+            (None, None) => Ok((
+                json!({"type":"department","id":target.department_id}),
+                json!({"type":"leader"}),
+            )),
+            (Some(a), Some(r)) => {
+                let worker = target.agents.get(a).ok_or(CHANGED)?;
+                let reviewer = target.agents.get(r).ok_or(CHANGED)?;
+                if worker == reviewer {
+                    return Err(CHANGED);
+                }
+                Ok((
+                    json!({"type":"agent","id":worker}),
+                    json!({"type":"reviewer","reviewer":{"type":"agent","id":reviewer}}),
+                ))
+            }
+            _ => Err(CHANGED),
+        }
+    }
+
+    // verus-boundary 16059f5fe5bc01285442a6530de771612eb5a5beffd28bc29579a8d99a630964 Builds a backlog item from the immutable step and a live department mapping. Only Guild can accept, assign and review the work.
     fn new(
         org: &str,
         job: Dispatch,
@@ -126,12 +148,13 @@ impl Intent {
         }
         let tag =
             fingerprint(&serde_json::to_vec(&(&input.issuer, org, &job.key)).map_err(|_| UNKNOWN)?);
+        let (assignee, review) = Self::assignment(&job, &target)?;
         let mut body = json!({
             "title":format!("{} · {}",job.step,job.run),
             "goal": job.goal, "acceptance_criteria":[job.acceptance],
             "department_id":target.department_id,
-            "assignee":{"type":"department","id":target.department_id},
-            "blocked_by":job.blockers, "review":{"type":"leader"}, "start":false,
+            "assignee":assignee,
+            "blocked_by":job.blockers, "review":review, "start":false,
             "input":{"fields":job.values,"step":job.step,"version":job.version,"attempt":job.attempt},
             "extensions":{"orbit.chronoai.dev/dispatch":tag}
         });
@@ -174,7 +197,7 @@ impl Intent {
         })
     }
 
-    // verus-boundary cad0f8e1f1fb91b100132c6053a4d8d9fa819c513a378da5ca101d185045f257 Match the immutable input, workspace and original mapping before passing evidence to linked.
+    // verus-boundary f66e7e139923ac2a9f679f09966519877fe92f6311abd5ccca4ccfb7e61c5ad5 Match the immutable input, workspace and original mapping before passing evidence to linked.
     fn check(&self, item: &Value) -> Result<()> {
         let original: Value = serde_json::from_str(&self.body).map_err(|_| UNKNOWN)?;
         let v = &self.view;
@@ -187,7 +210,9 @@ impl Intent {
                 && ["input", "goal", "acceptance_criteria"]
                     .iter()
                     .all(|k| item[*k] == original[*k]),
-            item["review"] == original["review"],
+            item["review"] == original["review"]
+                && ((item["status"] != "backlog" && self.job.assignee_node.is_none())
+                    || item["assignee"] == original["assignee"]),
             item["parent_id"] == original["parent_id"],
             (
                 item["revision"].as_i64().unwrap_or_default(),
@@ -262,7 +287,7 @@ fn order_runs(item: &Value, runs: &mut [Value]) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary a7624f0933924454f44888efbc5fa4830fd11d2fc6e2b0d8105a532c5cfcfdb6 Apply completed to the latest claim in fence order. The flow and the delivery reader require the same complete independent review chain.
+// verus-boundary 896a25ebe298cd6bf2e55bb27859e08fadb61857cdf84ee3caab281fd00c577b Apply completed to the latest claim in fence order. The flow and the delivery reader require the same complete independent review chain.
 fn approved(
     item: &Value,
     runs: &[Value],
@@ -271,13 +296,27 @@ fn approved(
     let run = runs.last().ok_or(UNKNOWN)?;
     let versions = submissions(item, runs, asks)?;
     let last = versions.last().ok_or(UNKNOWN)?;
+    let review = &item["review"];
+    let assigned = match review["type"].as_str() {
+        Some("leader") => true,
+        Some("reviewer") => {
+            review["reviewer"]["type"] == "agent"
+                && item["assignee"]["type"] == "agent"
+                && runs.iter().all(|r| r["holder"] == item["assignee"])
+                && asks
+                    .iter()
+                    .filter(|a| a["body"]["kind"] == "review")
+                    .all(|a| a["answered_by"] == review["reviewer"])
+        }
+        _ => false,
+    };
     if !policy::completed(
         run["state"] == "submitted" && run["id"] == last.run,
         run["result"] == item["result"],
         last.verdict == "approve",
         last.reviewer != last.holder,
         !last.summary.trim().is_empty(),
-        item["status"] == "completed" && item["review"]["type"] == "leader",
+        item["status"] == "completed" && assigned,
     ) {
         return Err(UNKNOWN);
     }
@@ -564,7 +603,7 @@ async fn target(
 #[utoipa::path(put,path="/api/v1/companies/{organization}/dispatches",operation_id="syncCompanyDispatch",
     security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String, Path)),request_body=DispatchCommand,
     responses((status=200,body=DispatchTicket),(status=400,description="Invalid request"),(status=401,description="Sign in"),(status=403,description="Personal administrator required"),(status=404,description="Unavailable"),(status=409,description="The step or assignment changed"),(status=503,description="Unconfirmed. Read the original ticket.")))]
-// verus-boundary 0e064ced2bc6a270a38e964bfd022bb58bb2415786a6f2a3177d56a834e6d784 Authenticate once. Resolve the live target after the last Guild read before sending. Use immutable creation bytes, bounded replay and Guild terminal evidence.
+// verus-boundary 86e1cbc159e0fbd40fa1ef41be2ccd6bf2c3977866d2908200f016b82d712f49 Authenticate once. Resolve the live target after the last Guild read before sending. Use immutable creation bytes, bounded replay and Guild terminal evidence.
 pub(super) async fn sync(
     State(app): State<App>,
     headers: HeaderMap,
@@ -633,7 +672,11 @@ pub(super) async fn sync(
     };
     let assignment = if row.view.ticket.is_none() || starting.is_some() {
         let resolved = target(&app, &member, &account, &cmd, &row.job).await?;
-        if resolved.department_id != row.view.department_id
+        let original: Value = serde_json::from_str(&row.body).map_err(|_| UNKNOWN)?;
+        let (assignee, review) = Intent::assignment(&row.job, &resolved)?;
+        if assignee != original["assignee"]
+            || review != original["review"]
+            || resolved.department_id != row.view.department_id
             || resolved.revision != row.view.department_revision
             || resolved.leader_id != row.view.leader_id
             || resolved.routing != row.view.routing
@@ -675,8 +718,8 @@ pub(super) async fn sync(
     if let Some((path, item)) = starting {
         if item["status"] == "backlog" {
             let rev = item["revision"].as_i64().ok_or(UNKNOWN)?;
-            let assigned =
-                item["assignee"] == json!({"type":"department","id":row.view.department_id});
+            let assigned = item["assignee"]
+                == Intent::assignment(&row.job, assignment.as_ref().ok_or(CHANGED)?)?.0;
             if !policy::may_start(
                 item["status"] == "backlog",
                 assigned,

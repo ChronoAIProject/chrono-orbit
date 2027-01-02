@@ -628,6 +628,8 @@ async fn nyxid_catalog_and_router_expose_the_same_protected_blueprint_operations
         "RegulatedStep",
         "ServiceEvent",
         "RegulatedEvent",
+        "Inheritance",
+        "Succession",
     ] {
         assert!(
             spec["components"]["schemas"].get(schema).is_none(),
@@ -669,6 +671,7 @@ async fn nyxid_catalog_and_router_expose_the_same_protected_blueprint_operations
         ("/reporting", "post"),
         ("/reporting/preview", "post"),
         ("/reporting/consolidation", "get"),
+        ("/lifecycle/relationship", "get"),
     ] {
         let template = format!("{root}{tail}");
         assert!(
@@ -695,7 +698,6 @@ async fn nyxid_catalog_and_router_expose_the_same_protected_blueprint_operations
         ("/preview", "post", "previewOrbitBlueprint"),
         ("/flows/preview", "post", "previewOrbitFlow"),
         ("/lifecycle", "get", "getOrbitLifecycle"),
-        ("/lifecycle/relationship", "get", "getOrbitRelationship"),
         ("/lifecycle", "post", "commitOrbitLifecycle"),
         ("/controls", "get", "getOrbitControls"),
         ("/controls", "post", "commitOrbitControls"),

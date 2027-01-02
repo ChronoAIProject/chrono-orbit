@@ -826,16 +826,9 @@ pub fn effect_fence(
     actor && token && current == generation && now < until && open
 }
 
-#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (held && current && !armed && (first || (dedup && checked_absent)))))]
-pub fn effect_send(
-    held: bool,
-    current: bool,
-    armed: bool,
-    first: bool,
-    dedup: bool,
-    checked_absent: bool,
-) -> bool {
-    held && current && !armed && (first || (dedup && checked_absent))
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (held && current && !armed && dedup)))]
+pub fn effect_send(held: bool, current: bool, armed: bool, dedup: bool) -> bool {
+    held && current && !armed && dedup
 }
 
 #[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (actor && confirmed && fresh && reason)))]
@@ -889,9 +882,9 @@ pub fn local_delivery_transaction(original: bool, topology: Option<bool>) -> Opt
     }
 }
 
-#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (same && armed && within && (blind || current))))]
-pub fn delivery_ready(same: bool, armed: bool, within: bool, blind: bool, current: bool) -> bool {
-    same && armed && within && (blind || current)
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (same && armed && within && current)))]
+pub fn delivery_ready(same: bool, armed: bool, within: bool, current: bool) -> bool {
+    same && armed && within && current
 }
 
 #[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (needed && covered && independent && !halted)))]
@@ -1308,7 +1301,7 @@ pub fn inventory_observed(observed: i64, expected: i64) -> bool {
 pub fn temporary_key_removed(count: u64) -> bool {
     count == 1
 }
-#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (selected && same && passed && active && executor && unused && scope)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (selected && same && passed && active && executor && unused)))]
 pub fn exit_mandate(
     selected: bool,
     same: bool,
@@ -1316,32 +1309,8 @@ pub fn exit_mandate(
     active: bool,
     executor: bool,
     unused: bool,
-    scope: bool,
 ) -> bool {
-    selected && same && passed && active && executor && unused && scope
-}
-#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (peer && from && to && permit && at<until && until<=253402300799)))]
-pub fn succession_scope(
-    peer: bool,
-    from: bool,
-    to: bool,
-    permit: bool,
-    at: u64,
-    until: u64,
-) -> bool {
-    peer && from && to && permit && at < until && until <= 253402300799
-}
-#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (access && peer && same && both && open && at<expiry)))]
-pub fn succession_match(
-    access: bool,
-    peer: bool,
-    same: bool,
-    both: bool,
-    open: bool,
-    expiry: u64,
-    at: u64,
-) -> bool {
-    access && peer && same && both && open && at < expiry
+    selected && same && passed && active && executor && unused
 }
 #[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (winding && named && source && unique && since>0 && since<=at && since<=due && due<=253402300799)))]
 pub fn exit_entry(
@@ -1373,16 +1342,16 @@ pub fn exit_clear(
 ) -> bool {
     winding && distinct && pending && reference && retention == kept
 }
-#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (winding && independent && all_classes && clean && resolved && steward)))]
+#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (winding && independent && retention_declared && clean && resolved && steward)))]
 pub fn exit_complete(
     winding: bool,
     independent: bool,
-    all_classes: bool,
+    retention_declared: bool,
     clean: bool,
     resolved: bool,
     steward: bool,
 ) -> bool {
-    winding && independent && all_classes && clean && resolved && steward
+    winding && independent && retention_declared && clean && resolved && steward
 }
 #[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == ((open && pause) || (paused && resume) || ((open || paused) && wind))))]
 pub fn operating_change(open: bool, paused: bool, pause: bool, resume: bool, wind: bool) -> bool {
@@ -1395,20 +1364,6 @@ pub fn skip_slot(stopped: bool, selected: bool, due: u64, now: u64) -> bool {
 #[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (!departed || assigned || waiting)))]
 pub fn departure_pending(departed: bool, assigned: bool, waiting: bool) -> bool {
     !departed || assigned || waiting
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (!reserved_value && !reserved_fact)))]
-pub fn active_input(reserved_value: bool, reserved_fact: bool) -> bool {
-    !reserved_value && !reserved_fact
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(pending => ensures pending == (unverified || unfinished)))]
-pub fn legacy_hold(unverified: bool, unfinished: bool) -> bool {
-    unverified || unfinished
-}
-#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (local && !pending)))]
-pub fn local_effect_allowed(local: bool, pending: bool) -> bool {
-    local && !pending
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (

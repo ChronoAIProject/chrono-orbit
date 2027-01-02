@@ -37,7 +37,7 @@ mod timers;
 mod upgrade;
 mod work;
 use work::*;
-pub(crate) use work::{ObservedDispatch, ReviewedWork};
+pub(crate) use work::{reviewed_output, ObservedDispatch, ReviewedWork};
 mod workspace;
 use upgrade::*;
 #[cfg(test)]
@@ -125,7 +125,7 @@ impl IntoResponse for Failure {
     }
 }
 
-// verus-boundary bbac2d4665461ebff46fc40cae293804e1f21fe2875ebff6bf0aac8e1fc8a968 mechanical: mounts the blueprint Axum operations with their request body limit.
+// verus-boundary 3a1058ce92eb63bc8704b08af9dfa414e76ba5965a529b39868bbf17d1e062d6 mechanical: mounts the blueprint Axum operations with their request body limit.
 pub fn routes() -> Router<App> {
     Router::new()
         .route(
@@ -143,10 +143,6 @@ pub fn routes() -> Router<App> {
         .route(
             "/api/v1/companies/{organization}/blueprint/lifecycle",
             get(lifecycle_read).post(lifecycle_write),
-        )
-        .route(
-            "/api/v1/companies/{organization}/blueprint/lifecycle/relationship",
-            get(relationship),
         )
         .route(
             "/api/v1/companies/{organization}/blueprint/preview",
@@ -421,9 +417,9 @@ async fn preview_upgrade(
 }
 
 #[derive(OpenApi)]
-#[openapi(paths(read,relationship,lifecycle_read,lifecycle_write,control_read,control_write,governance_read,governance_write, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
+#[openapi(paths(read,lifecycle_read,lifecycle_write,control_read,control_write,governance_read,governance_write, commit, receipt, preview, plan_work,preview_flow,preview_upgrade), components(schemas(
     TemplateAction,TemplateBook,Origin,Retirement,UpgradePlan,Choice,Disposition,Phase,UpgradeJob,UpgradeReport,Difference,MemberRow,UpgradeProblem,
-    LifecycleCommand,LifecycleView,LifecycleAction,OperatingMode,CompanyDirective,Succession,ExitItem,ExitClass,StateRecord,Inheritance,ExitBlocker,
+    LifecycleCommand,LifecycleView,LifecycleAction,OperatingMode,CompanyDirective,ExitItem,StateRecord,ExitBlocker,
     ControlPlan,DutyChoice,DutyRule,DutyGrant,DutyRole,DutyNeed,DutyFacts,BusinessObject,ControlAction,ControlCommand,ControlView,DutyCase,DutyStep,DispositionStage,ControlBook,StopTarget,StopOrder,Emergency,Recovery,Exposure,
     Level,Limit,BallotChoice,Holding,Assembly,Procedure,Article,Charter,Governance,Edition,Motion,Elector,ProxyVote,Ballot,Count,Minute,Resolution,ExecutionTask,Proposal,GovernanceAction,GovernanceCommand,GovernanceView,
     EffectRequest,EffectFunding,EffectPhase,Provider,EffectStep,EffectIntent,Attempt,EffectProof,

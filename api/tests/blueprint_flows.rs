@@ -1189,6 +1189,92 @@ fn observed_work(job: Dispatch, answer: Value) -> ObservedDispatch {
     }
 }
 
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn reviewed_output_requires_the_original_workspace_and_unique_approved_run() {
+    use mongodb::bson::{self, doc};
+    let db = crate::store::Store::new(&crate::Settings::from([
+        (
+            "MONGODB_URI".into(),
+            std::env::var("TEST_MONGODB_URI").unwrap(),
+        ),
+        (
+            "MONGODB_DATABASE".into(),
+            format!("reviewed_{}", instance_id()),
+        ),
+    ]))
+    .await
+    .unwrap();
+    let (mut w, change, answer) = work_case(false);
+    let manual = w.instances[0].id.clone();
+    work_change(&mut w, change).unwrap();
+    let job = w
+        .scoped_dispatch("owner", &w.workflows.runs[0], 0)
+        .unwrap()
+        .unwrap();
+    let mut observed = observed_work(job, answer.clone());
+    let ws = "wsp_01j00000000000000000000000";
+    observed.report.evidence = observed
+        .report
+        .evidence
+        .replace(":wsp:", &format!(":{ws}:"));
+    let review = observed.reviewed.as_mut().unwrap();
+    review.holder = "agt_01j00000000000000000000005".into();
+    review.reviewer = "agt_01j00000000000000000000006".into();
+    w.record_guild("owner", true, observed, 0).unwrap();
+    let id = w.workflows.runs[0]
+        .work
+        .as_ref()
+        .unwrap()
+        .artifact
+        .as_ref()
+        .unwrap()
+        .id
+        .clone();
+    let key = doc! {"issuer":"issuer","organization":"company"};
+    let table = db.durable_collection("orbitBlueprints");
+    let mut row = bson::serialize_to_document(&w).unwrap();
+    row.insert("_id", &key);
+    table.insert_one(row).await.unwrap();
+    let (artifact, values) = reviewed_output(&db, "issuer", "company", "owner", ws, 5, &id)
+        .await
+        .unwrap();
+    assert_eq!(artifact.id, id);
+    assert_eq!(values["body"], answer["values"]["body"]);
+    for (org, author, workspace, version, evidence) in [
+        ("other", "owner", ws, 5, &id),
+        ("company", "other", ws, 5, &id),
+        ("company", "owner", "wsp_01j00000000000000000000001", 5, &id),
+        ("company", "owner", ws, 6, &id),
+        ("company", "owner", ws, 5, &manual),
+    ] {
+        assert!(
+            reviewed_output(&db, "issuer", org, author, workspace, version, evidence)
+                .await
+                .is_err()
+        );
+    }
+    for (i, mut invalid) in [w.clone(), w.clone()].into_iter().enumerate() {
+        if i == 0 {
+            invalid.workflows.runs[0].reports.clear();
+        } else {
+            invalid.outputs.push(w.outputs[0].clone());
+        }
+        table
+            .replace_one(
+                doc! {"_id":&key},
+                bson::serialize_to_document(&invalid).unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            reviewed_output(&db, "issuer", "company", "owner", ws, 5, &id)
+                .await
+                .is_err()
+        );
+    }
+    db.db.drop().await.unwrap();
+}
 #[test]
 fn work_uses_only_selected_source_and_requires_the_matching_approved_artifact() {
     for money in [false, true] {
@@ -1346,56 +1432,24 @@ fn work_uses_only_selected_source_and_requires_the_matching_approved_artifact() 
 }
 
 #[test]
-fn retired_service_inputs_cannot_start_or_wake_and_disappear_from_snapshots() {
-    let mut workspace = Workspace::default();
-    let mut schema = graph(9);
-    schema["fields"] = json!(["service_case"]);
-    assert!(apply(
-        &mut workspace,
-        "designer",
-        json!({"kind":"save","graph":schema})
-    )
-    .is_err());
-    let version = publish(&mut workspace, graph(9), None);
-    for field in ["values", "facts"] {
-        let mut data = input(20);
-        data[field]["service_case"] = json!("retired");
-        let before = serde_json::to_value(&workspace).unwrap();
-        let command =
-            json!({"kind":"start","trigger":"manual","version":version,"key":"new","input":data});
-        assert!(apply(&mut workspace, "designer", command).is_err());
-        assert_eq!(before, serde_json::to_value(&workspace).unwrap());
+fn field_names_do_not_select_a_private_workflow() {
+    for name in ["service_case", "brief", "ticket_id"] {
+        let mut form = graph(9);
+        form["fields"] = json!([name]);
+        let graph: FlowGraph = serde_json::from_value(form).unwrap();
+        let mut data: FlowInput = serde_json::from_value(input(20)).unwrap();
+        data.values.clear();
+        assert!(!graph.accepts(&data));
+        data.values.insert(name.into(), "data".into());
+        assert!(graph.accepts(&data));
+        data.facts.insert(name.into(), None);
+        assert!(!graph.accepts(&data));
     }
-    start(&mut workspace, version, "permitted");
-    let book = &mut workspace.workflows;
-    assert!(book.runs[0]
-        .dispatch(&book.versions, crate::identity::now())
-        .unwrap()
-        .is_some());
-    book.runs[0].input.facts.insert("service_case".into(), None);
-    assert!(book.runs[0]
-        .dispatch(&book.versions, crate::identity::now())
-        .unwrap()
-        .is_none());
-    book.schedules.push(serde_json::from_value(json!({"version":version,"flow":"article","author":"designer",
-        "calendar":{"zone":"UTC","first":"2027-01-01","days":1,"hour":0,"minute":0},
-        "slots":[200],"consumed":0,"paused":false,"input":{"amountMinor":10,"values":{"service_case":"hidden"}}})).unwrap());
-    // A separate in-flight deadline remains visible until storage archives the run.
-    assert_eq!(book.next_due(), book.runs[0].deadline);
-    assert!(book.next_due().is_some_and(|due| due > 200));
-    book.runs[0].archived = true;
-    assert_eq!(book.next_due(), None);
-    assert!(workspace.fire_once(workspace.revision, 200, 201).is_err());
-    assert_eq!(workspace.workflows.schedules[0].consumed, 0);
-    assert_eq!(
-        serde_json::to_value(workspace.snapshot("designer")).unwrap()["workflows"]["schedules"],
-        json!([])
-    );
 }
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn archived_links_block_old_work_and_survive_unrelated_commits_without_reinterpretation() {
+async fn unknown_documents_cannot_run_or_be_overwritten() {
     use mongodb::bson::{self, doc, oid::ObjectId};
     let db = crate::store::Store::new(&crate::Settings::from([
         (
@@ -1445,41 +1499,30 @@ async fn archived_links_block_old_work_and_survive_unrelated_commits_without_rei
         .unwrap()
         .insert("desk", desk.clone());
     row.extend(old.clone());
-    store.insert_one(row).await.unwrap();
-    let saved = ledger.load().await.unwrap();
-    assert!(saved.archive.pending());
-    assert!(saved.work("designer", 1).is_err());
-    for (i, run) in saved.workflows.runs.iter().enumerate() {
-        assert_eq!(run.archived, i < 4);
-        assert_eq!(
-            run.dispatch(&saved.workflows.versions, crate::identity::now())
-                .unwrap()
-                .is_some(),
-            i == 4
-        );
-    }
-    let view = serde_json::to_value(saved.snapshot("designer")).unwrap();
-    assert_eq!(view["workflows"]["runs"].as_array().unwrap().len(), 1);
-    assert_eq!(view["workflows"]["runs"][0]["id"], runs[4]);
-    assert!(view["workflows"].get("desk").is_none());
-    let command=serde_json::from_value(json!({"expectedRevision":w.revision,"change":{"kind":"draft","definition":tests::graph()}})).unwrap();
-    ledger.commit("independent", command).await.unwrap();
-    let after = store
-        .find_one(doc! {"_id":ledger.tenant()})
-        .await
-        .unwrap()
-        .unwrap();
-    for (key, value) in old {
-        assert_eq!(after.get(&key), Some(&value), "{key}");
-        assert!(view.get(&key).is_none());
-    }
-    assert_eq!(
-        after
-            .get_document("workflows")
+    let command = || {
+        serde_json::from_value(json!({"expectedRevision":w.revision,"change":{"kind":"draft","definition":tests::graph()}})).unwrap()
+    };
+    let mut previous = bson::serialize_to_document(&w).unwrap();
+    previous.insert("_id", ledger.tenant());
+    let old_receipts = previous.remove("receipts").unwrap();
+    previous.insert("operationsV2", old_receipts);
+    for document in [row, previous] {
+        store.insert_one(&document).await.unwrap();
+        assert!(matches!(ledger.load().await, Err(Failure::Unavailable)));
+        assert!(matches!(
+            ledger.commit("independent", command()).await,
+            Err(Failure::Unavailable)
+        ));
+        let after = store
+            .find_one(doc! {"_id":ledger.tenant()})
+            .await
             .unwrap()
-            .get_document("desk")
-            .unwrap(),
-        &desk
-    );
+            .unwrap();
+        assert_eq!(after, document);
+        store
+            .delete_one(doc! {"_id":ledger.tenant()})
+            .await
+            .unwrap();
+    }
     db.db.drop().await.unwrap();
 }

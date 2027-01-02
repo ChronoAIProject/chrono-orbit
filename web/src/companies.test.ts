@@ -4,7 +4,7 @@ import { getMemory, readMemoryRevision, updateMemory } from './memory.ts'
 import { handover, inventory, scheduleSummary } from './duty.ts'
 import zhCompanies from './messages/zh/companies.json' with { type: 'json' }
 import enCompanies from './messages/en/companies.json' with { type: 'json' }
-import { staffing, staffingRoute, readChecks, parsePairs, trialSamples } from './staffing.ts'
+import { staffing, staffingRoute, parsePairs } from './staffing.ts'
 import { department, assignments, departmentRoster } from './departments.ts'
 import { dispatches, readDelivery, submissionCost, submissionTokens } from './dispatch.ts'
 import { changeKey, employeeKey, keyRequest, parseAccess, pendingEmployeeKey } from './employeeKeys.ts'
@@ -304,7 +304,7 @@ test('Guild lookup, sync and action checks reject cross-tenant or stale evidence
 
 const launchInput = { issuer, subject, requestId, period: 202701, budgetRevision: 3, blueprintVersion: 2 }
 const frozen = { organizationId: a, input: launchInput, workspaceName: 'Northwind', externalId: 'orbit-' + a + '-' + requestId,
-  keyPrefix: 'ORBD695B67', workspaceId: null, sent: false, revision: 1, state: 'draft', firstTask: null,
+  keyPrefix: 'ORBD695B67', workspaceId: null, sent: false, revision: 1, state: 'draft',
   steps: [{ stage: 'frozen', state: 'draft', at: 1780000000 }], instances: [],
   plan: { namespace: 'fixed', resources: [{ key: 'review', label: 'Review', initial: 'waiting', transitions: ['run'] }],
     currency: 'USD', companyLimit: 9000, available: 7000 } }
@@ -415,23 +415,15 @@ test('staff decisions use a fixed workspace, request, revision and exact scope',
       Response.json(init.method === 'PUT' ? snapshot.history[0].receipt : { ...snapshot, ...bad })), /staffing_unconfirmed/)
   }
   const select = { position: 'role+one', scope: 'edit&read' }
-  const route = { ...snapshot, ...select, handler: null, agents: [employee.agentId], state: 'ready' }
+  const route = { ...snapshot, ...select, agents: [employee.agentId], state: 'ready' }
   await staffingRoute(data, ws, signal, select, async url => {
     assert.equal(url, root + '/route?position=role%2Bone&scope=edit%26read')
     return Response.json(route)
   })
   await assert.rejects(staffingRoute(data, ws, signal, select, async () => Response.json({ ...route, scope: 'other' })), /staffing_unconfirmed/)
   const waiting = { ...route, agents: [], state: 'waiting' }
-  await assert.rejects(staffingRoute(data, ws, signal, select, async () => Response.json(waiting)), /staffing_unconfirmed/)
-  await staffingRoute(data, ws, signal, select, async () => Response.json({ ...waiting, handler: 'organizationAdmin' }))
-  const questions = new FormData()
-  questions.append('prompt','Find the source')
-  questions.append('expected','A')
-  questions.append('prompt','Which revision?')
-  assert.throws(() => readChecks(questions), /invalid_staffing/)
-  questions.append('expected',' v2 ')
-  assert.deepEqual(readChecks(questions), [{prompt:'Find the source',expected:'A'}, {prompt:'Which revision?',expected:'v2'}])
-  assert.equal(trialSamples([{left:19,right:23}]),false)
+  await staffingRoute(data, ws, signal, select, async () => Response.json(waiting))
+  await assert.rejects(staffingRoute(data, ws, signal, select, async () => Response.json({ ...waiting, state: 'ready' })), /staffing_unconfirmed/)
   assert.deepEqual(parsePairs('review@1'), [['review', '1']])
   assert.throws(() => parsePairs('review@'))
 })
@@ -481,22 +473,18 @@ test('handover checks never accept a different case, stale roster or missing ext
   }
   assert.deepEqual(inventory('asset one\nwork ID 2'), [{ category: 'asset', reference: 'one' }, { category: 'work', reference: 'ID 2' }])
   assert.throws(() => inventory('asset'))
-  assert.throws(() => inventory('unknown name'))
+  assert.deepEqual(inventory('drawing name'), [{category:'drawing',reference:'name'}])
 })
 
-test('trial answers stay ordered and cannot carry self-awarded scores or old arithmetic exercises',()=>{
-  const row = {prompt:'Read',expected:'A'}
-  assert.ok(trialSamples([row,row]))
-  for (const input of [[],[null],[{...row,score:100}],[{left:1,right:2}],[{...row,expected:''}],Array(33).fill(row)])
-    assert.equal(trialSamples(input),false)
-  const form = new FormData()
-  form.append('prompt','First')
-  form.append('prompt','Again')
-  form.append('expected','Same')
-  form.append('expected','Same')
-  assert.deepEqual(readChecks(form).map(x=>x.expected),['Same','Same'])
-  form.append('expected','Extra')
-  assert.throws(()=>readChecks(form),/invalid_staffing/)
+test('only independent reviewed results may be displayed as staffing decisions', async()=>{
+  const read=(result:Record<string,unknown>)=>staffing(data,employee.workspaceId,signal,undefined,async()=>Response.json({
+    ...data,workspaceId:employee.workspaceId,revision:2,history:[],appointments:[],positions:[],
+    duty:{cases:[],slots:[],suspended:[],departed:[]},trials:[result]
+  }))
+  const row={authorized:false,agentId:'candidate',assessor:'reader',reviewer:'checker',evidence:'artifact'}
+  assert.equal((await read(row)).trials[0].authorized,false)
+  for(const changed of [{score:1},{...row,reviewer:'reader'},{...row,assessor:'candidate'},{...row,evidence:''}])
+    await assert.rejects(read(changed),/staffing_unconfirmed/)
 })
 
 test('only a scoped and independently approved submission history can be displayed', async () => {
@@ -520,7 +508,7 @@ test('only a scoped and independently approved submission history can be display
 })
 
 test('memory sends no search text in URLs and rejects stale or mismatched employee contexts', async () => {
-  const access = { appointment: requestId, profileVersion: 1, project: null, customer: null }
+  const access = { appointment: requestId, profileVersion: 1, project: null }
   const target = { ...employee, access }
   const root = '/api/v1/companies/' + a + '/workspaces/' + employee.workspaceId + '/agents/' + employee.agentId + '/memory'
   const result = { ...target, revision: 3, validUntil: 253402300799, facts: [], excluded: 0, audit: [], privateSession: 'unavailable' }
@@ -551,7 +539,7 @@ test('memory sends no search text in URLs and rejects stale or mismatched employ
 })
 
 test('memory export recovers only an exact receipt and surfaces concurrent revisions', async () => {
-  const access = { appointment: b, profileVersion: 1, project: null, customer: null }
+  const access = { appointment: b, profileVersion: 1, project: null }
   const target = { ...employee, access }
   const input = { expectedRevision: 3, requestId, change: { kind: 'export' } }
   const receipt = { requestId, subject, at: 1800000000, revision: 4, operation: 'export', profileVersion: 1, fact: null }
@@ -691,7 +679,7 @@ test('offline Ornn comparison binds bytes, exact pins and unresolved permissions
 test('retrying the original staffing command after response loss retains every identity and scope',async()=>{
   const { workspaceId } = employee
   const cmd={requestId,expectedRevision:6,change:{kind:'trial',position:'role',agentId:employee.agentId,
-    validUntil:1999999999,evidence:'result',answers:['001','002','0']}} as const
+    validUntil:1999999999,evidence:'result'}} as const
   const input={...cmd,issuer,subject}
   const receipt={requestId,revision:7,at:1798761600}
   const observed={...data,workspaceId,revision:7,history:[{input,receipt}],
@@ -744,13 +732,6 @@ test('staffing confirms the exact decision and receipt even after other decision
     [{ ...record, receipt: { ...receipt, score: 1 } }]]) {
     await assert.rejects(read({ ...snapshot, history }), /staffing_unconfirmed/)
   }
-})
-
-test('only exact question and expected answer pairs enable a new trial', async () => {
-  const { trialSamples } = await import('./staffing.ts')
-  const check = { prompt: 'Inspect', expected: 'Hold' }
-  assert.equal(trialSamples([check]), true)
-  assert.equal(trialSamples([{ ...check, old: true }]), false)
 })
 
 test('delivery separates every submitter from all reviewers and pins each revision to its claim', async () => {

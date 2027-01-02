@@ -60,21 +60,21 @@ impl Calendar {
 }
 
 impl FlowBook {
-    // verus-boundary 748b4f85fdd794137cbc889b33ae0d39803423203045620aa239a8d61966ae3b mechanical: projects the earliest pending schedule or active deadline into the MongoDB wakeAt field.
+    // verus-boundary 3d1f9b6f260436e863b7022ad7005723966bb72de4f412bacf18d5f68d587cf6 mechanical: projects the earliest pending schedule or active deadline into the MongoDB wakeAt field.
     pub(super) fn next_due(&self) -> Option<u64> {
         let starts = self
             .schedules
             .iter()
-            .filter(|s| !s.paused && s.input.admissible())
+            .filter(|s| !s.paused)
             .filter_map(|s| s.slots.get(s.consumed as usize).copied());
         let deadlines = self
             .runs
             .iter()
-            .filter(|r| !r.archived && r.paused.is_empty())
+            .filter(|r| r.paused.is_empty())
             .filter_map(|r| r.deadline);
         starts.chain(deadlines).min()
     }
-    // verus-boundary 22cd2c1e542412be3f12e070af6fa1979deec06d6e0eeb44282e23302f799dae Maps a due UTC instant to the stored run or schedule selected by policy::time_due.
+    // verus-boundary 6eb96061ed7b10d1bfb8f3a3d212203a9a4abd82cfa7d713a9040ec557780fb4 Maps a due UTC instant to the stored run or schedule selected by policy::time_due.
     fn fire(&mut self, due: u64, at: u64, revision: i64) -> Outcome<Receipt> {
         if !policy::time_due(self.next_due() == Some(due), due, at) {
             return Err(Failure::Conflict("clock_changed"));
@@ -82,7 +82,7 @@ impl FlowBook {
         let run = if let Some(run) = self
             .runs
             .iter_mut()
-            .find(|r| !r.archived && r.paused.is_empty() && r.deadline == Some(due))
+            .find(|r| r.paused.is_empty() && r.deadline == Some(due))
         {
             run.expire(&self.versions, at)?;
             run
@@ -90,11 +90,7 @@ impl FlowBook {
             let slot = self
                 .schedules
                 .iter_mut()
-                .find(|s| {
-                    !s.paused
-                        && s.input.admissible()
-                        && s.slots.get(s.consumed as usize) == Some(&due)
-                })
+                .find(|s| !s.paused && s.slots.get(s.consumed as usize) == Some(&due))
                 .ok_or(Failure::Missing)?;
             let g = &publication(&self.versions, slot.version)?.graph;
             let mut run = FlowRun::begin(
@@ -120,7 +116,7 @@ impl FlowBook {
 }
 
 impl Workspace {
-    // verus-boundary c1ccd652b43ff0203b50c2b8af50b6b50172f70d95ba5dda84d9842a9bc68a18 Consumes the expired occurrence without creating work. An existing run deadline is still evaluated independently.
+    // verus-boundary b014ce9ee049bb464b8aa12112ab42cd285cea494d23511e45cbd9980ee8427d Consumes the expired occurrence without creating work. An existing run deadline is still evaluated independently.
     pub(super) fn skip_paused_slot(
         &mut self,
         expected: i64,
@@ -131,9 +127,12 @@ impl Workspace {
         if !policy::skip_slot(!allowed, self.workflows.next_due() == Some(due), due, at) {
             return Ok(None);
         }
-        let Some(slot) = self.workflows.schedules.iter_mut().find(|s| {
-            !s.paused && s.input.admissible() && s.slots.get(s.consumed as usize) == Some(&due)
-        }) else {
+        let Some(slot) = self
+            .workflows
+            .schedules
+            .iter_mut()
+            .find(|s| !s.paused && s.slots.get(s.consumed as usize) == Some(&due))
+        else {
             return Ok(None);
         };
         let revision = policy::next_revision(self.revision, expected)
@@ -164,7 +163,7 @@ impl Workspace {
 }
 
 // One subscription and one deadline per replica. Subscribe before loading pending work on restart.
-// verus-boundary 49c7d29d108277e863f84e2f18261e2cee19667d176d3382c5195ed4b6677925 Subscribes to MongoDB changes before loading deadlines and passes each elapsed Tokio timer to the journaled CAS.
+// verus-boundary 3ba7114b55f13157bb2a15d7db5b4b392930d307bd48f50386c59368ac3ffb5f Subscribes to MongoDB changes before loading deadlines and passes each elapsed Tokio timer to the journaled CAS.
 pub(super) async fn clock(app: &App) -> Outcome<()> {
     let collection = app.store.durable_collection("orbitBlueprints");
     // Only workspaces with outstanding deadlines participate in the ordered lookup.
@@ -189,7 +188,7 @@ pub(super) async fn clock(app: &App) -> Outcome<()> {
         .await?;
     loop {
         let first = collection
-            .find_one(doc! {"wakeAt":{"$exists":true}})
+            .find_one(doc! {"wakeAt":{"$exists":true},"receipts":{"$type":"array"}})
             .projection(doc! {"revision":1,"wakeAt":1})
             .sort(doc! {"wakeAt":1})
             .await?;
@@ -217,53 +216,34 @@ pub(super) async fn clock(app: &App) -> Outcome<()> {
         }
         let key = format!("clock-{expected}-{due}");
         let allowed = tenant.operating(Some(due)).await?;
-        let result = tenant
-            .transact_funded(
-                &key,
-                key.as_bytes(),
-                super::storage::Hold::None,
-                |workspace| {
-                    if allowed
-                        && workspace.workflows.schedules.iter().any(|s| {
-                            !s.paused
-                                && s.input.admissible()
-                                && s.slots.get(s.consumed as usize) == Some(&due)
-                        })
-                    {
-                        super::storage::Admission::Scheduled(due)
-                    } else {
-                        super::storage::Admission::Existing
-                    }
-                },
-                |workspace| {
-                    if let Some(receipt) =
-                        workspace.skip_paused_slot(expected, due, now(), allowed)?
-                    {
-                        return Ok(receipt);
-                    }
-                    workspace.fire_once(expected, due, now())
-                },
-            )
-            .await;
+        let result =
+            tenant
+                .transact_funded(
+                    &key,
+                    key.as_bytes(),
+                    super::storage::Hold::None,
+                    |workspace| {
+                        if allowed
+                            && workspace.workflows.schedules.iter().any(|s| {
+                                !s.paused && s.slots.get(s.consumed as usize) == Some(&due)
+                            })
+                        {
+                            super::storage::Admission::Scheduled(due)
+                        } else {
+                            super::storage::Admission::Existing
+                        }
+                    },
+                    |workspace| {
+                        if let Some(receipt) =
+                            workspace.skip_paused_slot(expected, due, now(), allowed)?
+                        {
+                            return Ok(receipt);
+                        }
+                        workspace.fire_once(expected, due, now())
+                    },
+                )
+                .await;
         match result {
-            // A pre-cutover wake may only refer to an archived task. Repair
-            // the derived index under the exact observed revision, without
-            // creating a receipt, firing a task or changing the tenant journal.
-            Err(Failure::Conflict("clock_changed")) => {
-                let current = tenant.load().await?;
-                if current.revision == expected {
-                    let update = match current.next_wake() {
-                        Some(next) => doc! {"$set":{"wakeAt":next as i64}},
-                        None => doc! {"$unset":{"wakeAt":""}},
-                    };
-                    collection
-                        .update_one(
-                            doc! {"_id":id, "revision":expected, "wakeAt":due as i64},
-                            update,
-                        )
-                        .await?;
-                }
-            }
             Ok(_) | Err(Failure::Conflict(_)) => {}
             Err(err) => return Err(err),
         }

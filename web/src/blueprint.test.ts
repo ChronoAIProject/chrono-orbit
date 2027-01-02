@@ -1406,6 +1406,19 @@ test('a work export uses the publication, excluding drafts, other graphs and ten
   assert.equal(portableWork(data),null)
 })
 
+test('workflow pairs survive export and cannot silently fall back to a department', () => {
+  const data = packageSource()
+  const entry = data.workflows.versions[0].graph.nodes[0].action
+  entry.assigneeNode = 'first'
+  assert.equal(portableWork(data),null)
+  entry.reviewerNode = 'first'
+  assert.equal(portableWork(data),null)
+  entry.reviewerNode = 'other'
+  const pack=portableWork(data)!
+  assert.equal(pack.workflows[0].nodes[0].action.reviewerNode,'other')
+  assert.deepEqual(previewWork(JSON.stringify(pack)),pack)
+})
+
 test('portable reads require the new format, visible fields and a local role with bounded choices', () => {
   const data = packageSource()
   const definition: Version['definition'] = data.versions[0].definition
@@ -1971,31 +1984,26 @@ for (const old of ['strategy','accounting','settlement','market','reporting','im
   })
 }
 
-test('successor requires the same account, year and both explicit organizations',async()=>{
+test('lifecycle submits only a local decision and offers no second-company lookup',async()=>{
  const f=new FormData()
- for(const [k,v] of Object.entries({kind:'decide',directive:'split',peer:'b',source:'from',destination:'to',permit:'payroll',until:'2100-01-01T00:00:00Z',motion:'12',actor:'forged'}))f.set(k,v)
- assert.equal(lifecycleMotion(2027,8,f),'2027 8 Split b from to payroll 4102444800')
+ for(const [k,v] of Object.entries({kind:'decide',directive:'pause',motion:'12',peer:'b',permit:'x'}))f.set(k,v)
+ assert.equal(lifecycleMotion(2027,8,new FormData()),'')
+ assert.equal(lifecycleMotion(2027,8,f),'2027 8 Pause')
  const action=lifecycleInput(f)
- const terms={peer:'b',source:'from',destination:'to',permit:'payroll',until:4102444800}
- assert.deepEqual(action,{kind:'decide',motion:12,directive:'split',terms})
+ assert.deepEqual(action,{kind:'decide',motion:12,directive:'pause'})
  const cmd={year:2027,edition:4,expectedRevision:8,action}
- const match={issuer:'i',subject:'owner',organizationId:'a',year:2027,counterparty:'b',terms}
- let result=match
  const c=blueprintClient('owner','a',new AbortController().signal,async(path,init)=>{
-   if(init?.method==='POST'){
-     assert.equal(path,'/api/v1/companies/a/blueprint/lifecycle')
-     assert.equal(new Headers(init.headers).get('Idempotency-Key'),'link')
-     assert.deepEqual(JSON.parse(String(init.body)),cmd)
-     return Response.json({revision:9,version:9,instance:null})
-   }
-   assert.equal(path,'/api/v1/companies/a/blueprint/lifecycle/relationship?year=2027&counterparty=b')
-   return Response.json(result)
+   assert.equal(path,'/api/v1/companies/a/blueprint/lifecycle')
+   assert.equal(init?.method,'POST')
+   assert.equal(new Headers(init?.headers).get('Idempotency-Key'),'pause')
+   assert.deepEqual(JSON.parse(String(init?.body)),cmd)
+   return Response.json({revision:9,version:9,instance:null})
  })
- assert.equal((await c.commitLifecycle('link',cmd)).revision,9)
- assert.deepEqual(await c.relationship(2027,'b'),match)
- for(const change of [{year:2026},{subject:'different'},{counterparty:'c'},{terms:{...terms,peer:'c'}}]){
-   result={...match,...change}
-   await assert.rejects(c.relationship(2027,'b'),/account_changed/)
+ assert.equal(Object.hasOwn(c,'relationship'),false)
+ assert.equal((await c.commitLifecycle('pause',cmd)).revision,9)
+ for(const retired of ['merge','group','split','withdraw']){
+   f.set('directive',retired)
+   assert.throws(()=>lifecycleInput(f))
  }
 })
 

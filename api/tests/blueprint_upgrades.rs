@@ -148,17 +148,8 @@ fn conflict_counts_missing_fields_referenced_roles_and_silent_state_jumps() {
     println!("role {}", serde_json::to_string(&report).unwrap());
 }
 #[test]
-fn legacy_reader_then_new_writes_resume_partial_fill_verify_and_contract() {
+fn writes_resume_partial_fill_verify_and_contract() {
     let mut w = setup(4);
-    let mut legacy = serde_json::to_value(&w).unwrap();
-    legacy.as_object_mut().unwrap().remove("templates");
-    legacy.as_object_mut().unwrap().remove("workflows");
-    for v in legacy["versions"].as_array_mut().unwrap() {
-        v["definition"].as_object_mut().unwrap().remove("roles");
-    }
-    let reader: Workspace = serde_json::from_value(legacy).unwrap();
-    assert_eq!(reader.published().unwrap().revision, 4);
-    assert_eq!(reader.instances, w.instances);
     let p = candidate(&mut w, incoming(), &["map", "map", "keep", "pause"]);
     let r = preview(&w, &p);
     assert!(r.problems.is_empty(), "{r:?}");
@@ -324,13 +315,6 @@ async fn upgrade_keeps_other_company_identical_and_replays_one_batch_twice() {
         mongodb::bson::serialize_to_vec(&second.load().await.unwrap()).unwrap()
     );
     let w = first.load().await.unwrap();
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct LegacyDefinition {
-        objects: Vec<BlueprintObject>,
-        edges: Vec<Edge>,
-        views: Vec<View>,
-    }
     let raw = store
         .durable_collection("orbitBlueprints")
         .find_one(mongodb::bson::doc! {"_id.organization":"a"})
@@ -339,15 +323,13 @@ async fn upgrade_keeps_other_company_identical_and_replays_one_batch_twice() {
         .unwrap();
     let versions = raw.get_array("versions").unwrap();
     let last = versions.last().unwrap().as_document().unwrap();
-    let legacy: LegacyDefinition =
+    let stored: Definition =
         mongodb::bson::deserialize_from_document(last.get_document("definition").unwrap().clone())
             .unwrap();
     let current = &w.published().unwrap().definition;
-    assert_eq!(legacy.objects, current.objects);
-    assert_eq!(legacy.edges, current.edges);
-    assert_eq!(legacy.views, current.views);
-    assert_eq!(current.roles, ["writer", "reviewer"]);
-    assert!(last.get_array("roles").is_ok());
+    assert_eq!(&stored, current);
+    assert_eq!(stored.roles, ["writer", "reviewer"]);
+    assert!(!last.contains_key("roles"));
     assert_eq!(w.instances[0].version, 6);
     assert_eq!(w.instances[0].record.values["owner"], "approved");
     println!(
@@ -434,13 +416,6 @@ fn retired_commands_cannot_bypass_staged_migration() {
 async fn blueprint_prevents_stale_whole_document_writers_and_preserves_prior_receipts() {
     use crate::store::Store;
     use mongodb::bson::{self, doc, oid::ObjectId, Document};
-    #[derive(serde::Deserialize, serde::Serialize)]
-    struct Previous {
-        revision: i64,
-        versions: Vec<Version>,
-        instances: Vec<Instance>,
-        operations: Vec<Operation>,
-    }
     let db = Store::new(&crate::Settings::from([
         (
             "MONGODB_URI".into(),
@@ -461,7 +436,7 @@ async fn blueprint_prevents_stale_whole_document_writers_and_preserves_prior_rec
     };
     let store = db.durable_collection("orbitBlueprints");
     let id = doc! {"issuer":ledger.issuer,"organization":ledger.organization};
-    let before = Previous {
+    let before = Workspace {
         revision: 1,
         versions: vec![],
         instances: vec![],
@@ -475,6 +450,7 @@ async fn blueprint_prevents_stale_whole_document_writers_and_preserves_prior_rec
                 instance: None,
             },
         }],
+        ..Workspace::default()
     };
     let mut old = bson::serialize_to_document(&before).unwrap();
     old.insert("_id", id.clone());
@@ -497,15 +473,7 @@ async fn blueprint_prevents_stale_whole_document_writers_and_preserves_prior_rec
     let saved = ledger.commit("new", draft.clone()).await.unwrap();
     let filter = doc! {"_id":id.clone()};
     let raw = store.find_one(filter.clone()).await.unwrap().unwrap();
-    if let Ok(prev) = bson::deserialize_from_document::<Previous>(raw.clone()) {
-        let unsafe_write = bson::serialize_to_document(&prev).unwrap();
-        db.db.drop().await.unwrap();
-        assert!(
-            unsafe_write.contains_key("market"),
-            "old revision {} was accepted and market would be dropped",
-            prev.revision
-        );
-    }
+    assert!(raw.contains_key("receipts") && !raw.contains_key("operations"));
     let result = store
         .replace_one(doc! {"_id":id,"revision":1_i64}, old)
         .await

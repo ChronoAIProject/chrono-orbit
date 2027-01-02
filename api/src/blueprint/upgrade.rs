@@ -341,7 +341,7 @@ impl Workspace {
         false
     }
 
-    // verus-boundary 691aa4939109ca89270541cb97cd962f4cb5d35df5f2ba872ec559173c486b50 Indexes transitive published dependencies and live run stacks for policy::role_preserved, preserving explicit handoffs and read declarations with policy::handoff_required.
+    // verus-boundary 922340b6c30578388b87376358ab110e4e37b92533d49edbefdcfb23d3ebb70a Indexes transitive published dependencies and live run stacks for policy::role_preserved, preserving explicit handoffs and read declarations with policy::handoff_required.
     pub(super) fn role_problems(&self, prior: &Version, next: &Definition) -> Vec<UpgradeProblem> {
         let mut problems = vec![];
         if !policy::handoff_required(prior.definition.handoffs.is_some(), next.handoffs.is_some()) {
@@ -378,11 +378,10 @@ impl Workspace {
                 .rev()
                 .filter(|v| v.published && found.insert(&v.graph.key))
                 .any(|v| uses(v.revision));
-            let plan = self.archive.has_plan(prior.revision)
-                || prior
-                    .plan
-                    .as_ref()
-                    .is_some_and(|p| p.outline.definition.roles.contains(role));
+            let plan = prior
+                .plan
+                .as_ref()
+                .is_some_and(|p| p.outline.definition.roles.contains(role));
             if !policy::role_preserved(removed, !runs.is_empty(), active || plan) {
                 let rows = self
                     .instances

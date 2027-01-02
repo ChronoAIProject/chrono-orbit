@@ -10,197 +10,6 @@ pub struct Ledger<'a> {
     pub author: &'a str,
 }
 
-// Legacy readers reject new fields inside Definition, but permit version metadata.
-// Keep a single stored copy on Version and project it into the editable API definition.
-// verus-boundary 432f4d3713c1d29519a2b485eaa9f91b945428112a97c4faccc58d5776094a34 mechanical: projects the editable role list to and from BSON version metadata for strict legacy definition readers.
-fn version_roles(document: &mut Document, encode: bool) -> Outcome<()> {
-    for value in document
-        .get_array_mut("versions")
-        .map_err(|_| Failure::Unavailable)?
-    {
-        let version = value.as_document_mut().ok_or(Failure::Unavailable)?;
-        if encode {
-            if let Some(roles) = version
-                .get_document_mut("definition")
-                .map_err(|_| Failure::Unavailable)?
-                .remove("roles")
-            {
-                version.insert("roles", roles);
-            }
-        } else if let Some(roles) = version.remove("roles") {
-            version
-                .get_document_mut("definition")
-                .map_err(|_| Failure::Unavailable)?
-                .insert("roles", roles);
-        }
-    }
-    Ok(())
-}
-
-// The CAS replaces the entire row. Hold only explicitly retired fields apart
-// from the live model, without JSON conversion, redaction, or reinterpretation.
-// Unknown top-level and FlowBook fields still fail deny_unknown_fields.
-#[derive(Clone, Default)]
-pub(super) struct Archive {
-    roots: Document,
-    desk: Option<bson::Bson>,
-    plans: std::collections::BTreeMap<i64, bson::Bson>,
-}
-
-impl std::fmt::Debug for Archive {
-    // verus-boundary 31aa1a75e52bcba1a8a50b49fa5fe31be03aa65226acb928575855202b292496 mechanical: exclude stored ledgers and sample inputs from workspace diagnostics.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Archive").finish_non_exhaustive()
-    }
-}
-
-impl Archive {
-    // verus-boundary db58ee826ecaa48cdcbd77cf6d966e64136de59a6cd5bdbefb19c0f1fd477505 mechanical: collect stored run references in retired BSON, including maps indexed by run ID.
-    fn links(value: &bson::Bson, ids: &mut std::collections::BTreeSet<String>) {
-        match value {
-            bson::Bson::Array(items) => {
-                for item in items {
-                    Self::links(item, ids);
-                }
-            }
-            bson::Bson::Document(d) => {
-                if let Ok(id) = d.get_str("run") {
-                    ids.insert(id.into());
-                }
-                if let Ok(runs) = d.get_array("runs") {
-                    ids.extend(runs.iter().filter_map(|id| id.as_str().map(str::to_owned)));
-                }
-                if let Ok(work) = d.get_document("work") {
-                    ids.extend(work.keys().cloned());
-                }
-                for item in d.values() {
-                    Self::links(item, ids);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    // verus-boundary b7d9742acbdd06a569398c35b7baf7fc7c1af963507897e1c714d457acfbb228 mechanical: separate the known retired ledgers and version metadata before strict decoding. Retain their BSON and index their exact run references.
-    fn decode(mut row: Document) -> Outcome<Workspace> {
-        let mut archive = Self::default();
-        for key in [
-            "editorial",
-            "market",
-            "sales",
-            "support",
-            "releases",
-            "delivery",
-            "services",
-            "strategy",
-            "improvements",
-            "journals",
-            "settlements",
-            "reports",
-            "plans",
-        ] {
-            if let Some(value) = row.remove(key) {
-                archive.roots.insert(key, value);
-            }
-        }
-        if let Ok(book) = row.get_document_mut("workflows") {
-            archive.desk = book.remove("desk");
-        }
-        version_roles(&mut row, false)?;
-        for entry in row
-            .get_array_mut("versions")
-            .map_err(|_| Failure::Unavailable)?
-        {
-            let version = entry.as_document_mut().ok_or(Failure::Unavailable)?;
-            if version
-                .get_document("plan")
-                .and_then(|p| p.get_document("request"))
-                .is_ok_and(|r| r.contains_key("goal"))
-            {
-                let revision = version
-                    .get_i64("revision")
-                    .map_err(|_| Failure::Unavailable)?;
-                let plan = version.remove("plan").ok_or(Failure::Unavailable)?;
-                if archive.plans.insert(revision, plan).is_some() {
-                    return Err(Failure::Unavailable);
-                }
-            }
-        }
-        let mut w: Workspace =
-            bson::deserialize_from_document(row).map_err(|_| Failure::Unavailable)?;
-        let mut ids = std::collections::BTreeSet::new();
-        for record in ["sales", "support", "releases", "delivery", "improvements"]
-            .iter()
-            .filter_map(|key| archive.roots.get(*key))
-            .chain(&archive.desk)
-        {
-            Self::links(record, &mut ids);
-        }
-        for run in &mut w.workflows.runs {
-            run.archived = ids.contains(&run.id) || !run.input.admissible();
-        }
-        w.archive = archive;
-        Ok(w)
-    }
-
-    // verus-boundary a468177f937e7dee9951f9a3c5b71bca383997d3bcd6f5f0d30a34d9998ec36d mechanical: restore the exact saved BSON values at their original paths and version numbers before size checks and revision CAS.
-    fn encode(w: &Workspace) -> Outcome<Document> {
-        let mut row = bson::serialize_to_document(w).map_err(|_| Failure::Unavailable)?;
-        version_roles(&mut row, true)?;
-        let archive = &w.archive;
-        row.extend(archive.roots.clone());
-        if let Some(desk) = &archive.desk {
-            row.get_document_mut("workflows")
-                .map_err(|_| Failure::Unavailable)?
-                .insert("desk", desk.clone());
-        }
-        let mut plans = archive.plans.clone();
-        for entry in row
-            .get_array_mut("versions")
-            .map_err(|_| Failure::Unavailable)?
-        {
-            let version = entry.as_document_mut().ok_or(Failure::Unavailable)?;
-            let revision = version
-                .get_i64("revision")
-                .map_err(|_| Failure::Unavailable)?;
-            if let Some(original) = plans.remove(&revision) {
-                if !matches!(version.get("plan"), None | Some(bson::Bson::Null)) {
-                    return Err(Failure::Unavailable);
-                }
-                version.insert("plan", original);
-            }
-        }
-        if !plans.is_empty() {
-            return Err(Failure::Unavailable);
-        }
-        Ok(row)
-    }
-
-    // verus-boundary 04304bdbc95a3ebaf8be8a4d8ee3069037374883d5d91d5719db757d2b5ac676 mechanical: look up archived metadata by immutable version.
-    pub(super) fn has_plan(&self, revision: i64) -> bool {
-        self.plans.contains_key(&revision)
-    }
-
-    // verus-boundary 0d806cbc591737c58df4f16e13deeed35dbc14f1d6f74cb57f2f24ff3820b1ee Project unresolved prior holds into policy::legacy_hold. No retired financial result is inferred from a stored total.
-    pub(super) fn pending(&self) -> bool {
-        super::policy::legacy_hold(
-            ["journals", "settlements"].iter().any(|k| {
-                self.roots
-                    .get(*k)
-                    .is_some_and(|v| v.as_array().is_none_or(|a| !a.is_empty()))
-            }),
-            self.roots.get("plans").is_some_and(|v| {
-                v.as_array().is_none_or(|jobs| {
-                    jobs.iter().any(|job| {
-                        job.as_document()
-                            .is_none_or(|j| j.get_i64("result").is_err())
-                    })
-                })
-            }),
-        )
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) enum Admission {
     Existing,
@@ -248,7 +57,7 @@ impl Ledger<'_> {
         doc! { "issuer": self.issuer, "organization": self.organization }
     }
 
-    // verus-boundary 8f8a4070fd09d94b09fe9f2ee21e24299ead837908ac43336ab7f2d7a49a25e4 mechanical: reads the majority-committed tenant document and decodes its stored BSON.
+    // verus-boundary 6c30c3d1a7dd3905732e3cb156fa018595148fc5750a8e4e33ee81d9a5832239 mechanical: reads the majority-committed tenant document and decodes its stored BSON.
     pub async fn load(&self) -> Outcome<Workspace> {
         let row = self
             .store
@@ -260,7 +69,7 @@ impl Ledger<'_> {
                 // Only Mongo's document key and the derived wake-up index are outside Workspace.
                 row.remove("_id");
                 row.remove("wakeAt");
-                Archive::decode(row)
+                bson::deserialize_from_document(row).map_err(|_| Failure::Unavailable)
             }
             None => Ok(Workspace::default()),
         }
@@ -508,7 +317,7 @@ impl Ledger<'_> {
         Ok(confirmed)
     }
 
-    // verus-boundary 94188acf90f7596167ef5ad879daf770c14f6818372ace158d99aa0f12ea0864 Replays the original receipt before any fresh-work checks. Applies fits_workspace and local_delivery_transaction to select a guarded replacement, retaining the funded reservation and recovery paths.
+    // verus-boundary b2385dd367bffdfe001f381f0d0bd27e72676d952e2b32612820f2250fb68fe2 Replays the original receipt before any fresh-work checks. Applies fits_workspace and local_delivery_transaction to select a guarded replacement, retaining the funded reservation and recovery paths.
     pub(super) async fn transact_funded(
         &self,
         key: &str,
@@ -542,7 +351,7 @@ impl Ledger<'_> {
             fingerprint: fingerprint.clone(),
             receipt: receipt.clone(),
         });
-        let mut row = Archive::encode(&ledger)?;
+        let mut row = bson::serialize_to_document(&ledger).map_err(|_| Failure::Unavailable)?;
         row.insert("_id", self.tenant());
         if let Some(at) = ledger.next_wake() {
             row.insert("wakeAt", at as i64);

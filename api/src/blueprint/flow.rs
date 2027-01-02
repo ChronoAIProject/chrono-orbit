@@ -133,6 +133,10 @@ pub enum Action {
     },
     Guild {
         role: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        assignee_node: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reviewer_node: Option<String>,
         goal: String,
         acceptance: String,
         parent: Option<String>,
@@ -198,16 +202,6 @@ pub enum FlowAction {
     },
 }
 
-impl FlowInput {
-    // verus-boundary 6f373cc44a52b6e32f3b4cee000cb82f44b8c31eb74766f101ccf9174bf5d878 Reject the retired private input on manual and scheduled starts through policy::active_input.
-    pub(super) fn admissible(&self) -> bool {
-        policy::active_input(
-            self.values.contains_key("service_case"),
-            self.facts.contains_key("service_case"),
-        )
-    }
-}
-
 impl FlowGraph {
     // verus-boundary 85c9f69d845c079d93445a8f6072c8debd891d1254174517218046bc9c072579 mechanical: resolves a key in an immutable node list.
     pub(super) fn node(&self, key: &str) -> Outcome<&FlowNode> {
@@ -216,26 +210,24 @@ impl FlowGraph {
             .find(|n| n.key == key)
             .ok_or(Failure::Missing)
     }
-    // verus-boundary 2898380018a51274f8c8c64f5c67d3175e6b015c733f8e1691848503ec5264a0 Extracts required wire fields and sizes for policy::flow_form.
+    // verus-boundary a84e9f9ce2f56736c0105609aa87eab29df748f5ab3866c55cb24d9978a49e0d Extracts required wire fields and sizes for policy::flow_form.
     pub(super) fn accepts(&self, input: &FlowInput) -> bool {
-        input.admissible()
-            && policy::plan_items(
-                input.facts.len(),
-                true,
-                input.facts.iter().all(|(k, v)| {
-                    identifier(k) && !input.values.contains_key(k) && v.as_deref().is_none_or(label)
-                }),
-            )
-            && policy::flow_form(
-                input.amount_minor,
-                self.fields.len(),
-                input.values.len(),
-                self.fields
-                    .iter()
-                    .all(|key| input.values.get(key).is_some_and(|s| label(s))),
-            )
+        policy::plan_items(
+            input.facts.len(),
+            true,
+            input.facts.iter().all(|(k, v)| {
+                identifier(k) && !input.values.contains_key(k) && v.as_deref().is_none_or(label)
+            }),
+        ) && policy::flow_form(
+            input.amount_minor,
+            self.fields.len(),
+            input.values.len(),
+            self.fields
+                .iter()
+                .all(|key| input.values.get(key).is_some_and(|s| label(s))),
+        )
     }
-    // verus-boundary 6cd8a2e8055c9674788b2f07edf3e179e2aebdedcb5af9fe79b3962c6b84b61e Indexes node references and computes graph reachability and termination for policy::path_problem, policy::flow_limits, policy::join_possible and policy::deadline_valid.
+    // verus-boundary 58d4fe135b8cca793941ff176a015156f95c69acac3482cba4d27fe238a06b64 Indexes node references and computes graph reachability and termination for policy::path_problem, policy::flow_limits, policy::join_possible and policy::deadline_valid.
     pub(super) fn validate_flow(&self, versions: &[FlowVersion]) -> Outcome<()> {
         let mut errors = vec![];
         let mut error = |path: &str, code| errors.push(issue(format!("/graph/{path}"), code));
@@ -254,9 +246,7 @@ impl FlowGraph {
         if !policy::plan_items(
             self.fields.len(),
             true,
-            self.fields
-                .iter()
-                .all(|n| identifier(n) && n != "service_case")
+            self.fields.iter().all(|n| identifier(n))
                 && self.fields.iter().collect::<BTreeSet<_>>().len() == self.fields.len(),
         ) {
             error("fields", "invalid_form")
@@ -392,6 +382,8 @@ impl FlowGraph {
                 }
                 Action::Guild {
                     role,
+                    assignee_node,
+                    reviewer_node,
                     goal,
                     acceptance,
                     parent,
@@ -403,6 +395,11 @@ impl FlowGraph {
                     canceled,
                     timeout,
                 } => {
+                    if !matches!((assignee_node, reviewer_node), (None, None))
+                        && !matches!((assignee_node,reviewer_node),(Some(a),Some(r)) if identifier(a) && identifier(r) && a!=r)
+                    {
+                        invalid("reviewerNode", "invalid_dispatch")
+                    }
                     if !label(role)
                         || !label(goal)
                         || !label(acceptance)
@@ -500,7 +497,7 @@ impl FlowBook {
         }
         Ok(g)
     }
-    // verus-boundary df89221005b483b5c8e01fb4ba8f85174c475818ce54d456c22e1da7d7b42c27 Decodes the action and extracts revision, input and sequence facts for policy::can_publish, policy::daily_allowed, policy::accept_trigger and the pinned interpreter.
+    // verus-boundary 666c21cce56f24027f08d0893cbfd9f2a7c0cb6cd7b0b0eddefcba1bc1d84001 Decodes the action and extracts revision, input and sequence facts for policy::can_publish, policy::daily_allowed, policy::accept_trigger and the pinned interpreter.
     pub(super) fn change(
         &mut self,
         author: &str,
@@ -664,9 +661,6 @@ impl FlowBook {
                     .iter()
                     .position(|r| r.id == *id)
                     .ok_or(Failure::Missing)?;
-                if self.runs[row].archived {
-                    return Err(Failure::Conflict("archived_run"));
-                }
                 let mut item = self.runs[row].clone();
                 match action {
                     FlowAction::Signal {

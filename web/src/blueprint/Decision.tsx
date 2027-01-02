@@ -40,6 +40,9 @@ export function DecisionEditor({ t, table, save }:{ t:Copy; table:DecisionTable;
     <p>{t.effectHelp}</p>
     <div className="bp-fields">
       <label>{t.targetAction}<input value={table.action} onChange={e=>save({...table,action:e.target.value})}/></label>
+      <label>{t.effect_local}<select value={table.simulation??'unavailable'} onChange={e=>save({...table,simulation:e.target.value as DecisionTable['simulation']})}>
+        {['unavailable','local','localCorrection'].map(s=><option key={s} value={s}>{s==='unavailable'?t.simulationOff:t['effect_'+s]}</option>)}
+      </select></label>
       {(['seconds','validUntil'] as const).map(k=><label key={k}>{t['flow_'+k]}<input type="number" min={1} value={table[k]}
         onChange={e=>save({...table,[k]:Number(e.target.value)})}/></label>)}
     </div>

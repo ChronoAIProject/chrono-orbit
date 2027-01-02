@@ -596,7 +596,7 @@ impl Workspace {
         out
     }
 
-    // verus-boundary c8aaf4fe3d511fa631b3ecb31b69c216e3c36352f411f33adc1ed59d379dea63 Maps scoped CAS state, duty observations, pending inventory and immutable charter to duty_step, exception_window, stop_applies and resume_ready.
+    // verus-boundary ebe29a5d71f2a0a25927e1db1f8df84e9964f104df24a200e43255a6998a93e1 Maps scoped CAS state, duty observations, pending inventory and immutable charter to duty_step, exception_window, stop_applies and resume_ready.
     pub(super) fn control(
         &mut self,
         actor: &str,
@@ -662,8 +662,7 @@ impl Workspace {
                             .iter()
                             .find(|x| x.id == *run)
                             .ok_or(Failure::Missing)?;
-                        if run.archived
-                            || !run.permitted(&self.workflows.versions, at)
+                        if !run.permitted(&self.workflows.versions, at)
                             || (g.role == Handle && run.author != actor)
                             || !run.decisions.iter().any(|d| {
                                 d.binding.action == action
@@ -790,9 +789,9 @@ impl Workspace {
 impl Workspace {
     // #36 and #38 call this at dispatch. A membership-bound post cannot be
     // inferred from a stored step, so unattended sends requiring it stay frozen.
-    // verus-boundary 99ae73c3be1ccf976bc54b0a2e4013296b9d566386427ef67b96b84fa6ece306 Indexes pinned decisions, emergency records and case steps for duty_gate and stop_applies immediately before a send.
+    // verus-boundary dc745457b289fc15f16554a2cf60778cb1df8e93909a588578d98e377b9b1792 Indexes pinned decisions, emergency records and case steps for duty_gate and stop_applies immediately before a send.
     pub(super) fn send_allowed(&self, run: &super::FlowRun, at: u64) -> bool {
-        if run.archived || self.controls.halted(&run.flow, None) {
+        if self.controls.halted(&run.flow, None) {
             return false;
         }
         let Some(e) = self.governance.effective(at) else {
@@ -831,7 +830,7 @@ impl Workspace {
                 })
             })
     }
-    // verus-boundary e7628ad025a378e1f68ef3a2613e6e70d2456aad8dd283448d1de53b8043f35c Supplies case stage, grant lineage, prior actors and the flow stop record to control_choice.
+    // verus-boundary 51a5d8698c01b9a46fd23dbed177c65b2b09be9cab168c2818ca7c554fe98240 Supplies case stage, grant lineage, prior actors and the flow stop record to control_choice.
     fn next_control(&self, c: &DutyCase, g: &DutyGrant, path: &[&DutyGrant], at: u64) -> bool {
         let needed = matches!(
             (c.stage, g.role),
@@ -841,9 +840,6 @@ impl Workspace {
             let Some(run) = self.workflows.runs.iter().find(|r| r.id == *id) else {
                 return false;
             };
-            if run.archived {
-                return false;
-            }
             &run.flow
         } else {
             &c.action
@@ -1055,22 +1051,12 @@ pub(super) struct AnnualDuty<'a> {
 
 impl Workspace {
     // A named personal mandate is required. A position or an employee ID never proves human identity.
-    // verus-boundary f57625c4a5c4592a359dd890cea1972ae82d519b8e685bf30d6cc5a5111352c7 Resolves effective charter and personal grant lineage for the scoped authority check.
+    // verus-boundary 6f57ccbd4b63a78e4275a00f959142148f0d201ff282b883ad734be140cff8a5 Resolves effective charter and personal grant lineage for the scoped authority check.
     pub(super) fn annual_duty(
         &self,
         actor: &str,
         membership: &str,
         request: AnnualDuty<'_>,
-    ) -> Outcome<(i64, Vec<DutyGrant>)> {
-        self.scoped_duty(actor, membership, request, None)
-    }
-    // verus-boundary 76960f1d20efade38f1f135b77e19aceef65c973110dac02f1de1d646de1c998 Checks the charter grant lineage, optional peer scope and annual effective dates using finance_duty and duty_covers.
-    pub(super) fn scoped_duty(
-        &self,
-        actor: &str,
-        membership: &str,
-        request: AnnualDuty<'_>,
-        extra: Option<&String>,
     ) -> Outcome<(i64, Vec<DutyGrant>)> {
         let denied = || Failure::Auth(crate::DENIED);
         let e = self.governance.effective(request.at).ok_or_else(denied)?;
@@ -1103,8 +1089,7 @@ impl Workspace {
                         request.at,
                         request.amount,
                         p.amount_minor,
-                        p.objects.contains(&object)
-                            && extra.is_none_or(|scope| p.objects.contains(scope)),
+                        p.objects.contains(&object),
                     )
                 }),
                 request.role.is_some() && self.controls.halted(request.action, Some(actor)),

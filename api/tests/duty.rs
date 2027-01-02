@@ -222,7 +222,7 @@ async fn duty_interprets_midnight_gaps_and_folds_in_the_company_zone() {
     )
     .await;
     assert_eq!(waiting["state"], "waiting");
-    assert_eq!(waiting["handler"], "organizationAdmin");
+    assert!(waiting.get("handler").is_none());
     app.store.db.drop().await.unwrap();
 }
 #[tokio::test]
@@ -326,12 +326,12 @@ async fn duty_leave_suspension_and_exit_close_new_actions_without_changing_autho
     write(&app, &h, &p, 15, accept, 409).await;
     let result = expect(&app, M::GET, &p, &h, Value::Null, 200).await;
     let entries = result["duty"]["cases"][0]["items"].as_array().unwrap();
-    assert_eq!(entries.len(), 9);
+    assert_eq!(entries.len(), 2);
     assert_eq!(entries[0]["owner"], FOUNDER);
     assert_eq!(entries[0]["evidence"], "signed-receipt");
     assert!(entries[1..]
         .iter()
-        .all(|i| i["owner"].is_null() && i["handler"] == FOUNDER));
+        .all(|i| i["owner"].is_null() && i.get("handler").is_none()));
     assert_eq!(
         result["history"][12]["input"],
         cmd(

@@ -171,13 +171,6 @@ export function blueprintClient(subject: string, organization: string, signal: A
     return view
   }
   return {
-    relationship:async(year:number,counterparty:string)=>{
-      const query=new URLSearchParams({year:String(year),counterparty})
-      const v=await send<Inheritance>('/lifecycle/relationship?'+query)
-      if(!v.issuer||v.subject!==subject||v.organizationId!==organization||organization===counterparty||v.counterparty!==counterparty||v.terms?.peer!==counterparty||v.year!==year)
-        throw new BlueprintError('account_changed',409)
-      return v
-    },
     lifecycle:(year:number)=>annual<LifecycleView>('/lifecycle',year),
     commitLifecycle:(key:string,cmd:LifecycleCommand)=>send<Receipt>('/lifecycle',cmd,key),
     load: () => send<Workspace>(''),
@@ -293,7 +286,7 @@ export type FlowBranch = { key: string; role: string; subject?: string | null }
 export type Seat = { role: string; principal: string; delegate?: {subject: string; start: number; until: number} | null }
 export type Verdict = {kind: 'permit'|'deny'|'evidence'|'escalate'} | {kind:'review'; serial:boolean; veto:boolean; quorum:number; seats:Seat[]}
 export type DecisionRow = {key:string; priority:number; minimum:number; ceiling?:number|null; conditions:{field:string; test:{kind:'equal'|'missing'|'null'; value?:string}}[]; verdict:Verdict}
-export type DecisionTable = {action:string; seconds:number; validUntil:number; rows:DecisionRow[]}
+export type DecisionTable = {action:string; simulation?:'local'|'localCorrection'|'unavailable'; seconds:number; validUntil:number; rows:DecisionRow[]}
 export type DecisionBinding = {run:string; subject:string; object:string; action:string; amountMinor:number; digest:string; deadline:number; version:number; step:string; activation:number}
 export type DecisionRecord = {binding:DecisionBinding; hits:string[]; selected:string|null; reason:string; status:string; revokedBy:string|null; answers:{subject:string;seat:number;approved:boolean;at:number}[]}
 export type StepKind = 'decision' | 'step' | 'condition' | 'join' | 'wait' | 'call' | 'guild' | 'exit'
@@ -343,7 +336,7 @@ export type EffectRequest =
   | {kind:'compensate'; key:string; reason:string}
 export type EffectIntent = {
   funding?: EffectFunding
-  key:string; owner:string; binding:DecisionBinding; provider:'local'|'syntheticOrder'|'syntheticPublication'|'syntheticBlind'|'unavailable'
+  key:string; owner:string; binding:DecisionBinding; provider:'local'|'localCorrection'|'unavailable'
   phase:'prepared'|'checking'|'confirmed'|'compensating'|'reversed'|'corrected'|'frozen'
   attempts:{generation:number;holder:string;step:string;started:number;until:number;armed:boolean}[]
   proofs:{reference:string;step:string;previous:string|null;observedAt:number}[]
@@ -645,8 +638,12 @@ function checkGraph(g:FlowGraph, path:string) {
       requirePart(action.kind==='exit',p+'/kind')
       return requirePart(typeof action.ok==='boolean',p+'/ok')
     }
-    members(action,p,'kind role goal acceptance parent blockers seconds completed failed rejected canceled timeout')
+    members(action,p,'kind role assigneeNode reviewerNode goal acceptance parent blockers seconds completed failed rejected canceled timeout')
     requirePart(action.kind==='guild',p+'/kind')
+    if (action.assigneeNode!=null || action.reviewerNode!=null) {
+      requirePart(identifier(action.assigneeNode),p+'/assigneeNode')
+      requirePart(identifier(action.reviewerNode) && action.assigneeNode!==action.reviewerNode,p+'/reviewerNode')
+    }
     for (const key of ['role','goal','acceptance']) requirePart(caption(action[key]),p+'/'+key)
     requirePart(action.parent==null,p+'/parent')
     requirePart(Array.isArray(action.blockers) && action.blockers.length===0,p+'/blockers')
@@ -2081,29 +2078,26 @@ export type ControlAction =
 export type ControlCommand = {expectedRevision:number;edition:number;need:DutyNeed;action:ControlAction}
 
 export type AnnualView={issuer:string;organizationId:string;subject:string;edition:number;revision:number;year:number}
-type Terms={peer:string;source:string;destination:string;permit:string;until:number}
-type StateRecord={revision:number;motion:number;actor:string;edition:number;at:number;directive:string;terms:Terms|null}
-type Inventory={category:string;key:string;owner:string;since:number;due:number;source:string;filing:string;amount:number;reviewed:number|null;reviewer:string|null;evidence:string|null;retained:boolean}
-export type Inheritance={issuer:string;subject:string;organizationId:string;counterparty:string;year:number;firstMotion:number;secondMotion:number;directive:string;terms:Terms}
-type LifecycleView=AnnualView&{roles:string[];mode:string;resumed:number;history:StateRecord[];inventory:Inventory[];blockers:{category:string;reason:string}[]}
+type StateRecord={revision:number;motion:number;actor:string;edition:number;at:number;directive:string}
+type Inventory={category:string;retain:boolean;key:string;owner:string;since:number;due:number;source:string;filing:string;amount:number;reviewed:number|null;reviewer:string|null;evidence:string|null;retained:boolean}
+type LifecycleView=AnnualView&{roles:string[];mode:string;resumed:number;history:StateRecord[];inventory:Inventory[];blockers:{reason:string}[]}
 export type LifecycleCommand={year:number;expectedRevision:number;edition:number;action:
- |{kind:'decide';directive:string;terms:Terms|null;motion:number}
- |{kind:'file';key:string;category:string;owner:string;amount:number;since:number;due:number;source:string}
+ |{kind:'decide';directive:'pause'|'resume'|'windDown'|'archive';motion:number}
+ |{kind:'file';key:string;category:string;retain:boolean;owner:string;amount:number;since:number;due:number;source:string}
  |{kind:'verify';key:string;evidence:string;retained:boolean}}
 export function lifecycleInput(f:FormData):LifecycleCommand['action']{
  const v=(k:string)=>String(f.get(k)??'').trim()
  const sec=(k:string)=>Math.floor(Date.parse(v(k))/1000)
  const kind=v('kind'),key=v('key')
- if(kind==='file')return {kind,key,category:v('category'),owner:v('owner'),amount:Number(v('amount')),since:sec('since'),due:sec('due'),source:v('source')}
+ if(kind==='file')return {kind,key,category:v('category'),retain:v('retain')==='yes',owner:v('owner'),amount:Number(v('amount')),since:sec('since'),due:sec('due'),source:v('source')}
  if(kind==='verify')return {kind,key,evidence:v('evidence'),retained:v('retained')==='yes'}
  const directive=v('directive')
- const terms=['group','split','merge','withdraw'].includes(directive)?{peer:v('peer'),source:v('source'),destination:v('destination'),permit:v('permit'),until:sec('until')}:null
- return {kind:'decide',motion:Number(v('motion')),directive,terms}
+ if(kind!=='decide'||(directive!=='pause'&&directive!=='resume'&&directive!=='windDown'&&directive!=='archive'))throw new Error('invalid_schema')
+ return {kind,motion:Number(v('motion')),directive}
 }
 export function lifecycleMotion(year:number,revision:number,f:FormData){
+ if(f.get('kind')!=='decide'||!f.get('directive'))return ''
  const a=lifecycleInput(f)
  if(a.kind!=='decide')return ''
- const t=a.terms
- const suffix=t?[t.peer,t.source,t.destination,t.permit,t.until||'…']:[]
- return [year,revision,a.directive.charAt(0).toUpperCase()+a.directive.slice(1),...suffix].join(' ')
+ return [year,revision,a.directive.charAt(0).toUpperCase()+a.directive.slice(1)].join(' ')
 }

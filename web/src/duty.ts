@@ -2,7 +2,6 @@ import { companyCall, CompanyError, companyPath } from './companies.ts'
 import type { CompanyDetail } from './companies.ts'
 import { validServiceAccountSubject as uuid } from './permissions.ts'
 
-export const categories = ['run', 'schedule', 'work', 'knowledge', 'credential', 'approval', 'asset', 'expense'] as const
 type Entry = { category: string; reference: string }
 export type DutyOrder =
   | { kind: 'shift'; appointment: string; zone: string; start: string; end: string }
@@ -15,7 +14,7 @@ export type DutyOrder =
   | { kind: 'assign'; case: string; item: number; recipient: string }
   | { kind: 'accept'; case: string; item: number; evidence: string }
 type Item = {
-  category: string; reference: string | null; handler: string; recipient: string | null; owner: string | null; evidence: string | null
+  category: string; reference: string; recipient: string | null; owner: string | null; evidence: string | null
 }
 export type DutyBook = {
   zone: string | null
@@ -34,7 +33,7 @@ export type Handover = {
 export function inventory(value: string): Entry[] {
   return value.split(/\r?\n/).map(v => v.trim()).filter(Boolean).map(line => {
     const [category, ...rest] = line.split(/\s+/)
-    if (!categories.some(k => k === category) || !rest.length) throw new CompanyError(400, 'invalid_staffing')
+    if (!category || !rest.length) throw new CompanyError(400, 'invalid_staffing')
     return { category, reference: rest.join(' ') }
   })
 }

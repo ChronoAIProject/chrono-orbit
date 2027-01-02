@@ -61,7 +61,7 @@ pub(super) struct FrozenPlan {
 }
 
 #[derive(Clone, Deserialize, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(super) struct Launch {
     organization_id: String,
     input: LaunchInput,
@@ -78,16 +78,6 @@ pub(super) struct Launch {
     guild_body: String,
     workspace_id: Option<String>,
     instances: Vec<LaunchInstance>,
-    first_task: Option<LaunchTask>,
-}
-
-#[derive(Clone, Deserialize, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct LaunchTask {
-    id: String,
-    instance_id: String,
-    assigned_to: String,
-    state: String,
 }
 #[derive(Clone, Deserialize, Serialize, ToSchema, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -192,14 +182,14 @@ impl<'a> LaunchBook<'a> {
         }
         Ok(input)
     }
-    // verus-boundary 4cc8e5535a76e94a656c3383cd6a8bb37e5671209f52e848deaeb2cb6e6ce809 Reads an exact published revision and monthly budget for this tenant. No draft, estimate, mutable name or client-supplied balance is authoritative.
+    // verus-boundary 0fb48fce50d339c638345e60b4b52fce6eeafe91c392d5925bdcef615a9bab9c Reads an exact published revision and monthly budget for this tenant. No draft, estimate, mutable name or client-supplied balance is authoritative.
     async fn freeze(&self, input: &LaunchInput) -> Result<FrozenPlan> {
         let blue = self
             .app
             .store
             .durable_collection("orbitBlueprints")
             .clone_with_type::<Blueprints>()
-            .find_one(doc! {"_id":{"issuer":&self.account.issuer,"organization":&self.org}})
+            .find_one(doc! {"_id":{"issuer":&self.account.issuer,"organization":&self.org},"receipts":{"$type":"array"}})
             .await?
             .ok_or(CHANGED)?;
         let v = blue
@@ -262,12 +252,13 @@ impl<'a> LaunchBook<'a> {
         })
     }
 
-    // verus-boundary 5dcb2719b8120324d6d61f4512f8293062ebdd9c0459067b37ebe5c6801d9ef4 Loads the majority committed launch receipt under the bound company's compound key.
+    // verus-boundary 8f3eacabcc8b698ae6a60f86e1bf9f73c3aac46441cb7f6ec79bffc1e15bd4a9 Loads the majority committed launch receipt under the bound company's compound key.
     async fn read(&self) -> Result<Option<Launch>> {
         Ok(self
             .collection
             .clone_with_type::<Launch>()
             .find_one(doc! {"_id":&self.id})
+            .projection(doc! {"_id":0})
             .await?)
     }
     // verus-boundary e8b778a7dfc15259d91591930b30761cf114aa1489d49e1c4e6d9b634e1a70aa Returns the original plan for the identical actor and payload only, including after a lost acknowledgement.
@@ -278,7 +269,7 @@ impl<'a> LaunchBook<'a> {
         }
         Ok(plan)
     }
-    // verus-boundary 4ba384e04482a680ab7657ca9956944e8bcfb728c4ca35c8a32f9839e64687af Freezes the existing binding's name, authoritative blueprint and budget once. Duplicate inserts reconcile against the winning input.
+    // verus-boundary e5ba90b4e89dffa83afdd45258aca2fc49df2c8665b22d140a3429a4e44f5a4a Freezes the existing binding's name, authoritative blueprint and budget once. Duplicate inserts reconcile against the winning input.
     async fn draft(&self, input: LaunchInput) -> Result<Launch> {
         if let Some(existing) = self.read().await? {
             return if input == existing.input {
@@ -302,7 +293,6 @@ impl<'a> LaunchBook<'a> {
             guild_body: String::new(),
             workspace_id: None,
             instances: vec![],
-            first_task: None,
         };
         // Guild's idempotency contract compares the body byte-for-byte.
         receipt.guild_body=serde_json::to_string(&json!({
@@ -350,7 +340,7 @@ impl<'a> LaunchBook<'a> {
         Ok(receipt)
     }
 
-    // verus-boundary 6bfbc836a5c6a1de06186e5e98a2a5567cb8582ce574354dbb011ef5191b6a32 Only the original administrator explicitly resumes. A prior intent is reconciled by external ID first. A repeat uses stored bytes and the same key within the guaranteed window.
+    // verus-boundary 931efc1c4d600d25c68d5a4ccf2faf76f89baa2c60ad0a88f342cbf048baafca Only the original administrator explicitly resumes. A prior intent is reconciled by external ID first. A repeat uses stored bytes and the same key within the guaranteed window.
     async fn confirm(&self, input: LaunchInput) -> Result<Launch> {
         use LaunchState::*;
         let mut row = self.original(&input).await?;
@@ -452,12 +442,6 @@ impl<'a> LaunchBook<'a> {
                 state: definition.initial.clone(),
             })
             .collect();
-        let first = instances.first().map(|r| LaunchTask {
-            id: format!("{}/onboarding", input.request_id),
-            instance_id: r.id.clone(),
-            assigned_to: input.subject.clone(),
-            state: "open".into(),
-        });
         if !policy::ready(
             row.workspace_id.as_ref() == Some(&workspace),
             row.plan == current,
@@ -465,13 +449,11 @@ impl<'a> LaunchBook<'a> {
             row.state == Cancelled,
             row.plan.resources.len(),
             instances.len(),
-            first.is_some(),
         ) {
             return self.suspend(row, LOST).await;
         }
         if row.instances.is_empty() {
             row.instances = instances.clone();
-            row.first_task = first;
             if !self.save(&mut row, Accepted, "resourcesInstalled").await? {
                 return Ok(row);
             }
@@ -480,14 +462,7 @@ impl<'a> LaunchBook<'a> {
         if installed.state == Cancelled || installed.state == Ready {
             return Ok(installed);
         }
-        if installed.workspace_id.as_ref() != Some(&workspace)
-            || installed.instances != instances
-            || installed.first_task.as_ref().is_none_or(|t| {
-                t.assigned_to != input.subject
-                    || t.instance_id != instances[0].id
-                    || t.state != "open"
-            })
-        {
+        if installed.workspace_id.as_ref() != Some(&workspace) || installed.instances != instances {
             return Err(LOST);
         }
         self.save(&mut installed, Ready, "verified").await?;

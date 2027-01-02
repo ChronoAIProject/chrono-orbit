@@ -135,12 +135,12 @@ async fn bound_with(
                 };
                 async move {
                     if role=="outage" {return StatusCode::SERVICE_UNAVAILABLE.into_response();}
-                    if role=="removed" || (org != ORG && org!=TWO) || (org==TWO && role=="peer-revoked") || !matches!(subject.as_str(), ACCOUNT|REVIEWER|CHECK|DESK_VISITOR|THIRD_HOLDER) {
+                    if role=="removed" || (org != ORG && org!=TWO) || !matches!(subject.as_str(), ACCOUNT|REVIEWER|CHECK|DESK_VISITOR|THIRD_HOLDER) {
                         return StatusCode::NOT_FOUND.into_response();
                     }
                     let revoked = role == "revoked" && subject == ACCOUNT;
                     let role = if revoked { "admin" } else { role };
-                    Json(json!({"membership_id":"m","user_id":subject,"role":if subject==DESK_VISITOR {"viewer"}else if role=="editorial-team" || role=="sales-team" && (subject==ACCOUNT || subject==REVIEWER) {"admin"}else if subject!=ACCOUNT || role=="peer-revoked" {"member"}else{role},"revoked_at":revoked.then_some("2026-01-01T00:00:00Z"),
+                    Json(json!({"membership_id":"m","user_id":subject,"role":if subject==DESK_VISITOR {"viewer"}else if role=="editorial-team" || role=="sales-team" && (subject==ACCOUNT || subject==REVIEWER) {"admin"}else if subject!=ACCOUNT {"member"}else{role},"revoked_at":revoked.then_some("2026-01-01T00:00:00Z"),
                         "scope_source":"role","allowed_service_ids":null,"effective_allowed_service_ids":[],
                         "created_at":"then"})).into_response()
                 }
@@ -1264,7 +1264,8 @@ async fn blueprint_effects_discovered_authorized_and_reconciled_on_both_channels
         assert!(api["components"]["schemas"][schema].is_object(), "{schema}")
     }
     let mut graph = table_graph(json!([row("auto", "permit")]));
-    graph["nodes"][0]["action"]["table"]["action"] = json!("simulate_effect");
+    graph["nodes"][0]["action"]["table"]["action"] = json!("dispatch_data");
+    graph["nodes"][0]["action"]["table"]["simulation"] = json!("local");
     let mut run = Value::Null;
     for (i,action) in [
  json!({"kind":"save","graph":graph}),
@@ -2126,8 +2127,8 @@ async fn blueprint_governance_one_template_three_constitutions_and_sole_controls
                 "expiresAt":DateTime::from_millis(expires as i64*1000)
             }).await.unwrap();
         }
-        let gov = annual_path(&app, "getOrbitGovernance", "commitOrbitGovernance", None).await;
-        let controls = annual_path(&app, "getOrbitControls", "commitOrbitControls", None).await;
+        let gov = annual_path(&app, "getOrbitGovernance", "commitOrbitGovernance").await;
+        let controls = annual_path(&app, "getOrbitControls", "commitOrbitControls").await;
         let root = gov.strip_suffix("/governance").unwrap();
         for (i, change) in [import.clone(), json!({"kind":"publish","draft":1})]
             .into_iter()
@@ -2325,7 +2326,7 @@ async fn foundation_for(app: &App, org: &str, draft: Value) {
     expect(app,M::POST,&gov,&keyed(h,&format!("motion-{i}")),json!({"expectedRevision":i,"action":action}),200).await;
  }
 }
-async fn annual_path(app: &App, get_id: &str, post_id: &str, preview: Option<&str>) -> String {
+async fn annual_path(app: &App, get_id: &str, post_id: &str) -> String {
     let api = expect(
         app,
         M::GET,
@@ -2341,12 +2342,6 @@ async fn annual_path(app: &App, get_id: &str, post_id: &str, preview: Option<&st
         .find(|(_, x)| x["get"]["operationId"] == get_id)
         .unwrap();
     assert_eq!(ops["post"]["operationId"], post_id);
-    if let Some(name) = preview {
-        assert_eq!(
-            paths[&format!("{path}/preview")]["post"]["operationId"],
-            name
-        );
-    }
     path.replace("{organization}", ORG)
 }
 
@@ -2377,11 +2372,10 @@ async fn prepare_funded(app: &App, blind: bool, base: i64) -> (Value, Value, Val
     let root = format!("/api/v1/companies/{ORG}/blueprint");
     let budget = format!("/api/v1/companies/{ORG}/budget");
     let mut graph = table_graph(json!([row("auto", "permit")]));
-    graph["nodes"][0]["action"]["table"]["action"] = json!(if blind {
-        "simulate_blind"
-    } else {
-        "simulate_effect"
-    });
+    graph["nodes"][0]["action"]["table"]["action"] = json!("dispatch_data");
+    if !blind {
+        graph["nodes"][0]["action"]["table"]["simulation"] = json!("local");
+    }
     let mut run = Value::Null;
     for (i,action) in [
         json!({"kind":"save","graph":graph}),
@@ -2920,8 +2914,8 @@ async fn pause_during_effect(at: Cut) {
     let budget = format!("/api/v1/companies/{ORG}/budget");
     let month = format!("{budget}?period=202701");
     let path = format!("{root}/lifecycle");
-    let scope = "simulate_effect";
-    let mut charter = crate::blueprint::lifecycle_tests::mandates(TWO);
+    let scope = "dispatch_data";
+    let mut charter = crate::blueprint::lifecycle_tests::mandates();
     let mut rule = charter["controls"]["rules"][0].clone();
     rule["action"] = json!(scope);
     rule["separate"] = json!(false);
@@ -3211,7 +3205,7 @@ async fn first_budget_pause(uri: String, require_replica: bool) {
             .unwrap(),
         0
     );
-    annual_foundation(&app, crate::blueprint::lifecycle_tests::mandates(TWO)).await;
+    annual_foundation(&app, crate::blueprint::lifecycle_tests::mandates()).await;
     let motion = lifecycle_vote(&app, ORG, "2027 0 Pause".into()).await;
     let cmd = json!({"year":2027,"edition":4,"expectedRevision":0,"action":{"kind":"decide","motion":motion,"directive":"pause"}});
     let execute = || {
@@ -3311,7 +3305,7 @@ async fn first_budget_pause(uri: String, require_replica: bool) {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_STREAM_URI or replica set TEST_MONGODB_URI"]
-async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
+async fn blueprint_lifecycle_rejects_pair_actions_and_stops_new_work() {
     use crate::blueprint::lifecycle_tests::*;
     let (app, _p, role, _, _, _) = bound(
         std::env::var("TEST_MONGODB_STREAM_URI")
@@ -3319,7 +3313,7 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
             .unwrap(),
     )
     .await;
-    let path = annual_path(&app, "getOrbitLifecycle", "commitOrbitLifecycle", None).await;
+    let path = annual_path(&app, "getOrbitLifecycle", "commitOrbitLifecycle").await;
     let url = format!("{path}?year=2027");
     let web = || browser(&app, ACCOUNT, Some("g".into()));
     let audit = || browser(&app, REVIEWER, Some("review".into()));
@@ -3328,27 +3322,10 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
     for h in [web(), proxy()] {
         expect(&app, M::GET, &url, &h, Value::Null, 403).await;
     }
-    annual_foundation(&app, mandates(TWO)).await;
+    annual_foundation(&app, mandates()).await;
 
     let executor = || browser(&app, CHECK, Some("check".into()));
-    let api = expect(
-        &app,
-        M::GET,
-        "/api/nyxid/openapi.json",
-        &HeaderMap::new(),
-        Value::Null,
-        200,
-    )
-    .await;
-    let relation = api["paths"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .find(|(_, v)| v["get"]["operationId"] == "getOrbitRelationship")
-        .unwrap()
-        .0
-        .replace("{organization}", ORG);
-    let relationship = format!("{relation}?year=2027&counterparty={TWO}");
+    let relationship = format!("{path}/relationship?year=2027&counterparty={TWO}");
     for h in [proxy(), web()] {
         expect(&app, M::GET, &relationship, &h, Value::Null, 404).await;
     }
@@ -3361,7 +3338,7 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
         200,
     )
     .await;
-    foundation_for(&app, TWO, mandates(ORG)).await;
+    foundation_for(&app, TWO, mandates()).await;
     let root = path.trim_end_matches("/lifecycle");
     let pass = |org: &'static str, text: String| lifecycle_vote(&app, org, text);
     let save = |rev: i64, action: Value, h: HeaderMap, status: u16| {
@@ -3380,49 +3357,17 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
             .await
         }
     };
-    for (revision, directive) in ["group", "split", "merge"].into_iter().enumerate() {
-        let revision = revision as i64;
-        for (org, other) in [(ORG, TWO), (TWO, ORG)] {
-            let name = match directive {
-                "group" => "Group",
-                "split" => "Split",
-                _ => "Merge",
-            };
-            let motion = pass(
-                org,
-                format!("2027 {revision} {name} {other} source destination shared 4102444800"),
-            )
-            .await;
-            let a = json!({"kind":"decide","motion":motion,"directive":directive,"terms":{"peer":other,"source":"source","destination":"destination","permit":"shared","until":4102444800_u64}});
-            if org == ORG {
-                let mut forged = a.clone();
-                forged["terms"]["permit"] = json!("broader");
-                save(revision, forged, executor(), 409).await;
-                save(revision, a.clone(), proxy(), 403).await;
-                save(revision, a.clone(), executor(), 200).await;
-                expect(&app, M::GET, &relationship, &web(), Value::Null, 404).await;
-            } else {
-                expect(
-                    &app,
-                    M::POST,
-                    &path.replace(ORG, TWO),
-                    &keyed(executor(), &format!("link-{revision}")),
-                    cmd(revision, a),
-                    200,
-                )
-                .await;
-            }
-        }
-        let shared = expect(&app, M::GET, &relationship, &web(), Value::Null, 200).await;
-        assert_eq!(
-            shared,
-            expect(&app, M::GET, &relationship, &proxy(), Value::Null, 200).await
-        );
-        assert_eq!(shared["directive"], directive);
-        assert!(!shared.to_string().contains("Private company"));
-        println!("lifecycle matched {shared}");
+    let original = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
+    for directive in ["group", "split", "merge", "withdraw"] {
+        let a = json!({"kind":"decide","motion":1,"directive":directive,"terms":{"peer":TWO,"source":"source","destination":"destination","permit":"shared","until":4102444800_u64}});
+        save(0, a.clone(), executor(), 422).await;
+        save(0, a, proxy(), 422).await;
     }
-    *role.lock().unwrap() = "peer-revoked";
+    assert_eq!(
+        original,
+        expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await
+    );
+    *role.lock().unwrap() = "removed";
     for h in [web(), proxy()] {
         expect(&app, M::GET, &relationship, &h, Value::Null, 404).await;
     }
@@ -3437,7 +3382,7 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
     };
     expect(&app,M::POST,&b,&web(),money("caps",json!({"kind":"open","currency":"USD","limits":{"company":100,"project":100,"department":100,"employee":100,"root":100}})),200).await;
     let first = expect(&app, M::POST, &b, &web(), reserve("old"), 200).await;
-    let pause = pass(ORG, "2027 3 Pause".into()).await;
+    let pause = pass(ORG, "2027 0 Pause".into()).await;
     let decision = |motion: i64, d: &str| json!({"kind":"decide","motion":motion,"directive":d});
     let month = format!("{b}?period=202701");
     let race = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
@@ -3447,7 +3392,7 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
     );
     let stop = async {
         race.0.notified().await;
-        let r = save(3, decision(pause, "pause"), executor(), 200).await;
+        let r = save(0, decision(pause, "pause"), executor(), 200).await;
         let paused = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
         assert_eq!(paused["mode"], "paused");
         let before = expect(&app, M::GET, &month, &proxy(), Value::Null, 200).await;
@@ -3474,7 +3419,7 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
     assert_eq!(late.2["error"], "company_paused");
     assert_eq!(after["revision"], 2);
     assert_eq!(after["receipts"][1], first);
-    assert_eq!(r, save(3, decision(pause, "pause"), executor(), 200).await);
+    assert_eq!(r, save(0, decision(pause, "pause"), executor(), 200).await);
     let blocked = crate::blueprint::admit_new(&app, ISSUER, ORG, None)
         .await
         .unwrap_err();
@@ -3519,12 +3464,12 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
         expect(&app, M::POST, &b, &proxy(), reserve("old"), 200).await
     );
     for (n,change) in [json!({"kind":"claimPlan","id":30,"claim":"test"}),json!({"kind":"flow","action":{"kind":"start","version":2,"key":"new","trigger":"manual","input":{"amountMinor":1,"values":{}}}})].into_iter().enumerate(){
- let e=expect(&app,M::POST,root,&keyed(web(),&format!("stop-{n}")),json!({"expectedRevision":16,"change":change}),409).await;
+ let e=expect(&app,M::POST,root,&keyed(web(),&format!("stop-{n}")),json!({"expectedRevision":7,"change":change}),409).await;
  assert_eq!(e["error"],"company_paused");
  }
     expect(&app, M::GET, &relationship, &proxy(), Value::Null, 404).await;
-    let resume = pass(ORG, "2027 4 Resume".into()).await;
-    save(4, decision(resume, "resume"), executor(), 200).await;
+    let resume = pass(ORG, "2027 1 Resume".into()).await;
+    save(1, decision(resume, "resume"), executor(), 200).await;
     let active = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
     let at = active["resumed"].as_u64().unwrap();
     assert!(crate::blueprint::admit_new(&app, ISSUER, ORG, Some(at))
@@ -3541,7 +3486,7 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
         previous,
         raw.find_one(tenant.clone()).await.unwrap().unwrap()
     );
-    let wind = pass(ORG, "2027 5 WindDown".into()).await;
+    let wind = pass(ORG, "2027 2 WindDown".into()).await;
     let race = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
     let inflight = crate::budget::BEFORE_GUARD.scope(
         race.clone(),
@@ -3549,7 +3494,7 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
     );
     let stop = async {
         race.0.notified().await;
-        save(5, decision(wind, "windDown"), executor(), 200).await;
+        save(2, decision(wind, "windDown"), executor(), 200).await;
         let check = expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await;
         assert_eq!(check["mode"], "windingDown");
         assert!(check["blockers"]
@@ -3569,7 +3514,7 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
     assert_eq!(after_exit["revision"], 3);
     assert_eq!(after_exit["receipts"][2], resumed);
     println!(
-        "wind-down r6, staged reserve HTTP {} {}, month r3 held 20",
+        "wind-down r3, staged reserve HTTP {} {}, month r3 held 20",
         rejected.0, rejected.2
     );
     let invoice = money(
@@ -3594,24 +3539,47 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
         refunded,
         expect(&app, M::POST, &b, &web(), credit, 200).await
     );
-    let protected = app.store.durable_collection("orbitRegulated");
-    let subject = doc! {"issuer":ISSUER,"organization":ORG,"year":2027_i64};
-    protected
-        .insert_one(doc! {"_id":&subject,"records":{"cases":[{"material":"private_test"}]}})
-        .await
-        .unwrap();
+    let protected = app.store.durable_collection("orbitBlueprints");
+    let subject = doc! {"issuer":ISSUER,"organization":ORG};
+    let stop = doc! {"id":19_i64,"edition":1_i64,"actor":ACCOUNT,"at":at as i64,
+    "target":{"kind":"company"},"reason":"private_test"};
+    assert_eq!(
+        protected
+            .update_one(
+                doc! {"_id":&subject},
+                doc! {"$push":{"controls.stops":stop}}
+            )
+            .await
+            .unwrap()
+            .modified_count,
+        1
+    );
+    // A company stop suspends the officer's mandate too. A narrower stop
+    // must block archive without denying access to the annual inventory.
+    expect(&app, M::GET, &url, &web(), Value::Null, 403).await;
+    assert_eq!(
+        protected
+            .update_one(
+                doc! {"_id":&subject},
+                doc! {"$set":{"controls.stops.0.target":{"kind":"flow","flow":"other"}}}
+            )
+            .await
+            .unwrap()
+            .modified_count,
+        1
+    );
     let held = expect(&app, M::GET, &url, &web(), Value::Null, 200).await;
     assert!(held["blockers"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|r| r["category"] == "retention" && r["reason"] == "protected"));
+        .any(|r| r["reason"] == "protected"));
     assert!(!held.to_string().contains("private_test"));
     assert_eq!(
         protected
             .update_one(
                 doc! {"_id":&subject},
-                doc! {"$set":{"records.cases.0.material":mongodb::bson::Bson::Null}}
+                doc! {"$set":{"controls.stops.0.reason":"redacted"}}
             )
             .await
             .unwrap()
@@ -3636,24 +3604,18 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
             .deleted_count,
         1
     );
-    let early = pass(ORG, "2027 6 Archive".into()).await;
-    save(6, decision(early, "archive"), executor(), 409).await;
-    let mut rev = 6;
-    for k in [
-        "orders",
-        "refunds",
-        "taxes",
-        "receivables",
-        "debts",
-        "access",
-        "assets",
-        "retention",
-    ] {
-        let line = json!({"kind":"file","key":k,"category":k,"owner":ACCOUNT,"source":format!("register_{k}"),"since":at-86400,"due":at+86400,"amount":0});
+    let early = pass(ORG, "2027 3 Archive".into()).await;
+    save(3, decision(early, "archive"), executor(), 409).await;
+    let mut rev = 3;
+    for k in ["drawings", "field_notes", "storage"] {
+        let line = json!({"kind":"file","key":k,"category":k,"retain":k=="storage","owner":ACCOUNT,"source":format!("register_{k}"),"since":at-86400,"due":at+86400,"amount":0});
         save(rev, line, web(), 200).await;
-        let ok = json!({"kind":"verify","key":k,"evidence":format!("local_{k}"),"retained":k=="retention"});
+        let ok = json!({"kind":"verify","key":k,"evidence":format!("local_{k}"),"retained":k=="storage"});
+        let mut altered = ok.clone();
+        altered["retained"] = json!(k != "storage");
+        save(rev + 1, altered, peer(), 409).await;
         save(rev + 1, ok.clone(), proxy(), 403).await;
-        save(rev + 1, ok, if rev == 6 { audit() } else { peer() }, 200).await;
+        save(rev + 1, ok, if rev == 3 { audit() } else { peer() }, 200).await;
         rev += 2;
     }
     let close = pass(ORG, format!("2027 {rev} Archive")).await;
@@ -3670,13 +3632,13 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
         200,
     )
     .await;
-    // Even a blanked field is not evidence that the retired private book has been released.
+    // Changing the reason cannot lift a stop.
     let locked = expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await;
     assert!(locked["blockers"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|r| r["category"] == "retention" && r["reason"] == "protected"));
+        .any(|r| r["reason"] == "protected"));
     assert_eq!(
         save(rev, decision(close, "archive"), executor(), 409).await["error"],
         "lifecycle_pending"
@@ -3684,10 +3646,13 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
     // Remove the synthetic fixture only in this isolated test database, then exercise a clear book.
     assert_eq!(
         protected
-            .delete_one(doc! {"_id":&subject})
+            .update_one(
+                doc! {"_id":&subject},
+                doc! {"$pull":{"controls.stops":{"id":19_i64}}}
+            )
             .await
             .unwrap()
-            .deleted_count,
+            .modified_count,
         1
     );
     let archive = save(rev, decision(close, "archive"), executor(), 200).await;
@@ -3717,9 +3682,9 @@ async fn blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work() {
         expect(&app, M::GET, &url, &proxy(), Value::Null, 200).await
     );
     assert_eq!(view["mode"], "archived");
-    assert_eq!(view["inventory"].as_array().unwrap().len(), 8);
+    assert_eq!(view["inventory"].as_array().unwrap().len(), 3);
     assert_eq!(view["blockers"], json!([]));
-    assert_eq!(view["inventory"][7]["retained"], true);
+    assert_eq!(view["inventory"][2]["retained"], true);
     assert!(crate::blueprint::admit_new(&app, ISSUER, ORG, None)
         .await
         .is_err());

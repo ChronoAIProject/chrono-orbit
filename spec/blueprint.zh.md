@@ -1,6 +1,8 @@
 # 公司蓝图与合成预演
 
-公司业务调整遵守[AI 经营者与平台边界 · 冻结版 v1](operating-boundary.v1.zh.md)。以下接口说明记录实际能力。管理员入口、技术许可或合成预演都不能代替经营任职与真实 AI 判断。
+公司业务调整遵守[AI 经营者与平台边界 · 冻结版 v1](operating-boundary.v1.zh.md)。以下接口说明记录实际能力。管理员入口、技术许可或合成预演都不能代替经营任职与真实 AI 判断。 当前称谓和授权以[公司总经理的服务权限 v2](company-mandate.v2.zh.md)为准。本文标为历史的章节仅保留原始需求和旧验收记录。历史专用接口、旧数据库格式及原实现方式均已退出当前合同。
+
+公司数据格式只有一个当前写入和读取路径。定义版中的职责放在 `definition.roles`，命令回执保存在 `receipts`，组织图只持有本公司节点和边。带未识别字段的旧文档不执行、不覆盖。开发环境更换存储格式时需独立保全原数据，不用线上兼容分支修改历史。
 
 公司管理员在 `/{locale}/blueprint?organization=<UUID>` 打开已绑定的公司。管理者能在服务运行时新增对象、字段、关系、状态和视图，校对草稿后发布。最小反例是把终态从“交付”改成“归档”，让旧简报也意外归档。为此，实例始终引用创建时的发布版。
 
@@ -285,6 +287,8 @@ verify.blueprint 覆盖 decision_range、decision_hit、decision_leader、decisi
 
 ## 跨服务动作与补偿（#38）
 
+`DecisionTable.simulation` 是本地演练的显式选择。未配置或 `unavailable` 保持冻结，`local` 支持冲销，`localCorrection` 追加更正。任意改名都不改变这些行为。技术许可和演练回执均不证明有真实 AI 员工判断、服务授权或实际采用。
+
 最小反例是订单已写入，调用者没收到响应。换键重发可能生成第二单。这里用有独立写入和查询结果的合成服务演练。用户在决策表填写动作名。审批通过的运行单由原申请人登记意图，再按原键查证。公司管理员可以查看进度，只有原申请人经实时 Manage 验权才可发起。owner 是待查责任人，不能用来授予执行权限。
 
 ```text
@@ -298,14 +302,14 @@ verify.blueprint 覆盖 decision_range、decision_hit、decision_leader、decisi
           + 原键已有效果 -> 核对来源、输入、步骤与上笔引用后登记
           + 尚无记录 -> 授权与持有代次复核 -> 持久发送标记 -> 合成服务
               + 有查询和原键去重 -> 独立回读服务记录再确认
-              + 无合同的盲发演练 -> 发送前即冻结，不自动补发
+              + 无查证合同 -> 冻结，零发送
         compensate(key, reason) -> 保留原结果，另一次 recover 处理
-          + 订单 -> 追加冲销；发布 -> 追加更正
+          + local -> 追加冲销，localCorrection -> 追加更正
           + 失败或未知 -> 保留补偿未决
   -> getOrbitBlueprint 的 workflows.effects 回读实际进度
 ```
 
-外层受理回执只确认命令入账。传输失败先用原 HTTP 键取回执，原键同参重放返回同一回执。重领已过期租约是新命令，仍使用原业务 key。相同业务 key 不得换运行号、申请人或责任人，也不得换 key 再消费原批准。服务回执只能来自服务端查询，客户端不能传目标 URL、金额、成功状态或凭据。模拟订单 simulate_order 与模拟发布 simulate_publish 在 orbitSyntheticDeliveries 按签发方、组织、业务 key 和步骤唯一写入。simulate_blind 刻意无去重和可用查证，丢响应后展示待查责任、业务对象、原金额和原键。三个名称是明示的演练范围。其他动作没有发送实现。
+外层受理回执只确认命令入账。传输失败先用原 HTTP 键取回执，原键同参重放返回同一回执。重领已过期租约是新命令，仍使用原业务 key。相同业务 key 不得换运行号、申请人或责任人，也不得换 key 再消费原批准。服务回执只能来自服务端查询，客户端不能传目标 URL、金额、成功状态或凭据。本地接收端按签发方、公司、原键和执行步骤去重。
 
 对照锁定的 chrono-app-runtime 52d9478 的 RecoverableWorkflow::drive 和 chrono-kameo-es 9102cd1 订单 DEMO，采用先保留发送资格、原键查询、只在去重保证下再次发送的顺序。通用工作流的独立进度文档不能和本租户审批撤权在同一写入上竞争。沿用蓝图现有 MongoDB 版本条件写入，意图、持有代次、审批及命令回执共用工作区。合成服务单独保存效果，用服务记录逐项核对，不把工作区写成功当成送达。只有执行前重读的状态有效，跨越最终查权和外部落库的竞态仍需正式服务配合。所有判断用服务时钟，补偿只针对已核原结果，保留原因和两份记录。
 
@@ -313,7 +317,7 @@ verify.blueprint 覆盖 decision_range、decision_hit、decision_leader、decisi
 | --- | --- | --- |
 | #38.1 | openchrono:deploy-local、openchrono:verify | blueprint_effects.rs 的 four_interruptions 检查代次。blueprint_channels.rs 的 blueprint_funded_four_interruptions 取消真实路由请求，在独立副本集库核对原键、服务原件、插入次数和月账。每处重新建立应用和数据库连接两次。覆盖合成接收方和模拟身份，不覆盖进程崩溃、真实外部服务或网络断包 |
 | #38.2 | openchrono:interrogate、openchrono:implement | no_contract_expired_lease 核对换键、异参、过期和旧持有者。revocation_racing_send 竞争相同版本，检查撤权后零送达和金额不符拒绝，对应 #37.4 |
-| #38.3 | app-frameworks、openchrono:verify | blind_loss 检查两次原键重放和新请求均无第二次送达。未知真实合同保持冻结，不能通过 API 自报完成 |
+| #38.3 | app-frameworks、openchrono:verify | 未配置本地演练时不发出请求。已发送但回执未知时保持待核，禁止以客户端状态确认 |
 | #38.4 | openchrono:implement、openchrono:verify | funded_effect_keeps_the_actual_hold_when_compensation_is_unconfirmed 以月账原件检验补偿失败、已结算、盲发、并发及冲销后的显式结算。append_reversal 检查原记录仍在及更正或冲销的引用。外部付款、退款及真实票据未验 |
 | #38.5 | openchrono:verify、openchrono:ship-change | blueprint_effects_discovered 经 NyxID OpenAPI 发现，在两个入口交换写入、重放、读回，验证越权、跨租户、过期和伪造回执拒绝。真实 NyxID、实际服务回执、生产与落地仍缺 |
 
@@ -350,7 +354,9 @@ verify.blueprint 覆盖 decision_range、decision_hit、decision_leader、decisi
 
 verify.budget 的 effect_hold、settle 核对金额、归属和受保护时的结算拒绝。MongoDB 事务、会话、条件写与回执读回由副本集行为测试覆盖。verify.blueprint 覆盖 effect_intent、effect_claim、effect_fence、effect_send、effect_compensate、effect_proof、effect_step、effect_replay、effect_authority、delivery_ready。BSON、公司身份、时钟、服务查询和消息映射是行为测试边界。两端通过同一命令和读模型访问，无额外守护进程。
 
-## 公司驾驶台与会议台账（#39）
+## 历史场景 · 公司驾驶台与会议台账（#39）
+
+本节到下一章前为历史取证记录。现行平台不装载专用业务控制台或会议处理逻辑。
 
 负责人从议题追查哪次执行在等谁。最小反例是同一个运行已进入下一步，却把上一步的受派人标成当前执行人。按原运行的进入记录核对派发键、步骤和次数，分别标明 Orbit 记录时刻和 Guild 观察时刻。未观察的工单保持未知。
 
@@ -411,6 +417,8 @@ Guild 领工 -> 当前工单和运行代次 -> brief.sh 核对 -> 本机 Codex �
 - **openchrono:verify**　运行登记的 `test.brief-executor`，用替身检查首稿、同运行重放、他单、评审错配、中断和工具调用。实机分别核对目录 1 和 2 的 work.json、events.jsonl 与 result.json，对齐 Guild 持有人、运行、用量及评审原件。没有账单时保持费用待核。模型只提供稿件，不能批准、发布、支付或解除原有授权条件。
 
 ## 从指定记录到下一次工作（#130）
+
+流程 `guild` 步骤可同时声明 `assigneeNode` 和 `reviewerNode`。两项都空表示按公司已设置的部门路由和负责人复核。定向时两项均为本部门内不同的组织节点。创建和启动前验证当前组织图、部门映射、在岗限制和接工资格，按原工单逐轮核实经办和复核身份。部分声明、同人、越界或映射改变时拒绝。人员变更需重新发布或核对，不能自动回到部门派发。工作包不携带员工凭证。
 
 运营和咨询可以使用不同的已发布定义。公司管理员选择记录、输入视图及本次交出的字段。目标、验收描述、岗位和流程限额取自已发布流程。公司决定字段含义和业务目标，平台检查类型、权限、版本和来源。此入口不读取客户保密柜或本机私有资料。
 
@@ -744,7 +752,7 @@ Card 的 `rates` 允许在单条记录上声明 1 到 4 个不同名的比值，
 
 同一份数据模型提供独资、合伙、董事会起点，网页允许编辑条款、机构及规则的 JSON。条款包括原文、来源、责任人、层级和适用动作。法定、章程、部门依次收窄权限，低层不能扩大权限或替换有权机构。qualified 保留给适格判断，prohibited 禁止，delegable 与 reserved 都要走指定机构。没有实现对外授权。改章不能删除原法定约束、替换审查人、改辖区或改持股。初版与改章需要指定的独立成员提交依据，系统只核对身份与引用。未知辖区、缺依据、缺审查不自动通过。未接辖区法规库、职业资格或签署服务，内部审查不构成法律意见。
 
-表决从 opens 起到 closes 前，时间均由服务端核对。opens 为 0 表示立即。机构的通知期、书面许可、法定人数、人数或权益计票、类别否决、分数门槛及唱票时限随版本冻结。创办协议要求全体直接同意，截止后唱票窗口为一天。后续按原制度的 countWindowSeconds 执行。全部表态后可提前唱票。弃权计入到场，回避移出分母和到场人数，法定人数保持原数。一致同意要求全体明确同意。每个主体和代理人限一票，代理有期限且不能代理回避，受派执行人不得批准自己的事项。撤回后另立新案，原票不转移。改章公布时，旧制度下未决事项须重新提案。发行给已有持有人，转让限同类且转出人本人同意并保有正份额。暂不支持退出、新增持有人、跨类别转换或自动变更 NyxID。
+表决从 opens 起到 closes 前，时间均由服务端核对。opens 为 0 表示立即。机构的通知期、书面许可、法定人数、人数或权益计票、类别否决、分数门槛及唱票时限随版本冻结。创办协议要求全体直接同意，唱票窗口使用提交章程中修章机构的 countWindowSeconds。后续按原制度执行。全部表态后可提前唱票。弃权计入到场，回避移出分母和到场人数，法定人数保持原数。一致同意要求全体明确同意。每个主体和代理人限一票，代理有期限且不能代理回避，受派执行人不得批准自己的事项。撤回后另立新案，原票不转移。改章公布时，旧制度下未决事项须重新提案。发行给已有持有人，转让限同类且转出人本人同意并保有正份额。暂不支持退出、新增持有人、跨类别转换或自动变更 NyxID。
 
 参照 [FRC 2024](https://www.frc.org.uk/library/standards-codes-policy/corporate-governance/uk-corporate-governance-code/) 对宗旨和职责的区分、[COSO](https://www.coso.org/internal-control) 对内部控制的说明和 [DMN 1.5](https://www.omg.org/spec/DMN/1.5/) 对决策建模的表达。实际权利取自公司原件。沿用 #16 版本台账和 #37 代理期限判断。对照 chrono-kameo-es 订单演练的受理、持久化与回执恢复，治理与蓝图共用租户的多数派条件写入，命令结果与执行任务同写。失去响应后相同主体用原键同参重送。网页在本次页面存活期间保留重送数据。旧文档缺 governance 时按空台账读取，启用前需要全部写入副本识别新字段。治理数据不进入管理员蓝图快照。
 
@@ -807,6 +815,24 @@ process 一次最多 100 个对象。相同动作和对象只接受一个案子�
 | #43.5 | openchrono:verify、openchrono:ship-change | 两端服务发现、可见数据分离、旧键冲突、Web 经办与值班视图回放。实际外部效果、真实委托、生产未验 |
 
 verify.blueprint 生产判断覆盖 duty_observed、duty_shape、duty_identity、duty_visible、duty_distinct、duty_path_time、duty_link、duty_covers、duty_step、duty_outcome、duty_gate、control_actor、matrix_rule、assignment_key、routine_allowed、within_allowance、allowed_internal、exception_window、exception_live、stop_target、stop_applies、resume_ready。严格验证范围是这些判断及整数边界。集合遍历、数据库事务、授权事实与执行时刻仍由行为测试和外部原件核对。
+
+## 单公司暂停、复业、清算和归档（#75）
+
+`getOrbitLifecycle` 和 `commitOrbitLifecycle` 只访问当前公司。年度授权限定可见清单，暂停状态跨年保持。全公司停权时也不能借年度权限访问。服务端只接受 `pause`、`resume`、`windDown` 和 `archive`，拒绝附带其他公司或移交协议的参数。每项动作都须有本公司已通过、未消费的相符决议和有效授权。
+
+```text
+本公司决议 ──暂停──> 拒绝新任务、预占与首次发送，保留原号查证和结清
+           ├─复业──> 仅处理复业后的新时段
+           └─清算──> 登记公司清单，逐项独立核查
+                       ├─ 有未结项或无有效保留记录 ──> 保持待核
+                       └─ 决议、复核和未结项检查均通过 ──> 归档
+```
+
+清单的 `category`、`retain`、负责人、原始依据和期限由公司显式提供。复核人须独立，保留意见必须与清单一致。未完工、效果未知、预算占用、未完成的交接和有效停办记录仍阻断归档。归档不删除组织、工作区或原账。验收查看 `blueprint_lifecycle_rejects_pair_actions_and_stops_new_work` 与 `chart_is_local_and_rejects_peer_declarations_without_granting_access`。
+
+## 历史需求和取证记录
+
+下文各行业事项、旧格式和当时的测试原件仅用于追溯，不能据此调用已退役的路由、恢复旧写者或宣称通过当前验收。行业场景由公司数据表达，判断由有权的 AI 员工完成。
 
 ## #44 目标树与经营计划
 
@@ -1184,27 +1210,9 @@ interrogate、implement、verify 见 blueprint_incident_revoked_while_staged、e
 
 仅覆盖既有三种合成动作。服务健康、复演与通知范围由有权人提供，未发送消息、未验证外部送达。远端仅可核当前请求人，最后一次资格响应与本地事务之间没有跨系统原子保证。原指挥失权至授权接班人接受之间可能空缺，若无有效提名则保持未决，其他 Handle、管理员或审批人都不能据此强接。名单不证明他人此刻仍有权。真实身份、切主及生产未验。
 
-## #75 集团关系、暂停与退出
+### 历史 · #75 旧集团关系
 
-同一人看到两家公司目录，不能凭此查对方的员工、账或客户。依 [NyxID 组织合同](https://github.com/ChronoAIProject/NyxID/blob/e8d1253c3f46266a55b720b2ca1ba1793a129096/docs/site/shared/concepts/organizations.md) 保留每个发行方和组织 UUID。蓝图中的集团关系与公司退出或 getOrbitLifecycle、commitOrbitLifecycle、getOrbitRelationship 使用年度 lifecycle 个人授权。orbitLifecycle 在一家公司共用一个槽位，下一年不能绕过暂停。明细只对相应年度可见。
-
-```text
-#40 双方独立动议 --> 各自 #42 指定执行人本人 Approve --> 本地决议历史
-   +-- 两侧业务授权、代号、期限均匹配 --> 只给授权映射和两侧动议号
-   +-- 有一侧未准、撤回、换章或暂停 --> 404
-本方动议暂停 --> 新动作停止，原键可查询
-   +-- 复业 --> 跳过过期时段
-   +-- 清算 --> 经办登记，独立复查，核对服务未结项 --> 归档或保持待核
-```
-
-| 原项 | 技能、严格 verify.blueprint 和验收 |
-| --- | --- |
-| 1 | prd-development、architect 沿 #15 一次验原请求，逐侧查绑定、#48 consolidate.consult、lifecycle Handle。exit_mandate、succession_scope、succession_match 绑定年度、修订、决议与双向许可。前端展示动议原文，双方各用自己的对方 UUID。单边、伪造和撤权均拒绝 |
-| 2 | app-frameworks、interrogate 保留原组织、账和工作区，按来源、接收、许可和截止时间配对。两组织分别演练集团、分拆、合并，原件只存本方。提供继承映射，不移交账号或复制员工和原始资料 |
-| 3 | implement、verify 由 operating_change、company_operating、skip_slot 约束暂停和恢复。#36 新派工未入库，#45 已占用原键原文返回，新键被拒。#17 认领、#38 首发、#47 模拟发送、#73 试用及排程接同一判断。保留查证、纠正和结清。复业秒及之前的时段只消费，不创建新单 |
-| 4 | interrogate、implement 由 exit_entry、exit_clear、departure_pending、exit_complete 检查八类清单、责任人、账龄、独立核实和保留期。核对 #23 交接、未查证外部权限、未结订单、占用、凭证、税务和保全。合成测试先以缺项和未结预算阻断，再结清并归档。原绑定仍可读，另一公司仍营业 |
-| 5 | deploy-local、ship-change 见 blueprint_lifecycle_requires_reciprocal_mandates_and_stops_new_work、lifecycle_resume_consumes_old_slots_without_starting_work、前端主体错配及 Chrome 合成撤权回放。匿名缺参最初返回 400，改为先鉴权后原发现测试通过 |
-
+#104 的双边设计已按冻结规范 v2 退役。现行单公司操作见上文。
 ### 暂停与私有台账（#75 第 3 项，#65、#68、#73）
 
 openchrono:interrogate 在 f68712a 的真实单节点副本集上用 pause_before_private_commit 挂起已通过预检的请求。暂停动议已表决，执行人提交首份决议，代理回读 paused r1 后才放行原请求。咨询笔记 r8→9、专业服务升级 r15→16、试用子额度 r6→7 原来均返回 200。暂停与业务写入争用同一蓝图，但暂停事务恢复原修订号，事后只查修订号看不出已经停业。

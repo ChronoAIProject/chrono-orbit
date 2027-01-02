@@ -1,20 +1,19 @@
 import type { DutyBook, DutyOrder } from './duty.ts'
 import { companyCall, CompanyError, companyPath, equalFields } from './companies.ts'
 import type { CompanyDetail } from './companies.ts'
-import { validClaimValue, validServiceAccountSubject as uuid } from './permissions.ts'
+import { validServiceAccountSubject as uuid } from './permissions.ts'
 
-type Sample = { prompt: string; expected: string }
 export type Job = {
   id: string; title: string; need: string; qualification: string; scope: string; seats: number
   node: string; version: number; budgetMinor: number; excludes: string[]
   skills: { name: string; version: string }[]; services: { serviceId: string; endpointId: string }[]
-  samples: Sample[]; pass: number
+  assessmentWorkflow: number
 }
 export type StaffingAction =
   | { kind: 'duty'; order: DutyOrder }
   | { kind: 'approve'; position: Job }
   | { kind: 'resize'; position: string; seats: number }
-  | { kind: 'trial'; position: string; agentId: string; validUntil: number; evidence: string; answers: string[] }
+  | { kind: 'trial'; position: string; agentId: string; validUntil: number; evidence: string }
   | { kind: 'hire'; trial: string; share: number; costMinor: number }
   | { kind: 'onboard'; appointment: string }
   | { kind: 'retire'; position: string }
@@ -26,29 +25,16 @@ export type Appointment = {
 type Context = Pick<CompanyDetail, 'issuer' | 'subject' | 'organizationId'> & { workspaceId: string; revision: number }
 export type StaffingView = Context & {
   duty: DutyBook
-  positions: { job: Omit<Job, 'samples'> & { samples: unknown[] }; departmentId: string; retired: boolean }[]
-  trials: { id: string; agentId: string; position: string; score: number; validUntil: number; evidence: string }[]
+  positions: { job: Job; departmentId: string; retired: boolean }[]
+  trials: { id: string; agentId: string; position: string; authorized: boolean; assessor: string; reviewer: string; validUntil: number; evidence: string }[]
   appointments: Appointment[]
   history: { input: StaffingCommand & { issuer: string; subject: string }; receipt: { requestId: string; revision: number; at: number } }[]
 }
 type Selection = { position: string; scope: string }
-export type Route = Context & Selection & { state: 'waiting' | 'ready'; handler: 'organizationAdmin' | null; agents: string[] }
+export type Route = Context & Selection & { state: 'waiting' | 'ready'; agents: string[] }
 
 function invalid(): never { throw new CompanyError(400, 'invalid_staffing') }
 function uncertain(): never { throw new CompanyError(503, 'staffing_unconfirmed') }
-export function trialSamples(samples: unknown[]): samples is Sample[] {
-  return samples.length > 0 && samples.length <= 32 && samples.every(s => !!s && typeof s === 'object' &&
-    !Array.isArray(s) && Object.keys(s).length === 2 &&
-    'prompt' in s && validClaimValue(s.prompt) && 'expected' in s && validClaimValue(s.expected))
-}
-export function readChecks(data: FormData): Sample[] {
-  const expected = data.getAll('expected')
-  const samples = data.getAll('prompt').map((prompt, index) => ({
-    prompt: String(prompt).trim(), expected: String(expected[index] ?? '').trim(),
-  }))
-  if (samples.length !== expected.length || !trialSamples(samples)) return invalid()
-  return samples
-}
 export function parsePairs(value: string) {
   return value ? value.split(',').map(row => {
     const pair = row.trim().split('@').map(v => v.trim())
@@ -78,7 +64,9 @@ export async function staffing(company: CompanyDetail, workspace: string, signal
   }
   const result: StaffingView = await companyCall(path, subject, signal, request)
   if (!current(result, company, workspace) || !Array.isArray(result.positions) || !Array.isArray(result.trials) ||
-    !result.positions.every(p => Array.isArray(p.job?.samples)) ||
+    !result.positions.every(p => Number.isSafeInteger(p.job?.assessmentWorkflow) && p.job.assessmentWorkflow>0) ||
+    !result.trials.every(t => typeof t.authorized==='boolean' && !!t.assessor && !!t.reviewer && t.reviewer!==t.assessor &&
+      !!t.evidence && !!t.agentId && t.assessor!==t.agentId && t.reviewer!==t.agentId) ||
     !Array.isArray(result.duty?.cases) || !Array.isArray(result.duty.slots) || !Array.isArray(result.duty.suspended) ||
     !Array.isArray(result.duty.departed) || !Array.isArray(result.appointments) || !Array.isArray(result.history)) return uncertain()
   if (command && receipt) {
@@ -93,6 +81,6 @@ export async function staffingRoute(company: CompanyDetail, workspace: string, s
   const path = root(company, workspace) + '/route?' + new URLSearchParams(selection)
   const v: Route = await companyCall(path, company.subject, signal, request)
   if (!current(v, company, workspace) || v.scope !== selection.scope || v.position !== selection.position ||
-    !Array.isArray(v.agents) || (v.agents.length ? v.state !== 'ready' || v.handler !== null : v.state !== 'waiting' || v.handler !== 'organizationAdmin')) return uncertain()
+    !Array.isArray(v.agents) || (v.agents.length ? v.state !== 'ready' : v.state !== 'waiting')) return uncertain()
   return v
 }

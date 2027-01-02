@@ -8,7 +8,7 @@ pub(super) fn graph(n: usize) -> Value {
     let edges = (1..n)
         .map(|i| edge(i, i - 1, "line", 0))
         .collect::<Vec<_>>();
-    json!({"nodeKinds":["unit"],"relations":[{"kind":"line","acyclic":true,"maxOutgoing":1},{"kind":"project","acyclic":true,"maxOutgoing":1},{"kind":"help","acyclic":false}],"nodes":nodes,"edges":edges,"agreements":[]})
+    json!({"nodeKinds":["unit"],"relations":[{"kind":"line","acyclic":true,"maxOutgoing":1},{"kind":"project","acyclic":true,"maxOutgoing":1},{"kind":"help","acyclic":false}],"nodes":nodes,"edges":edges})
 }
 
 fn edge(source: usize, target: usize, kind: &str, from: i64) -> Value {
@@ -113,35 +113,34 @@ async fn chart_rejects_only_simultaneous_cycles_and_keeps_original_schedule() {
 
 #[tokio::test]
 #[ignore = "requires TEST_MONGODB_URI"]
-async fn chart_agreement_needs_reciprocal_authorization_and_never_grants_access() {
+async fn chart_is_local_and_rejects_peer_declarations_without_granting_access() {
     let server = authority(Default::default()).await;
     let db = format!("chart_{}", ObjectId::new());
     let app = replica(&server, &db).await;
     let h = login(&app, FOUNDER).await;
     let a = setup(&app, &h, A).await;
     let b = setup(&app, &h, B).await;
-    let collab = |org: &str, scope: &str| {
-        let mut chart = graph(1);
-        chart["agreements"] = json!([{"id":"joint","peer":org,"scope":scope,"from":0}]);
-        chart
-    };
-    for (rev, peer, scope, path, matched) in [
-        (0, B, "review", &a, 0),
-        (0, A, "other", &b, 0),
-        (2, A, "review", &b, 1),
-        (4, A, "other", &b, 0),
-    ] {
-        expect(&app, M::PUT, path, &h, draft(rev, collab(peer, scope)), 200).await;
-        expect(&app, M::PUT, path, &h, publish(rev + 1, 0), 200).await;
-        let view = expect(&app, M::GET, &a, &h, Value::Null, 200).await;
-        assert_eq!(
-            view["active"]["agreements"].as_array().unwrap().len(),
-            matched
-        );
-        let guest = login(&app, GUEST).await;
-        expect(&app, M::GET, &a, &guest, Value::Null, 403).await;
-        expect(&app, M::GET, &b, &guest, Value::Null, 404).await;
+    for (path, peer) in [(&a, B), (&b, A)] {
+        for declaration in [
+            json!([]),
+            json!([{"id":"joint","peer":peer,"scope":"review","from":0}]),
+        ] {
+            let mut invalid = graph(1);
+            invalid["agreements"] = declaration;
+            expect(&app, M::PUT, path, &h, draft(0, invalid), 400).await;
+        }
+        let n = if peer == B { 2 } else { 3 };
+        expect(&app, M::PUT, path, &h, draft(0, graph(n)), 200).await;
+        expect(&app, M::PUT, path, &h, publish(1, 0), 200).await;
     }
+    for (path, n) in [(&a, 2), (&b, 3)] {
+        let view = expect(&app, M::GET, path, &h, Value::Null, 200).await;
+        assert_eq!(view["active"]["nodes"].as_array().unwrap().len(), n);
+        assert!(view["active"].get("agreements").is_none());
+    }
+    let guest = login(&app, GUEST).await;
+    expect(&app, M::GET, &a, &guest, Value::Null, 403).await;
+    expect(&app, M::GET, &b, &guest, Value::Null, 404).await;
     expect(
         &app,
         M::GET,

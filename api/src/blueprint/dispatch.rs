@@ -22,6 +22,10 @@ pub struct Dispatch {
     pub step: String,
     pub attempt: u32,
     pub role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assignee_node: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reviewer_node: Option<String>,
     pub goal: String,
     pub acceptance: String,
     pub parent: Option<String>,
@@ -48,13 +52,13 @@ pub enum DispatchState {
 }
 
 impl FlowRun {
-    // verus-boundary 73c961a4c72e5748a3c19fa87dbe62ef4a5e427b0bf9516172950224bd68190e Projects a typed Guild node and its persisted frame after policy::can_wake filters expired and paused waits.
+    // verus-boundary 44a66f785e4930f427b189d749accd424e5be3978e3067ae68dd90c7ae457a41 Projects a typed Guild node and its persisted frame after policy::can_wake filters expired and paused waits.
     pub(super) fn dispatch(&self, versions: &[FlowVersion], at: u64) -> Outcome<Option<Dispatch>> {
         let Some(deadline) = self.deadline else {
             return Ok(None);
         };
         if !policy::can_wake(
-            !self.archived && self.input.admissible(),
+            self.result.is_none(),
             !self.paused.is_empty(),
             self.activation,
             self.activation,
@@ -66,6 +70,8 @@ impl FlowRun {
         }
         let Action::Guild {
             role,
+            assignee_node,
+            reviewer_node,
             goal,
             acceptance,
             parent,
@@ -83,6 +89,8 @@ impl FlowRun {
             step: f.step.clone(),
             attempt: self.activation,
             role: role.clone(),
+            assignee_node: assignee_node.clone(),
+            reviewer_node: reviewer_node.clone(),
             goal: goal.clone(),
             acceptance: acceptance.clone(),
             parent: parent.clone(),

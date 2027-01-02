@@ -116,6 +116,7 @@ struct Evidence {
     )>,
     item: Value,
     journal: Option<Journal>,
+    named: Option<(&'static str, &'static str)>,
     parent: Option<&'static str>,
     blockers: Vec<&'static str>,
     review: Option<&'static str>,
@@ -134,9 +135,14 @@ fn board(state: Arc<Mutex<Evidence>>) -> Router {
     .route(base,axum::routing::post(move |h:HeaderMap, bytes:axum::body::Bytes|async move{
         let mut s=save.lock().unwrap();
         let mut item:Value=serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(item["assignee"]["type"],"department");
+        if let Some((worker,reviewer))=s.named {
+            assert_eq!(item["assignee"],json!({"type":"agent","id":worker}));
+            assert_eq!(item["review"],json!({"type":"reviewer","reviewer":{"type":"agent","id":reviewer}}));
+        } else {
+            assert_eq!(item["assignee"]["type"],"department");
+            assert_eq!(item["review"]["type"],"leader");
+        }
         assert_eq!(item["start"],false);
-        assert_eq!(item["review"]["type"],"leader");
         assert_eq!(item["blocked_by"],json!(s.blockers));
         assert_eq!(item.get("parent_id"),s.parent.map(Value::from).as_ref());
         s.post.push((h["idempotency-key"].to_str().unwrap().into(),bytes.to_vec()));
@@ -629,8 +635,9 @@ impl Case {
         assert_eq!(b["appointments"][0]["trial"], b["trials"][0]["id"]);
         assert_eq!(b["appointments"][0]["agentId"], departments::PEER);
         assert_eq!(b["trials"][0]["agentId"], departments::PEER);
-        assert_eq!(b["trials"][0]["evidence"], "assessment-2027");
-        assert_eq!(b["trials"][0]["score"], 2);
+        assert!(b["trials"][0]["evidence"].is_string());
+        assert_eq!(b["trials"][0]["authorized"], true);
+        assert_ne!(b["trials"][0]["assessor"], b["trials"][0]["reviewer"]);
         self.route(path, "side", true).await;
     }
 }
@@ -690,7 +697,10 @@ async fn last_change(c: &Case, path: &str, change: LastChange) {
             if change == Expired {
                 exam["validUntil"] = json!(expiry);
             }
-            assert_eq!(write(&c.peer, &c.h, path, 1, exam, 200).await["score"], 2);
+            assert!(write(&c.peer, &c.h, path, 1, exam, 200)
+                .await
+                .get("score")
+                .is_none());
             if change != Trial {
                 write(&c.peer, &c.h, path, 2, hire(2, 50), 200).await;
             }
@@ -1008,6 +1018,81 @@ impl Journal {
             Value::Null
         };
         s.journal = Some(self.clone());
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn dispatch_pins_the_published_pair_and_rejects_substituted_workers_and_reviews() {
+    use departments::{LEAD, PEER};
+    for (worker, reviewer, a, r) in [(PEER, LEAD, "p2", "p1"), (LEAD, PEER, "p1", "p2")] {
+        let mut c = Case::prepared(None, vec![], std::env::var("TEST_MONGODB_URI").unwrap()).await;
+        let path = format!("{DIRECTORY}/{A}/blueprint");
+        let mut g =
+            serde_json::from_str::<Value>(include_str!("blueprint_flows.json")).unwrap()[9].clone();
+        g["key"] = json!("assigned");
+        let action = &mut g["nodes"][0]["action"];
+        action["role"] = json!("p0");
+        action["parent"] = Value::Null;
+        action["blockers"] = json!([]);
+        action["assigneeNode"] = json!(a);
+        action["reviewerNode"] = json!(r);
+        let put = async |rev: i64, action: Value, status: u16| {
+            let mut h = c.h.clone();
+            h.insert("idempotency-key", format!("named-{rev}").parse().unwrap());
+            expect(
+                &c.app,
+                M::POST,
+                &path,
+                &h,
+                json!({"expectedRevision":rev,"change":{"kind":"flow","action":action}}),
+                status,
+            )
+            .await
+        };
+        for invalid in [json!(a), Value::Null] {
+            let mut wrong = g.clone();
+            wrong["nodes"][0]["action"]["reviewerNode"] = invalid;
+            put(3, json!({"kind":"save","graph":wrong}), 422).await;
+        }
+        put(3, json!({"kind":"save","graph":g}), 200).await;
+        put(4, json!({"kind":"publish","draft":4}), 200).await;
+        let started=put(5,json!({"kind":"start","trigger":"manual","key":"named","input":{"amountMinor":1,"values":{"brief":"test"}},"version":5}),200).await;
+        let q = expect(&c.app, M::GET, &c.path, &c.h, Value::Null, 200).await;
+        let job = q["pending"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["run"] == started["instance"])
+            .unwrap();
+        assert_eq!(job["assigneeNode"], a);
+        assert_eq!(job["reviewerNode"], r);
+        c.op["key"] = job["key"].clone();
+        c.state.lock().unwrap().named = Some((worker, reviewer));
+        for kind in ["create", "start"] {
+            c.op["action"] = json!(kind);
+            c.sync(&c.app, 503).await;
+            c.sync(&c.peer, 200).await;
+        }
+        c.op["action"] = json!("reconcile");
+        let mut journal = Journal::queued();
+        journal.submit(worker, "confirmed", "approve", "");
+        journal.asks[0]["answered_by"] = json!({"type":"agent","id":reviewer});
+        for i in 0..2 {
+            let mut changed = journal.clone();
+            if i == 0 {
+                changed.runs[0]["holder"]["id"] = json!(departments::THIRD);
+            } else {
+                changed.asks[0]["answered_by"]["id"] = json!(departments::THIRD);
+            }
+            changed.install(&c);
+            c.sync(&c.app, 503).await;
+        }
+        journal.install(&c);
+        let done = c.sync(&c.peer, 200).await;
+        assert_eq!(done["receipt"]["revision"], 7);
+        assert_eq!(done, c.sync(&c.app, 200).await);
+        c.finish().await;
     }
 }
 

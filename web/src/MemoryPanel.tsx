@@ -30,7 +30,7 @@ export function MemoryPanel({ company, view, appointments, t, reload }: Props) {
   const [selected, setSelected] = useState(() => active[0]?.id ?? '')
   const a = active.find(a => a.id === selected)
   const target = a && { ...company, workspaceId: view.workspaceId, agentId: a.agentId,
-    access: { appointment: a.id, profileVersion: Number(profile), project: project.trim() || null, customer: null } }
+    access: { appointment: a.id, profileVersion: Number(profile), project: project.trim() || null } }
   return <details className="memory-details duty-details" onToggle={e => {
     if (e.target === e.currentTarget) setOpened(e.currentTarget.open)
   }}>

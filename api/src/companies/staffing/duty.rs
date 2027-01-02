@@ -3,16 +3,6 @@ use super::*;
 use crate::duty_policy as rule;
 use chrono::{NaiveDateTime, TimeZone};
 
-const CATEGORIES: [&str; 8] = [
-    "run",
-    "schedule",
-    "work",
-    "knowledge",
-    "credential",
-    "approval",
-    "asset",
-    "expense",
-];
 const REVOKED: ApiError = ApiError(StatusCode::FORBIDDEN, "staffing_access_revoked");
 const TIME: ApiError = ApiError(StatusCode::UNPROCESSABLE_ENTITY, "invalid_duty_time");
 
@@ -94,8 +84,7 @@ pub(super) struct DutySlot {
 #[derive(Serialize, Deserialize, ToSchema)]
 pub(super) struct HandoverItem {
     category: String,
-    reference: Option<String>,
-    handler: String,
+    reference: String,
     recipient: Option<String>,
     owner: Option<String>,
     evidence: Option<String>,
@@ -127,36 +116,29 @@ fn instant(zone: &str, label: &str) -> Result<i64> {
         .map(|time| time.timestamp())
         .ok_or(TIME)
 }
-// verus-boundary b782a01e0e4ad3bf2e7fbd18ba06bcb326b2fa11bb3c30d224dfc5bae8a59884 Build one waiting entry per reference and a visible unresolved row for every missing category. Absence of evidence never clears a category.
-fn inventory(items: &[InventoryRef], handler: &str) -> Result<Vec<HandoverItem>> {
+// verus-boundary b8436e894422cebd66d02993ee4623a9658bb76dfe547681b4de863a57a036af Validate supplied references without deciding their business categories or assigning recipients.
+fn inventory(items: &[InventoryRef]) -> Result<Vec<HandoverItem>> {
     let mut seen = BTreeSet::new();
     let mut rows = vec![];
-    let row = |category: &str, reference: Option<String>| HandoverItem {
-        category: category.into(),
-        reference,
-        handler: handler.into(),
-        recipient: None,
-        owner: None,
-        evidence: None,
-    };
     for item in items {
-        if !CATEGORIES.contains(&item.category.as_str())
+        if !text(&item.category)
             || !text(&item.reference)
             || !seen.insert((&item.category, &item.reference))
         {
             return Err(BAD);
         }
-        rows.push(row(&item.category, Some(item.reference.clone())));
-    }
-    for category in CATEGORIES {
-        if !items.iter().any(|i| i.category == category) {
-            rows.push(row(category, None))
-        }
+        rows.push(HandoverItem {
+            category: item.category.clone(),
+            reference: item.reference.clone(),
+            recipient: None,
+            owner: None,
+            evidence: None,
+        });
     }
     Ok(rows)
 }
 impl DutyBook {
-    // verus-boundary 72a352216ef6efbc9047b49b072164f6d07c66558060a4b2db147e275f8247e0 Verify a knowledge handover from this exact employee, preserving appointment scoping and the signed-in recipient.
+    // verus-boundary bbcaab7d5ae50162889834629eb19fcd9d874dbc987827160ca6051db9e1a931 Verify a knowledge handover from this exact employee, preserving appointment scoping and the signed-in recipient.
     pub(super) fn accepted_knowledge(
         &self,
         agent: &str,
@@ -171,7 +153,7 @@ impl DutyBook {
                     false,
                     c.agent_id == agent
                         && c.appointment.as_deref().is_none_or(|v| v == appointment),
-                    i.category == "knowledge" && i.reference.as_deref() == Some(package),
+                    i.category == "knowledge" && i.reference == package,
                     i.owner.as_deref() == Some(subject) && i.evidence.is_some(),
                 )
             })
@@ -232,7 +214,7 @@ impl DutyBook {
     }
 }
 impl StaffBook {
-    // verus-boundary a2e38214c745905fb2b3084f155c8d29518f545381559cac287c9bc489f9f22b Serialize duty decisions with the positions and their open intervals. All transitions preserve the original author in the immutable history.
+    // verus-boundary 1dc00880e4ca9511c84eeacd08abdbd4fc4af2a8ae1049e76927e640e460bab8 Serialize duty decisions with the positions and their open intervals. All transitions preserve the original author in the immutable history.
     pub(super) fn duty_change(
         &mut self,
         order: &DutyOrder,
@@ -351,7 +333,7 @@ impl StaffBook {
                     id: id.into(),
                     agent_id: a.agent_id.clone(),
                     appointment: Some(appointment.clone()),
-                    items: inventory(items, &actor.subject)?,
+                    items: inventory(items)?,
                     at,
                 });
             }
@@ -373,20 +355,14 @@ impl StaffBook {
                     id: id.into(),
                     agent_id: agent_id.clone(),
                     appointment: None,
-                    items: inventory(items, &actor.subject)?,
+                    items: inventory(items)?,
                     at,
                 });
             }
             DutyOrder::StopOffers { .. } => {
                 actor.guild_grant()?;
                 for row in &self.history {
-                    let change = row.input.get_document("change").map_err(|_| LOST)?;
-                    if change.get_str("kind").map_err(|_| LOST)? != "duty" {
-                        continue;
-                    }
-                    let action: StaffingAction =
-                        bson::deserialize_from_document(change.clone()).map_err(|_| LOST)?;
-                    if matches!(action, StaffingAction::Duty { order: previous } if &previous == order)
+                    if matches!(&row.input.change, StaffingAction::Duty { order: previous } if previous == order)
                     {
                         return Err(CHANGED);
                     }
@@ -401,7 +377,6 @@ impl StaffBook {
                     return Err(BAD);
                 }
                 let row = self.duty.waiting(case, *item)?;
-                row.handler = actor.subject.clone();
                 row.recipient = Some(recipient.clone());
             }
             DutyOrder::Accept {
@@ -915,7 +890,7 @@ async fn responsibilities(
 #[utoipa::path(get,path="/api/v1/companies/{organization}/workspaces/{workspace}/staffing/handover",operation_id="getCompanyHandover",
  security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String,Path),("workspace"=String,Path),("case"=String,Query)),
  responses((status=200,body=HandoverAudit),(status=401,description="Sign in"),(status=403,description="Personal administrator required"),(status=404,description="Unavailable"),(status=409,description="Changed during verification"),(status=503,description="Evidence incomplete")))]
-// verus-boundary b5cf2efd3643b6d71a8fedd3149f37465e7789255222e85d05063c9ef9ae89a9 Reconcile only the named immutable case and agent, without modifying any external service or inferring the status of unrelated assets.
+// verus-boundary 4451092215c40677a88a6be3a3eceef8f645f0bfbad5d14f7487225b92d18f2a Reconcile only the named immutable case and agent, without modifying any external service or inferring the status of unrelated assets.
 pub(super) async fn audit(
     State(app): State<App>,
     headers: HeaderMap,
@@ -988,7 +963,7 @@ pub(super) async fn audit(
     }
     let waiting = case.items.iter().filter(|i| i.owner.is_none()).count();
     let mut unresolved = Vec::new();
-    if waiting > 0 {
+    if case.items.is_empty() || waiting > 0 {
         unresolved.push("handover".to_owned())
     }
     if agent.active_runs().map(u64::from) != Some(runs.len() as u64) {
@@ -1026,7 +1001,12 @@ pub(super) async fn audit(
         case: q.case,
         agent_id: case.agent_id.clone(),
         revision: book.revision,
-        state: if waiting > 0 { "pending" } else { "accepted" }.into(),
+        state: if case.items.is_empty() || waiting > 0 {
+            "pending"
+        } else {
+            "accepted"
+        }
+        .into(),
         unresolved,
         waiting,
         guild_disabled: agent.disabled(),

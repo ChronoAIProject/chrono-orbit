@@ -49,20 +49,6 @@ pub fn permits_edge(acyclic: bool, reaches_source: bool) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
- ok == (reciprocal && same_id && same_scope && same_start && same_end && active),
-))]
-pub fn agreed(
-    reciprocal: bool,
-    same_id: bool,
-    same_scope: bool,
-    same_start: bool,
-    same_end: bool,
-    active: bool,
-) -> bool {
-    reciprocal && same_id && same_scope && same_start && same_end && active
-}
-
-#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
  ok == (id_present && unique && reference_valid && valid_lifetime),
 ))]
 pub fn record(id_present: bool, unique: bool, reference_valid: bool, valid_lifetime: bool) -> bool {

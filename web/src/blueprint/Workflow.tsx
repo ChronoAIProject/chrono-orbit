@@ -54,8 +54,14 @@ function RuleEditor({ t, graph, node, update, versions }: {
       <button onClick={() => replace([...branches, { key: 'branch_' + (branches.length + 1), role: '' }])}><Plus size={14} />{t.addBranch}</button>
     </>}
     <div className="bp-fields">
+      {a.kind==='guild' && <>
+        {(['assigneeNode','reviewerNode'] as const).map(k=><label key={k}>{field(t,k)}
+          <input value={String(a[k] ?? '')} onChange={e=>patch({[k]:e.target.value || undefined})} />
+        </label>)}
+        <small>{t.dispatchNodesHint}</small>
+      </>}
       {Object.entries(a).map(([name, value]) => {
-        if (['table', 'branches', 'mode', 'required', 'distinct', 'kind'].includes(name)) return null
+        if (['assigneeNode','reviewerNode','table', 'branches', 'mode', 'required', 'distinct', 'kind'].includes(name)) return null
         const label = field(t, name)
         if (edges.includes(name)) return <label key={name}>{label}
           <select value={String(value)} onChange={e => patch({ [name]: e.target.value })}>
@@ -91,7 +97,7 @@ function Timeline({ t, run, graph, book, onSignal, preview, revoke }: {
     {run.reports.map(r => <p key={r.ticket}>{r.ticket} · {r.state} · {r.evidence}</p>)}
     {run.deadline != null && !run.paused.length && <>
       <p>{t.deadline} {date(run.deadline)}</p>
-      {a?.kind === 'guild' && <p>{t.guildOnly} · {String(a.role)}</p>}
+      {a?.kind === 'guild' && <p>{t.guildOnly} · {String(a.role)}{a.assigneeNode && a.reviewerNode ? ' · '+a.assigneeNode+' → '+a.reviewerNode : ''}</p>}
       {a?.kind === 'wait' && <button onClick={() => onSignal({ kind: 'event', name: String(a.event) }, 'sample')}>
         {t.signal} · {String(a.event)}</button>}
       {a?.branches?.map(b => {

@@ -3,7 +3,7 @@ import type { FormEvent } from 'react'
 import { CompanyError } from './companies'
 import type { CompanyDetail } from './companies'
 import type { StaffingAction, StaffingView, StaffingCommand } from './staffing'
-import { categories, handover, inventory, scheduleSummary } from './duty'
+import { handover, inventory, scheduleSummary } from './duty'
 import type { Handover, DutyOrder } from './duty'
 
 type Props = {
@@ -121,8 +121,7 @@ export function DutyPanel({ company, view, t, save, reload, replay }: Props) {
               <option value="exit">{t.dutyExit} · {current.agentId}</option>
             </select>
           </label>
-          <p>{categories.map(k => k + ' ' + t['duty_' + k]).join(' · ')}</p>
-          <label>{t.dutyInventory}<textarea name="inventory" rows={3} placeholder="asset laptop-2" /></label>
+          <label>{t.dutyInventory}<textarea name="inventory" rows={3} /></label>
           <button className="company-link employee-revoke">{t.dutyConfirm}</button>
         </form>
       </details>
@@ -167,9 +166,8 @@ export function DutyPanel({ company, view, t, save, reload, replay }: Props) {
           </details>}
       </div>}
       {c.items.map((row, item) => <article key={item + ':' + row.recipient}>
-        <strong>{t['duty_' + row.category]} · {row.reference ?? t.dutyNeeds}</strong>
+        <strong>{row.category} · {row.reference}</strong>
         {row.owner ? <p>{t.dutyOwner} <code>{row.owner}</code> · {t.dutyEvidence} {row.evidence}</p> : <>
-          <p>{t.dutyHandler} <code>{row.handler}</code></p>
           {row.recipient && <p>{t.dutyRecipient} <code>{row.recipient}</code></p>}
           <form className="chart-entry" onSubmit={form(v => ({ kind: 'assign', case: c.id, item, recipient: v('recipient') }))}>
             <label>{t.dutyActor}<input required name="recipient" /></label><button className="company-link">{t.dutyAssign}</button>

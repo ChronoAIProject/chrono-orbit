@@ -7,7 +7,7 @@ import { ChartProblem, localDate, organizationChart, unix } from './chart'
 import type { Chart, ChartEdit, ChartView } from './chart'
 
 type Props = { company: CompanyDetail; t: Record<string, string>; reload: () => void }
-const empty: Chart = { nodeKinds: [], nodes: [], relations: [], edges: [], agreements: [] }
+const empty: Chart = { nodeKinds: [], nodes: [], relations: [], edges: [] }
 const lifetime = { from: 0, until: null }
 type Group = keyof Chart
 
@@ -118,7 +118,6 @@ export function ChartPanel({ company, t, reload }: Props) {
           {field('kind', t.chartKind, chart.relations.map(r => r.kind))}
           {field('source', t.chartSource, nodes)}{field('target', t.chartTarget, nodes)}
         </>}
-        {'peer' in record && field('peer', t.chartPeer)}
         {'scope' in record && field('scope', t.chartScope)}
         {'from' in record && (['from', 'until'] as const).map(k =>
           <label key={k}>{k === 'from' ? t.chartFrom : t.chartUntil}
@@ -157,7 +156,6 @@ export function ChartPanel({ company, t, reload }: Props) {
             {view.active?.edges.filter(e => e.source === n.id).map(e =>
               <p key={e.id}>{e.label && <strong>{e.label} · </strong>}{e.kind} → {nodeNames.get(e.target)} · {e.scope}</p>)}
           </article>)}
-          {view.active.agreements.map(a => <p key={a.peer + a.id}>{a.scope} · {a.id} · <code>{a.peer}</code></p>)}
         </> : <p>{t.chartNone}</p>}
         {view.schedule.map(v => <p key={v.version}>#{v.version} · {new Date(v.effectiveAt * 1000).toLocaleString()}</p>)}
       </div>
@@ -169,7 +167,6 @@ export function ChartPanel({ company, t, reload }: Props) {
           {section('nodes', t.chartNodes, c => c.nodes.push({ id: '', label: '', kind: c.nodeKinds[0] ?? '', ...lifetime }))}
           {section('relations', t.chartRelations, c => c.relations.push({ kind: '', acyclic: true, maxOutgoing: null, maxIncoming: null }))}
           {section('edges', t.chartEdges, c => c.edges.push({ id: '', source: '', target: '', kind: c.relations[0]?.kind ?? '', scope: '', ...lifetime }))}
-          {section('agreements', t.chartAgreements, c => c.agreements.push({ id: '', peer: '', scope: '', ...lifetime }))}
           <div className="company-actions">
             <button className="primary-button" disabled={!dirty}>{t.chartSave}</button>
             <button type="button" className="company-link" onClick={() => void run(undefined, true)}>{t.chartReset}</button>

@@ -8,7 +8,6 @@ export type Chart = {
   nodes: (Period & { id: string; kind: string; label: string })[]
   relations: { kind: string; acyclic: boolean; maxOutgoing: number | null; maxIncoming: number | null }[]
   edges: (Period & { id: string; label?: string; kind: string; source: string; target: string; scope: string })[]
-  agreements: (Period & { id: string; peer: string; scope: string })[]
 }
 export type ChartView = {
   issuer: string; subject: string; organizationId: string; revision: number; at: number

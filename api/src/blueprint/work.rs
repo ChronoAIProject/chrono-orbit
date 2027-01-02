@@ -114,8 +114,61 @@ pub(super) fn scalar(field: &Field) -> bool {
     )
 }
 
+// verus-boundary 03ac8f68ddb17117b2fa88269432e3f9deb445b8829b298f75605d4acd0f2f94 Read one company ledger. Only expose an immutable reviewed output from the caller's completed run, workspace and pinned workflow.
+pub(crate) async fn reviewed_output(
+    store: &crate::store::Store,
+    issuer: &str,
+    organization: &str,
+    author: &str,
+    workspace: &str,
+    workflow: i64,
+    id: &str,
+) -> crate::Result<(WorkArtifact, BTreeMap<String, Value>)> {
+    let ledger = Ledger {
+        store,
+        issuer,
+        organization,
+        author,
+    };
+    let w = ledger
+        .load()
+        .await
+        .map_err(|_| crate::ApiError(StatusCode::SERVICE_UNAVAILABLE, "blueprint_unavailable"))?;
+    let mut matches = w.workflows.runs.iter().filter_map(|r| {
+        let link = r.work.as_ref()?;
+        let a = link.artifact.as_ref()?;
+        let [report] = r.reports.as_slice() else {
+            return None;
+        };
+        policy::work_receipt(
+            r.author == author && a.id == id,
+            r.version == workflow
+                && link.request.workflow == workflow
+                && a.source.id == link.request.source
+                && a.source.version == link.request.version,
+            report.state == DispatchState::Completed
+                && report.result_digest().is_some()
+                && report.evidence.split(':').nth(1) == Some(workspace),
+            label(&a.run) && label(&a.approval),
+            a.holder != a.reviewer
+                && crate::guild::employee_ids(workspace, &a.holder)
+                && crate::guild::employee_ids(workspace, &a.reviewer),
+            a.fence,
+            r.result == Some(true),
+        )
+        .then_some((a, &link.request.output))
+    });
+    let (artifact, object) = matches.next().ok_or(crate::MISSING)?;
+    let mut outputs = w.outputs.into_iter().filter(|o| o.id == id);
+    let output = outputs.next().ok_or(crate::MISSING)?;
+    if matches.next().is_some() || outputs.next().is_some() || output.record.object != *object {
+        return Err(crate::MISSING);
+    }
+    Ok((artifact.clone(), output.record.values))
+}
+
 impl Workspace {
-    // verus-boundary c233f68e5170d98ecfc154a5b532c42e718cfdb32e7e55af47b687513fe06b03 Lookup a tenant record or an earlier artifact of the same principal. Check the immutable publication with view_member.
+    // verus-boundary 9ccd9e8602697d02f3698c82e377a3805dc804bf888ffb6be18b211bf4dbe081 Lookup a tenant record or an earlier artifact of the same principal. Check the immutable publication with view_member.
     fn work_source(
         &self,
         author: &str,
@@ -141,7 +194,7 @@ impl Workspace {
                     .workflows
                     .runs
                     .iter()
-                    .filter(|run| !run.archived && run.author == author && run.result == Some(true))
+                    .filter(|run| run.author == author && run.result == Some(true))
                     .filter_map(|run| Some((run.work.as_ref()?, run.flow.as_str())))
                     .find(|(b, _)| b.artifact.as_ref().is_some_and(|a| a.id == q.source))
                     .ok_or(Failure::Missing)?;

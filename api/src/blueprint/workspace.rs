@@ -77,7 +77,7 @@ pub enum Change {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Version {
     #[serde(default)]
     pub plan: Option<GeneratedPlan>,
@@ -129,9 +129,6 @@ pub struct Operation {
 pub struct Workspace {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) outputs: Vec<super::WorkOutput>,
-    // Kept outside both command decoding and the public snapshot.
-    #[serde(skip)]
-    pub(super) archive: super::storage::Archive,
     #[serde(default)]
     pub governance: super::governance::Governance,
     #[serde(default)]
@@ -145,9 +142,7 @@ pub struct Workspace {
     pub revision: i64,
     pub versions: Vec<Version>,
     pub instances: Vec<Instance>,
-    // Pre-fence writers require "operations" and would silently drop later modules.
-    // Read their receipts, but make those writers fail closed after the first new CAS.
-    #[serde(rename = "operationsV2", alias = "operations")]
+    #[serde(rename = "receipts")]
     pub operations: Vec<Operation>,
 }
 
@@ -251,11 +246,8 @@ impl Workspace {
         self.versions.iter().rev().find(|v| v.draft.is_some())
     }
 
-    // verus-boundary e7c4e919c81144453414b469da967a947426e284ea571cd0d8f5f87dae990b18 Reject retired plan metadata before looking up the immutable version in the tenant document.
+    // verus-boundary 7bebf06df0fef685cd9b41edfe32a2db3f3254f38120bc09a13012e23ccf96c2 Resolve a version within this company.
     pub fn version(&self, id: i64) -> Outcome<&Version> {
-        if self.archive.has_plan(id) {
-            return Err(Failure::Conflict("archived_plan"));
-        }
         self.versions
             .iter()
             .find(|v| v.revision == id)
@@ -281,7 +273,7 @@ impl Workspace {
         }
     }
 
-    // verus-boundary 2bc32083fa665d7fca92bc777bacde8da1aee0df5a025eb58220402f835b4898 Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
+    // verus-boundary 25107335dc74c7651b0e08efbbed36884619a12711f412054d269006209b5a19 Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
     pub fn apply(&mut self, author: &str, command: Command) -> Outcome<Receipt> {
         let revision = policy::next_revision(self.revision, command.expected_revision)
             .ok_or(Failure::Conflict("revision_conflict"))?;
@@ -463,9 +455,7 @@ impl Workspace {
                 record: input,
             } => {
                 let published = self.published().ok_or(Failure::Conflict("not_published"))?;
-                if self.archive.has_plan(version)
-                    || !policy::current_publication(published.revision, version)
-                {
+                if !policy::current_publication(published.revision, version) {
                     return Err(Failure::Conflict("publication_changed"));
                 }
                 let (state, refs) =
@@ -654,10 +644,8 @@ impl Workspace {
         Ok(receipt)
     }
 
-    // verus-boundary e0d4be5af43d8215841a74202961122303a86b7bee54bb6edc9f7e66c6002b4a Maps policy::open_plan to owned pending request ids, and policy::view_member to the rows and state counts.
-    pub fn snapshot(mut self, author: &str) -> BlueprintSnapshot {
-        self.workflows.runs.retain(|r| !r.archived);
-        self.workflows.schedules.retain(|s| s.input.admissible());
+    // verus-boundary dc7422bd44115d05056c8a2233c97a6ea02de693f22625f36149afe78637f41b Maps policy::open_plan to owned pending request ids, and policy::view_member to the rows and state counts.
+    pub fn snapshot(self, author: &str) -> BlueprintSnapshot {
         let published = self.published();
         let mut views = Vec::new();
         if let Some(version) = published {
