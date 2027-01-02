@@ -51,6 +51,16 @@ pub struct ReadLink {
     pub edge: String,
     pub view: String,
     pub state: String,
+    #[serde(rename = "memberOf", default, skip_serializing_if = "Option::is_none")]
+    pub member_of: Option<ReadMembership>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadMembership {
+    pub group: String,
+    pub edge: String,
+    pub fields: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
@@ -418,7 +428,7 @@ fn validate_object(
     }
 }
 
-// verus-boundary e6909be3a380ae1d6aa6d367a8f5f5fb9c1205114b7992a5ffb7fc2c6c3adfc3 Maps the JSON graph and field indexes to policy::graph_limits, policy::cardinality, policy::valid_column, policy::read_projection, policy::read_link and policy::handoff_schema. Resolve projection keys against this definition only.
+// verus-boundary 1f763b333b8829f520cbda0b5d93f32cc6898060132e7617d826d017655cbd1e Maps the JSON graph and field indexes to policy::graph_limits, policy::cardinality, policy::valid_column, policy::read_projection, policy::read_link, policy::read_membership and policy::handoff_schema. Resolve projection keys against this definition only.
 pub fn validate(definition: &Definition) -> Vec<Problem> {
     let mut problems = Vec::new();
     if !policy::graph_limits(
@@ -547,6 +557,41 @@ pub fn validate(definition: &Definition) -> Vec<Problem> {
                         format!("{path}/links/{j}"),
                         "invalid_read_requirement",
                     ));
+                }
+                if let Some(member) = &link.member_of {
+                    let group = links.iter().find(|l| l.edge == member.group);
+                    let container =
+                        group.and_then(|g| definition.views.iter().find(|v| v.key == g.view));
+                    let relation = definition.edges.iter().find(|e| e.key == member.edge);
+                    let item =
+                        target.and_then(|v| definition.objects.iter().find(|o| o.key == v.object));
+                    if !policy::read_membership(
+                        read.limit,
+                        group.is_some_and(|g| g.member_of.is_none()),
+                        relation
+                            .zip(container)
+                            .is_some_and(|(e, v)| e.from == v.object),
+                        relation.zip(target).is_some_and(|(e, v)| e.to == v.object),
+                        unique_options(&member.fields, |key| {
+                            target.is_some_and(|v| v.columns.iter().any(|k| k == key))
+                                && item.is_some_and(|o| {
+                                    o.fields.iter().any(|f| {
+                                        f.key == key
+                                            && matches!(
+                                                f.field_type,
+                                                FieldType::Text {}
+                                                    | FieldType::Choice { .. }
+                                                    | FieldType::DateTime {}
+                                            )
+                                    })
+                                })
+                        }),
+                    ) {
+                        problems.push(issue(
+                            format!("{path}/links/{j}/memberOf"),
+                            "invalid_read_requirement",
+                        ));
+                    }
                 }
             }
             if !policy::read_projection(

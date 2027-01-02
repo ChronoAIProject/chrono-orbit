@@ -118,6 +118,18 @@ pub fn read_link(unique: bool, from_matches: bool, to_matches: bool, state_exist
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (limit == 1 && direct_group && from_matches && to_matches && visible_fields)))]
+pub fn read_membership(
+    limit: u16,
+    direct_group: bool,
+    from_matches: bool,
+    to_matches: bool,
+    visible_fields: bool,
+) -> bool {
+    limit == 1 && direct_group && from_matches && to_matches && visible_fields
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (unique_visible && supported && covers_required)))]
 pub fn read_projection(unique_visible: bool, supported: bool, covers_required: bool) -> bool {
     unique_visible && supported && covers_required

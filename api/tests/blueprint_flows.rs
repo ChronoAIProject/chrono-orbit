@@ -825,6 +825,48 @@ fn portable_reads_declare_only_local_requirements_and_cannot_be_silently_dropped
             .starts_with("/change/package/definition/reads/0/links/")));
         assert_eq!(empty.revision, 0);
     }
+    let mut subset = linked.clone();
+    subset["definition"]["edges"] = json!([
+        {"key":"basis","from":"diagnosis","to":"sample","maxTargets":1},
+        {"key":"item","from":"diagnosis","to":"diagnosis","maxTargets":1},
+        {"key":"contains","from":"sample","to":"diagnosis","maxTargets":4}
+    ]);
+    let member = json!({"group":"basis","edge":"contains","fields":["risk"]});
+    subset["definition"]["reads"][0]["limit"] = json!(1);
+    subset["definition"]["reads"][0]["links"] = json!([link,
+        {"edge":"item","view":"continue","state":"ready","memberOf":member}]);
+    let mut installed = Workspace::default();
+    install(&mut installed, &subset).unwrap();
+    let stored = mongodb::bson::serialize_to_document(&installed).unwrap();
+    let saved: Workspace = mongodb::bson::deserialize_from_document(stored).unwrap();
+    assert_eq!(
+        serde_json::to_value(&saved.published().unwrap().definition).unwrap(),
+        subset["definition"]
+    );
+    for (path, value) in [
+        ("/limit", json!(2)),
+        ("/links/0/memberOf", member.clone()),
+        ("/links/1/memberOf/group", json!("item")),
+        ("/links/1/memberOf/group", json!("absent")),
+        ("/links/1/memberOf/edge", json!("basis")),
+        ("/links/1/memberOf/fields", json!([])),
+        ("/links/1/memberOf/fields", json!(["risk", "risk"])),
+        ("/links/1/memberOf/fields", json!(["hidden"])),
+    ] {
+        let mut bad = subset.clone();
+        let rule = &mut bad["definition"]["reads"][0];
+        if path == "/links/0/memberOf" {
+            rule["links"][0]["memberOf"] = value;
+        } else {
+            *rule.pointer_mut(path).unwrap() = value;
+        }
+        let mut empty = Workspace::default();
+        let Err(Failure::Invalid(errors)) = install(&mut empty, &bad) else {
+            panic!("accepted bad membership {path}")
+        };
+        assert!(errors.iter().any(|e| e.path.ends_with("/memberOf")));
+        assert_eq!(empty.revision, 0);
+    }
     let mut wrong = linked.clone();
     wrong["definition"]["edges"][0]["from"] = json!("sample");
     assert!(matches!(

@@ -423,9 +423,22 @@
                   "properties": {
                     "edge":{"type":"string"},
                     "view":{"type":"string"},
-                    "state":{"type":"string"}
+                    "state":{"type":"string"},
+                    "memberOf":{"anyOf":[
+                      {"type":"null"},
+                      {
+                        "type":"object",
+                        "properties":{
+                          "group":{"type":"string"},
+                          "edge":{"type":"string"},
+                          "fields":{"type":"array","items":{"type":"string"}}
+                        },
+                        "required":["group","edge","fields"],
+                        "additionalProperties":false
+                      }
+                    ]}
                   },
-                  "required":["edge","view","state"],
+                  "required":["edge","view","state","memberOf"],
                   "additionalProperties":false
                 }
               },

@@ -1427,6 +1427,17 @@ test('portable reads require the new format, visible fields and a local role wit
   for(const links of [[],[link]]) assert.deepEqual(withLinks(links)?.definition.reads,[{...read,links}])
   for(const links of [null,'basis',[link,link],[{...link,view:'missing'}],[{...link,state:'old'}],
     [{...link,edge:'other'}],[{...link,target:'private'}]]) assert.equal(withLinks(links),null)
+  definition.edges.push(...['item','contains'].map(key=>({...definition.edges[0],key})))
+  const membership={group:'basis',edge:'contains',fields:['ref']}
+  const one=(memberOf:unknown,limit=1,group:unknown=link)=>preview([{...read,limit,links:[group,{...link,edge:'item',memberOf}]}])
+  assert.ok(one(membership))
+  assert.ok(one(null))
+  assert.equal(one(membership,2),null)
+  assert.equal(one(membership,1,{...link,memberOf:membership}),null)
+  for(const bad of [{group:'item'},{group:'missing'},{edge:'bad'},{fields:[]},{fields:['ref','ref']},
+    {fields:['private']},{fields:'ref'},{target:'internal'}]) assert.equal(one({...membership,...bad}),null)
+  definition.edges[2].from='unknown'
+  assert.equal(one(membership),null)
   definition.edges[0].from='unknown'
   assert.equal(withLinks([link]),null)
   definition.edges=[]

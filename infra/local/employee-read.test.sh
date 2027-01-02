@@ -116,7 +116,9 @@ case "$url" in
             fi
             echo write >>"$dir/writes"
             jq -e --arg fault "$FAULT" '.expectedRevision==12 and .change.kind=="create" and .change.version==8
-                and .change.record=={object:"entry",links:(if $fault=="linked" then [{edge:"basis",target:("a"*24)}] else [] end),
+                and .change.record=={object:"entry",links:(if $fault=="member" then
+                       [{edge:"basis",target:("a"*24)},{edge:"chosen",target:("c"*24)}]
+                    elif $fault=="linked" then [{edge:"basis",target:("a"*24)}] else [] end),
                     values:{title:"本文",origin:("编号 7 · "+.change.record.values.when),when:.change.record.values.when}}
                 and (.change.record.values.when|fromdateiso8601)<=now' "$command_file" >/dev/null
             jq -n '{instance:("b"*24),version:8,revision:13}' >"$dir/receipt"
@@ -425,6 +427,54 @@ record linked || { cat "$d/err"; exit 1; }
 record recovered || { cat "$d/err"; exit 1; }
 test "$(wc -l <"$d/sent")" -eq 4 && test "$(wc -l <"$d/writes")" -eq 4 || exit 1
 echo 'Published relationship: mandatory local target and exact edge, state and view. Replayed once.'
+
+# One response row must identify the selected member of this very set.
+# The same projected text on a different item cannot substitute for it.
+rm "$d/receipt"
+jq '.versions[0].definition |= (
+    .edges+=[{key:"chosen",from:"entry",to:"sample",maxTargets:1},
+             {key:"includes",from:"set",to:"sample",maxTargets:8}] |
+    .objects+=[{key:"sample",states:[{key:"visible"}],fields:[
+       {key:"code",fieldType:{kind:"text"}},{key:"excerpt",fieldType:{kind:"text"}}]}] |
+    .views+=[{key:"samples",object:"sample",columns:["code","excerpt"]}] |
+    .reads[0].links+=[{edge:"chosen",view:"samples",state:"visible",
+        memberOf:{group:"basis",edge:"includes",fields:["code","excerpt"]}}]) |
+    .instances[0].record.links=[{edge:"includes",target:("c"*24)}] |
+    .instances+=[{id:("c"*24),version:8,state:"visible",record:{object:"sample",values:{code:"mine-7",excerpt:"本文"}}}] |
+    .views+=[{key:"samples",rows:[{id:("c"*24),state:"visible",values:.instances[-1].record.values}]}]' "$d/linked-rule" >"$d/member-rule"
+jq '.capture.key="one-member" | .capture.match+=[{path:["parts",0,"title"],equals:"本文"}] |
+    .capture.links+=[{edge:"chosen",view:"samples",state:"visible",target:("c"*24),
+      compare:{code:[{path:["owner"]},{literal:"-"},{path:["id"]}],excerpt:[{path:["parts",0,"title"]}]}}]' "$d/attach" >"$d/one-member"
+cp "$d/one-member" "$d/binding.json"
+for bad in '.instances[0].record.links=[]' '.instances[0].record.links[0].target=("d"*24)' \
+    '.instances[0].record.links+=.instances[0].record.links' '.instances[0].record.links[0].edge="other"' \
+    '.instances[1].record.values.code="mine-8"|.views[2].rows[0].values.code="mine-8"' \
+    '.templates.paused=[("c"*24)]' '.views[2].rows[0].values.excerpt="other"' \
+    '.versions[0].definition.views[2].columns=["code"]' '.versions[0].definition.edges[-1].to="set"' \
+    '.versions[0].definition.reads[0].limit=2' 'del(.versions[0].definition.reads[0].links[1].memberOf)'; do
+    jq "$bad" "$d/member-rule" >"$d/workspace"
+    refuse_record invalid destination
+done
+cp "$d/member-rule" "$d/workspace"
+for bad in 'del(.links[1].compare)' 'del(.links[1].compare.code)' '.links[1].compare.code=[{path:["other"]}]' \
+           '.match[0].equals=8' '.match+=.match' '.match+=[{path:["other"],equals:1}]'; do
+    jq ".capture|=($bad)" "$d/one-member" >"$d/binding.json"
+    refuse_record invalid destination
+done
+for bad in '.code=[{literal:"mine-7"}]' '.excerpt=[{observedAt:true}]' '.code=[{path:[]}]' '.code=[{eval:"7"}]'; do
+    jq ".capture.links[1].compare|=($bad)" "$d/one-member" >"$d/binding.json"
+    refuse_record invalid capture
+done
+test "$(wc -l <"$d/sent")" -eq 4 && test "$(wc -l <"$d/writes")" -eq 4 || exit 1
+cp "$d/one-member" "$d/binding.json"
+jq '.items[0].id=8' "$d/rows" >"$d/source"
+refuse_record invalid projection
+test "$(wc -l <"$d/sent")" -eq 5 && test "$(wc -l <"$d/writes")" -eq 4 || exit 1
+cp "$d/rows" "$d/source"
+record member || { cat "$d/err"; exit 1; }
+record recovered || { cat "$d/err"; exit 1; }
+test "$(wc -l <"$d/sent")" -eq 6 && test "$(wc -l <"$d/writes")" -eq 5 || exit 1
+echo 'One member passed: set, exact visible facts, wrong item, no silent substitution, original receipt.'
 
 # One owner has two different entries on the same page. Both must originate
 # from a single request. No raw page, cursor or unselected fields are saved.

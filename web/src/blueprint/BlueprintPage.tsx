@@ -162,6 +162,7 @@ function ReadSummary({definition,t}: {definition:Definition; t:Copy}) {
         {links.map(link=><div key={link.key}>
           <GitBranch size={15}/><span>{t.packageReadLink} · {link.edge}</span>
           <ChevronRight size={14}/><b>{link.object}</b><span> · {link.state}</span>
+          {link.member && <small>{t.packageMemberOf} {link.member.group} · {link.member.checks.join(' / ')}</small>}
         </div>)}
         <details>
           <summary><ListFilter size={14}/> {t.packageColumns} · {columns.length}</summary>

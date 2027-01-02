@@ -76,7 +76,11 @@
         "limit": 1,
         "fields": ["observation", "origin", "audience", "constraint"],
         "choices": [],
-        "links": [{"edge":"material_basis","view":"evidence_sets","state":"collected"}]
+        "links": [
+          {"edge":"material_basis","view":"evidence_sets","state":"collected"},
+          {"edge":"chosen_entry","view":"source_entries","state":"logged",
+            "memberOf":{"group":"material_basis","edge":"snapshot_member","fields":["source_id","sample_value","origin_at"]}}
+        ]
       }
     ],
     "roles": [
@@ -2718,6 +2722,12 @@
         "maxTargets": 1
       },
       {
+        "key": "chosen_entry",
+        "from": "material",
+        "to": "source_entry",
+        "maxTargets": 1
+      },
+      {
         "key": "snapshot_member",
         "from": "evidence_set",
         "to": "source_entry",
@@ -2747,7 +2757,7 @@
           "constraint"
         ],
         "countByState": false,
-        "openUi": "{\"layout\":\"root = Table([Column(\\\"observation\\\"), Column(\\\"origin\\\"), Column(\\\"audience\\\"), Column(\\\"constraint\\\")])\",\"captions\":{\"states\":{\"ready\":\"可用\"},\"transitions\":{},\"options\":{},\"edges\":{\"material_basis\":\"素材依据\"}}}"
+        "openUi": "{\"layout\":\"root = Table([Column(\\\"observation\\\"), Column(\\\"origin\\\"), Column(\\\"audience\\\"), Column(\\\"constraint\\\")])\",\"captions\":{\"states\":{\"ready\":\"可用\"},\"transitions\":{},\"options\":{},\"edges\":{\"material_basis\":\"素材依据\",\"chosen_entry\":\"选中原文\"}}}"
       },
       {
         "key": "angle_handoff",

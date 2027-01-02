@@ -854,6 +854,7 @@
   "packagePreview": "交接预览",
   "packageReads": "采集要求",
   "packageReadLink": "必须关联",
+  "packageMemberOf": "核对所属清单与字段",
   "packageNoReads": "此版本已停用服务采集。",
   "packageReadScope": "仅说明岗位所需的读取范围。员工和服务须在本公司另行授权。",
   "packageLimit": "单次上限",

@@ -69,7 +69,7 @@ export type Handoff = {
 type ReadRequirement = {
   key:string; label:string; service:string; operation:string; role:string; view:string
   fields:string[]; choices:{field:string; options:string[]}[]; limit:number
-  links?:{edge:string;view:string;state:string}[]
+  links?:{edge:string;view:string;state:string;memberOf?:{group:string;edge:string;fields:string[]}|null}[]
 }
 export type Definition = {
   handoffs?: Handoff[] | null
@@ -455,12 +455,30 @@ export function readRequirements(d:Definition) {
       const edge=edges.get(l.edge)
       const dest=views.get(l.view)
       const target=dest && objects.get(dest.object)
-      if (Object.keys(l).length!==3 || ![l.edge,l.view,l.state].every(identifier) ||
+      if (Object.keys(l).length!==(Object.hasOwn(l,'memberOf')?4:3) || ![l.edge,l.view,l.state].every(identifier) ||
           !edge || edge.from!==object.key || !dest || !target || edge.to!==target.key ||
           !Number.isInteger(edge.maxTargets) || edge.maxTargets<1 || edge.maxTargets>64 ||
           !caption(target.label) || target.states.filter(s=>s.key===l.state).length!==1) throw Error('invalid_read_requirement')
       const labels=viewPresentation(dest,target,d.edges).captions
-      return {key:l.edge,edge:captions?.edges.get(l.edge)??l.edge,object:target.label,state:labels?.states.get(l.state)??l.state}
+      const link={key:l.edge,edge:captions?.edges.get(l.edge)??l.edge,object:target.label,state:labels?.states.get(l.state)??l.state}
+      const member=l.memberOf
+      if (member==null) return {...link,member:undefined}
+      const group=r.links?.find(g=>g.edge===member.group)
+      const owner=group && views.get(group.view)
+      const relation=edges.get(member.edge)
+      if (r.limit!==1 || !owner || group?.memberOf!=null || !relation || relation.from!==owner.object ||
+          relation.to!==target.key || !Number.isInteger(relation.maxTargets) || relation.maxTargets<1 || relation.maxTargets>64 ||
+          !identifier(member.group) || !identifier(member.edge) || Object.keys(member).length!==3 ||
+          !Array.isArray(member.fields) || !member.fields.length || member.fields.length>32 ||
+          new Set(member.fields).size!==member.fields.length) throw Error('invalid_read_requirement')
+      const available=uniqueBy(target.fields,f=>f.key)
+      const checks=member.fields.map(key=>{
+        const field=available.get(key)
+        if (!identifier(key) || !dest.columns.includes(key) || !field || !caption(field.label) ||
+            !['text','choice','dateTime'].includes(field.fieldType.kind)) throw Error('invalid_read_requirement')
+        return field.label
+      })
+      return {...link,member:{group:captions?.edges.get(member.group)??member.group,checks}}
     })
     return {rule:r,object,columns,choices,links}
   })

@@ -92,7 +92,11 @@ if [ "$mode" != read ]; then
             (del(.links,.page)|keys)==["fields","key","match","rows","version","view"]
             and ((has("links")|not) or (.links|type=="array" and length>0 and length<=64
                 and (unique_by(.edge,.target)|length)==length
-                and all(.[]; keys==["edge","state","target","view"] and
+                and all(.[]; (del(.compare)|keys)==["edge","state","target","view"] and
+                    ((has("compare")|not) or (.compare|type=="object" and length>0 and length<=32
+                        and all(.[];type=="array" and any(.[];has("path")) and all(.[];
+                            (keys==["literal"] and (.literal|type=="string")) or
+                            (keys==["path"] and (.path|source)))))) and
                     (.target|type=="string" and test("^[a-f0-9]{24}\\z")) and
                     ([.edge,.view,.state]|all(type=="string" and length>0)))))
             and (.key|test("^[A-Za-z0-9_-]{1,100}\\z"))
@@ -316,7 +320,33 @@ else
         # Local approval pins one endpoint and one exact request. The
         # publication can restrict that choice, never supply it.
         | $plan[0] as $p
-        | select(if ($definition|has("reads")) or ($p|has("read")) then
+        | ($c.links // []) as $links
+        # A single-row selection can reuse an exact match as evidence for a
+        # visible column. Never run a template expression or read hidden data.
+        | def matches_member($rule; $required):
+            . as $item | $required.memberOf as $m
+            | if $m==null then ($item|has("compare")|not) else
+                ([$rule.links[]|select(.edge==$m.group)]|unique_row) as $base
+                | ([$links[]|select(.edge==$m.group)]|unique_row) as $group
+                | ([$workspace.instances[]|select(.id==$group.target)]|unique_row) as $set
+                | ([$definition.edges[]|select(.key==$m.edge)]|unique_row) as $edge
+                | ([$definition.views[]|select(.key==$item.view)]|unique_row) as $view
+                | ([$workspace.views[]|select(.key==$item.view)]|unique_row
+                    | [.rows[]|select(.id==$item.target)]|unique_row) as $row
+                | ([$set.record.links[]|select(.edge==$m.edge)|.target]) as $ids
+                | $base.memberOf==null and $group.target!=$item.target and $c.page==null and $rule.limit==1
+                  and $edge.from==$set.record.object and $edge.to==$view.object
+                  and ($ids|length>0 and length<=$edge.maxTargets and (unique|length)==length
+                      and index($item.target)!=null)
+                  and ($m.fields|sort)==($item.compare|keys)
+                  and ([$item.compare[][]|select(has("path"))|.path]|unique)==([$c.match[].path]|sort)
+                  and all($m.fields[]; . as $key |
+                      ($view.columns|index($key)!=null) and ($row.values[$key]|type=="string")
+                      and $row.values[$key]==([$item.compare[$key][]|
+                          if has("literal") then .literal else .path as $path
+                              | [$c.match[]|select(.path==$path)]|unique_row|.equals|tostring end] | join("")))
+              end;
+          select(if ($definition|has("reads")) or ($p|has("read")) then
             ($p.read|type=="object" and keys==["key","operation","service"])
             and ($definition.reads|type=="array")
             and ([$definition.reads[]|select(.key==$p.read.key)]|unique_row
@@ -328,14 +358,15 @@ else
                 # comes only from the locally approved private binding.
                 and ((.links // []) as $required
                     | ($required|type=="array" and (unique_by(.edge)|length)==length)
-                    and ($required|sort_by(.edge))==([$c.links[]?|{edge,view,state}]|sort_by(.edge)))
+                    and ($required|map(del(.memberOf))|sort_by(.edge))==([$links[]|{edge,view,state}]|sort_by(.edge))
+                    and all($required[]; . as $req |
+                        [$links[]|select(.edge==$req.edge)] | unique_row | matches_member($rule; $req)))
                 and (.choices|type=="array" and all(.[]; . as $choice |
                     all($options[]; .[$choice.field] as $parts |
                         ($parts|type=="array" and length==1 and (.[0]|keys==["literal"]))
                         and ($choice.options|index($parts[0].literal)!=null)))))
-          else true end)
+          else all($links[];has("compare")|not) end)
         | select(all($c.page.stable[]?; . as $k | $keys|index($k)!=null))
-        | ($c.links // []) as $links
         | select(all($links[]; . as $link
             | ([$definition.edges[]|select(.key==$link.edge)] | unique_row) as $edge
             | ([$definition.views[]|select(.key==$link.view)] | unique_row) as $view
