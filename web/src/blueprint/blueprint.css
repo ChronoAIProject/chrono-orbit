@@ -197,6 +197,15 @@
 .desk-input-links { margin:-9px 0 21px; padding-inline:16px; color:var(--muted); font-size:13px; }
 .desk-input-links div { display:flex; align-items:center; flex-wrap:wrap; gap:5px 10px; margin-block:5px; }
 .desk-input-links summary { cursor:pointer; }
+.desk-source-members { margin:8px 0 10px 6px; padding-left:14px; border-left:2px solid #ded9fb; overflow-wrap:anywhere; }
+.desk-source-members strong { color:var(--text); font-weight:550; }
+.desk-source-members div span { color:#4e467d; background:#f4f2ff; border-radius:5px; padding:1px 6px; font-size:12px; }
+.desk-source-members ol { padding:0; margin:0; list-style:none; }
+.desk-source-members li,.desk-source-members time { display:flex; flex-wrap:wrap; align-items:center; gap:4px; }
+.desk-source-members li { padding:4px 0; column-gap:12px; }
+.desk-source-members time { font-variant-numeric:tabular-nums; font-size:12px; }
+.desk-source-members small { font-size:12px; }
+.desk-source-members p { margin:6px 0; }
 .desk-source-history { margin-top:12px; border-top:1px solid var(--line); padding-top:9px; overflow-wrap:anywhere; }
 .desk-source-history summary { cursor:pointer; font-size:13px; font-weight:600; }
 @media (max-width:560px) {

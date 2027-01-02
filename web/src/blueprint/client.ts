@@ -937,6 +937,38 @@ export function transitionTargets(data: Workspace, contexts?: ReturnType<typeof 
   return targets
 }
 
+function choiceMarkers(source:StudioView,context:RecordContext) {
+  return source.columns.flatMap(field=>{
+    if (field.fieldType.kind!=='choice') return []
+    const value = context.instance.record.values[field.key]
+    if (typeof value!=='string' || !field.fieldType.options.includes(value)) return []
+    return [field.label+' · '+(source.captions?.options.get(field.key)?.get(value) ?? value)]
+  })
+}
+
+// Show one level of current, projected membership. A partial join must never
+// make a smaller set look like the entire reference on a delivered document.
+export function referenceGroups(data:Workspace, records:ReturnType<typeof studioRecords>, owner:StudioView,id:string) {
+  const source=records.get(owner)?.get(id)
+  if (!source || owner.version!==data.published || data.templates.paused.includes(id)) return []
+  return source.members.filter(m=>m.multiple).map(({via,to,ids})=>{
+    const targets=data.versions.find(v=>v.revision===owner.version)?.definition.views.filter(v=>v.object===to)
+    const view=targets?.length===1 ? [...records.keys()].find(v=>v.key===targets[0].key && v.version===owner.version) : undefined
+    const clock=view?.latest?.at
+    const rows=ids?.flatMap(member=>{
+      if (!view || member===id || data.templates.paused.includes(member)) return []
+      const record=records.get(view)?.get(member)
+      if (!record) return []
+      const {state}=record.instance
+      const value=clock && record.instance.record.values[clock.key]
+      const at=typeof value==='string' && instant(value)!==null ? value : undefined
+      return [{id:member,at,state:view.captions?.states.get(state) ?? state}]
+    })
+    return {via,view,clock:clock?.label,markers:choiceMarkers(owner,source),
+      rows:rows?.length && rows.length===ids?.length ? rows : null}
+  })
+}
+
 // Use the complete declared relationship. Navigation links may omit a target
 // when its view is missing or ambiguous, and therefore cannot prove membership.
 export function linkedLists(records: ReturnType<typeof studioRecords>, target: StudioView) {
@@ -947,12 +979,7 @@ export function linkedLists(records: ReturnType<typeof studioRecords>, target: S
       if (!multiple || !id || to!==target.object.key || source.version!==target.version) return []
       const state = context.instance.state
       const members = ids?.every(member=>member && member!==id && available.has(member)) ? ids : null
-      const markers = source.columns.flatMap(field=>{
-        if (field.fieldType.kind!=='choice') return []
-        const value = context.instance.record.values[field.key]
-        if (typeof value!=='string' || !field.fieldType.options.includes(value)) return []
-        return [field.label+' · '+(source.captions?.options.get(field.key)?.get(value) ?? value)]
-      })
+      const markers = choiceMarkers(source,context)
       return [{key:JSON.stringify([source.key,id,edge,members?.slice().sort()]),via,id,view:source.key,title:context.title,markers,
         state:source.captions?.states.get(state) ?? state,ids:members}]
     })))

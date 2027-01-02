@@ -233,6 +233,7 @@
   "outputTitle": "Company output",
   "outputPath": "Delivery path",
   "outputInputLinks": "Current references on the source record",
+  "outputIncompleteGroup": "Some records could not be verified. This group is hidden.",
   "outputUnavailable": "The list of outputs is unavailable. Check your access and refresh later.",
   "outputSearch": "Search source or author",
   "outputAll": "All outputs",

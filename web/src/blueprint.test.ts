@@ -9,6 +9,7 @@ import { recordList, compareLists, linkedLists, studioViews, studioRecords, tran
 
 import { pairedResults } from './blueprint/pairing.ts'
 import { eventWindows } from './blueprint/windows.ts'
+import { referenceGroups } from './blueprint/client.ts'
 
 function windowFixture(changes:Record<string,unknown>={}) {
   const field=(key:string,options?:string[]):Field=>({key,label:key,required:false,fieldType:options?
@@ -695,6 +696,66 @@ test('current references survive two completed unchanged migrations only', () =>
     change(copy)
     assert.ok(!unchangedRecord(copy,copy.instances[3],2))
   }
+})
+
+function memberFixture() {
+  const data=linkedWorkspace('receipts')
+  data.templates={paused:[]} as Workspace['templates']
+  const definition=data.versions[0].definition
+  const target=definition.objects[0]
+  target.fields.push({key:'when',label:'Collected',required:false,fieldType:{kind:'dateTime'}})
+  const view=definition.views[0]
+  view.columns.push('when','ref')
+  view.openUi=JSON.stringify({layout:'root=Card([Heading("name"),Badge("when"),Metric("ref")])',
+    rates:[{label:'Ratio',numerator:'name',denominator:'ref',scale:1,digits:1}],
+    latest:{label:'Last',by:'identity',at:'when',states:['new'],where:{}},
+    captions:{states:{new:'Logged'}}})
+  target.fields.push({key:'identity',label:'Key',required:false,fieldType:{kind:'text'}})
+  view.columns.push('identity')
+  for (const item of [...data.views[0].rows,...data.instances.slice(0,3)]) {
+    const values='record' in item ? item.record.values : item.values
+    values.when='2027-01-01T0'+(item.id==='a'?1:2)+':00:00Z'
+    values.identity='same source'
+  }
+  return data
+}
+
+test('an output links to every visible list member with its own declared observation time and state',()=>{
+  const groups=(data:Workspace)=>{
+    const views=studioViews(data,'reader')
+    return referenceGroups(data,studioRecords(data,views),views[1],'set')
+  }
+  const fixture=memberFixture()
+  const [group]=groups(fixture)
+  assert.equal(group.via,'receipts')
+  assert.deepEqual(group.rows?.map(r=>[r.id,r.at,r.state]),[
+    ['b','2027-01-01T02:00:00Z','Logged'],['a','2027-01-01T01:00:00Z','Logged']])
+  assert.equal(group.clock,'Collected')
+  assert.equal(JSON.stringify(group.rows).includes('never show'),false)
+  fixture.views[0].rows.reverse()
+  assert.deepEqual(groups(fixture)[0].rows,group.rows)
+  fixture.versions[0].definition.views[0].columns=['name']
+  assert.deepEqual(groups(fixture)[0].rows?.map(r=>r.at),[undefined,undefined])
+  const invalid=memberFixture()
+  invalid.instances[0].record.values.when=invalid.views[0].rows[0].values.when='2027-02-29T14:17:00Z'
+  assert.equal(groups(invalid)[0].rows?.[1].at,undefined)
+  for(const change of [
+    (d:Workspace)=>d.templates.paused.push('a'),
+    (d:Workspace)=>d.instances[0].version++,
+    (d:Workspace)=>d.instances.push(d.instances[0]),
+    (d:Workspace)=>d.views[0].rows.shift(),
+    (d:Workspace)=>d.views[0].rows[0].values.when='different',
+    (d:Workspace)=>d.instances[3].record.links[0].target='a',
+    (d:Workspace)=>d.views[0].rows.push(d.views[0].rows[0]),
+    (d:Workspace)=>d.versions[0].definition.views.push({...d.versions[0].definition.views[0],key:'other'}),
+  ]){
+    const data=memberFixture()
+    change(data)
+    assert.equal(groups(data)[0].rows,null)
+  }
+  const paused=memberFixture()
+  paused.templates.paused.push('set')
+  assert.deepEqual(groups(paused),[])
 })
 
 function reopen(data: Workspace) {

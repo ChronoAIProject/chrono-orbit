@@ -16,7 +16,7 @@ import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, A
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
 import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord, timelinePoints, displayRate, comparedSource, latestRates } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field, ListRow } from './client'
-import { sameHandoff, matrixRows } from './client'
+import { sameHandoff, matrixRows, referenceGroups } from './client'
 import { pairedResults } from './pairing'
 import { eventWindows } from './windows'
 
@@ -988,7 +988,7 @@ function OutputDocument({company, item, t, chartCopy, accessFailed, lineage, chi
       <Portrait label={owner}/>{t.deskOwner} {owner}<ArrowRight size={13}/>{t.deskReview} {reviewer}
       {at!=null && <time dateTime={new Date(at*1000).toISOString()}>{new Date(at*1000).toLocaleString()}</time>}
     </div>
-    {lineage}
+    {result && lineage}
     {result ? <dl>
       {fields.map(({field,kind})=>Object.hasOwn(result.values,field.key) &&
         <div key={field.key} className={'bp-slot-'+kind}>
@@ -1785,8 +1785,29 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     const related = source && source.instance.history && unchangedRecord(data,source.instance,first.view.version) &&
       (source.instance.history.at(-1)?.revision ?? 0)===path[0]?.run.work?.sourceRevision
       ? source.outgoing : []
-    const references = related.map(({view,id,via},i)=>
-      <div key={i}><span>{via}</span>{recordLink(view,id,view.object.label+' · '+id.slice(-6),true)}</div>)
+    const references = related.map(({view,id,via},i)=>{
+      const groups=contexts ? referenceGroups(data,contexts,view,id) : []
+      return <section key={i}>
+        <div><span>{via}</span>{recordLink(view,id,view.object.label+' · '+id.slice(-6),true)}</div>
+        {groups.map(({view:target,via,markers,clock,rows},index)=>{
+          const entries=target && rows?.map(row=><li key={row.id}>
+            {recordLink(target,row.id,target.object.label+' · '+row.id.slice(-6),true)}
+            {clock && (row.at ? <time dateTime={row.at} title={clock+' · '+row.at}><Clock3 size={13}/>
+              {new Date(row.at).toLocaleString(undefined,{timeZoneName:'short'})}</time> : <span>{clock} · —</span>)}
+            <small>{row.state}</small>
+          </li>)
+          return <section className="desk-source-members" key={index}>
+            <div><Layers3 size={14}/><strong>{via}{entries && ' · '+entries.length}</strong>
+              {markers.map((marker,k)=><span key={k}>{marker}</span>)}</div>
+            {entries ? <><ol>{entries.slice(0,3)}</ol>
+              {entries.length>3 && <details>
+                <summary>{via} +{entries.length-3}</summary>
+                <ol start={4}>{entries.slice(3)}</ol>
+              </details>}</> : <p>{t.outputIncompleteGroup}</p>}
+          </section>
+        })}
+      </section>
+    })
     return <><nav className="desk-lineage" aria-label={t.outputPath}>
       <div className="desk-lineage-title"><Route size={15}/>{t.outputPath}</div>
       <div className="desk-lineage-flow">

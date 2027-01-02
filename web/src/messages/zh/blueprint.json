@@ -233,6 +233,7 @@
   "outputTitle": "公司产出",
   "outputPath": "交付路径",
   "outputInputLinks": "原始记录当前引用",
+  "outputIncompleteGroup": "有原件暂时无法核对，整组暂不展示。",
   "outputUnavailable": "暂时无法核对产出清单。请确认当前账号有查看权限，稍后刷新。",
   "outputSearch": "按来源或经办人搜索",
   "outputAll": "全部产出",
