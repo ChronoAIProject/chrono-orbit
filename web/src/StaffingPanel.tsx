@@ -7,6 +7,7 @@ import { CompanyError } from './companies'
 import type { CompanyDetail } from './companies'
 import { staffing, staffingRoute, trialSamples, readChecks, parsePairs } from './staffing'
 import type { Job, StaffingView, StaffingAction, StaffingCommand, Route } from './staffing'
+import type { AppointmentRef } from './mandates'
 
 type Props = { company: CompanyDetail; t: Record<string, string>; reload: () => void }
 const date = (unix: number) => new Date(unix * 1000).toLocaleString()
@@ -171,6 +172,13 @@ export function StaffingPanel({ company, t, reload }: Props) {
         {appointments.map(a => <article key={a.id}>
           <strong>{a.share}%</strong> <code>{a.agentId}</code>
           <p>{t.mAppointment} <code>{a.id}</code> · {t.mScope} <strong>{job.scope}</strong></p>
+          {a.onboardedAt && a.until === null && !selected.retired && <details>
+            <summary>{t.mShare}</summary>
+            <p>{t.mShareHint}</p>
+            <textarea aria-label={t.mShare} rows={4} readOnly onFocus={e=>e.target.select()}
+              value={JSON.stringify({organizationId:company.organizationId,workspaceId:view.workspaceId,
+                agentId:a.agentId,appointmentId:a.id,scope:job.scope} satisfies AppointmentRef)} />
+          </details>}
           <p>{date(a.from)} → {a.until !== null ? date(a.until) : t.staffOpen}</p>
           {a.onboardedAt ? <p>{t.staffChecked} · {date(a.onboardedAt)}</p> : a.until === null &&
             <button className="company-link" onClick={() => save({ kind: 'onboard', appointment: a.id })}>{t.staffOnboard}</button>}

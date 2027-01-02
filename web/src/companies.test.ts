@@ -770,7 +770,7 @@ test('delivery separates every submitter from all reviewers and pins each revisi
   }
 })
 
-import { mandates, mandateHistory, mandateRef, writeMandate, recoverMandate, representation, mandateTargets } from './mandates.ts'
+import { appointmentRef, mandates, mandateHistory, mandateRef, writeMandate, recoverMandate, representation, mandateTargets, mandateWorkspaces } from './mandates.ts'
 import type { Mandate, Edit } from './mandates.ts'
 
 const managerCompany = { issuer, subject, organizationId: a }
@@ -794,6 +794,15 @@ const originalReceipt = {
 }
 const grantJournal = { mandateId:requestId, revision:1, history:[originalReceipt] }
 const mandateUrl = '/api/v1/companies/' + a + '/mandates/' + requestId
+
+test('a copied appointment has no authority to select a reader or expand scope', () => {
+  const {subject:reader,...fields} = mandate.grant.delegate
+  assert.deepEqual(appointmentRef(JSON.stringify(fields)),fields)
+  for (const bad of [{subject:reader},{action:'publish'},{scope:''},{agentId:otherActor},{organizationId:'unknown'}]) {
+    assert.equal(appointmentRef(JSON.stringify({...fields,...bad})),undefined)
+  }
+  assert.equal(appointmentRef('bad input'),undefined)
+})
 
 test('a lost mandate reply is read back without issuing a second grant', async () => {
   const calls:string[]=[]
@@ -871,6 +880,21 @@ test('the grant chooser never falls back to a superseded staff step', () => {
       limits:{starts:1,depth:1,budgetMinor:0},nodes:[{key:'start',costMinor:0,action:{kind,role:'abc'}}]},
   })
   const versions=[flow('second',8,'guild'),flow('first',7,'exit'),flow('first',2,'guild')]
-  assert.deepEqual(mandateTargets({published:null,versions:[],workflows:{versions,runs:[],schedules:[],effects:[]}}),
-    [{workflow:'second',label:'second',version:8,step:'start',published:false,role:'abc'}])
+  assert.deepEqual(mandateTargets({published:null,versions:[],workflows:{versions,runs:[],schedules:[],effects:[]}},
+    [{id:'abc',label:'Contract review'}]),
+    [{workflow:'second',label:'second',version:8,step:'start',multiStep:false,published:false,role:'abc',department:'Contract review'}])
+})
+
+test('workspace hints keep all distinct choices on this chart and drop other tenants, actors and versions', () => {
+  const chart = {...managerCompany, version:9}
+  const first = mandate.grant.workspaceId
+  const second = mandate.grant.delegate.workspaceId
+  const ticket = {workspaceId:first,chartVersion:9}
+  const queue = {...managerCompany,tickets:[ticket,ticket,{workspaceId:second,chartVersion:8}]}
+  assert.deepEqual(mandateWorkspaces(managerCompany,chart,queue),[first])
+  queue.tickets.push({...ticket,workspaceId:second})
+  assert.deepEqual(mandateWorkspaces(managerCompany,chart,queue),[first,second])
+  assert.deepEqual(mandateWorkspaces(managerCompany,chart,{...queue,organizationId:b}),[])
+  assert.deepEqual(mandateWorkspaces(managerCompany,{...chart,subject:otherActor},queue),[])
+  assert.deepEqual(mandateWorkspaces(managerCompany,{...chart,version:null},queue),[])
 })

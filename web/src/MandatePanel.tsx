@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Building2, ChevronDown, CircleOff, ClipboardCheck, Clock3, FilePenLine, History, Network, Plus, ShieldCheck, Users } from 'lucide-react'
-import { blueprintClient } from './blueprint/client'
-import { localDate, unix } from './chart'
+import { blueprintClient, BlueprintError } from './blueprint/client'
+import { localDate, organizationChart, unix } from './chart'
+import { dispatches } from './dispatch'
 import { CompanyError } from './companies'
 import type { CompanyDetail } from './companies'
-import { mandateFields, mandateHistory, mandateRef, mandates, mandateTargets, recoverMandate, representation, writeMandate } from './mandates'
+import { appointmentRef, mandateFields, mandateHistory, mandateRef, mandates, mandateTargets, mandateWorkspaces, recoverMandate, representation, writeMandate } from './mandates'
 import type { Edit, Limit, Mandate, MandateReceipt, MandateRef, Representation } from './mandates'
 
 type Copy = Record<string,string>
@@ -33,10 +34,12 @@ function Bounds({t, previous}: {t: Copy; previous?: Limit}) {
   </>
 }
 
-function NewMandate({ t, targets, busy, submit }: {
-  t: Copy; targets: Targets; busy: boolean; submit: (op: Edit) => void
+function NewMandate({ t, targets, spaces, name, busy, submit }: {
+  t: Copy; targets: Targets; spaces: string[]; name: string; busy: boolean; submit: (op: Edit) => void
 }) {
   const [index,setIndex] = useState(0)
+  const [contact,setContact] = useState('')
+  const ref = appointmentRef(contact)
   const selected = targets[index]
   if (!selected) return <p role="status">{t.mNoFlow}</p>
   return <form className="employee-fields" onSubmit={event => {
@@ -55,30 +58,49 @@ function NewMandate({ t, targets, busy, submit }: {
       },
     } })
   }}>
-    <h3>{t.mResource}</h3>
-    <label>{t.mStep}<select value={index} onChange={e => setIndex(Number(e.target.value))}>
-      {targets.map((n,i) => <option key={i} value={i}>
-        {n.label} / {n.step} · {n.role} · {n.published ? t.mPublished : t.mDraft} v{n.version}
-      </option>)}
-    </select></label>
+    <div className="mandate-line mandate-route">
+      <div><Building2 size={19}/><span>{t.mOwner}</span><strong>{name}</strong></div>
+      <ArrowRight aria-hidden="true" size={18}/>
+      <div><Users size={19}/><span>{t.mDepartment}</span><strong>{selected.department ?? selected.role}</strong></div>
+      <ArrowRight aria-hidden="true" size={18}/>
+      <div><Network size={19}/><span>{selected.published ? t.mPublished : t.mDraft} v{selected.version}</span>
+        <strong>{selected.label}{selected.multiStep && ' / '+selected.step}</strong></div>
+    </div>
     <div className="employee-pair">
-      <label>{t.mTargetWorkspace}<input name="workspace" required spellCheck={false} placeholder="wsp_…" /></label>
+      <label>{t.mStep}<select value={index} onChange={e => setIndex(Number(e.target.value))}>
+        {targets.map((n,i) => <option key={i} value={i}>
+          {n.label}{n.multiStep && ' / '+n.step} · {n.department ?? n.role} · {n.published ? t.mPublished : t.mDraft} v{n.version}
+        </option>)}
+      </select></label>
       <label>{t.mAction}<select name="action" key={index} required defaultValue="">
         <option value="" disabled>{t.mPick}</option>
         <option value="draft">{t.m_draft}</option>
         {!selected.published && <option value="publish">{t.m_publish}</option>}
       </select></label>
     </div>
+    <label>{t.mTargetWorkspace}
+      <input name="workspace" list="mandate-workspaces" defaultValue={spaces.length === 1 ? spaces[0] : ''}
+        required spellCheck={false} placeholder={t.mWorkspaceHint}/>
+      {spaces.length > 0 && <small>{t.mEarlier}</small>}
+    </label>
+    <datalist id="mandate-workspaces">{spaces.map(id=><option key={id} value={id}/>)}</datalist>
     <h3>{t.mDelegate}</h3>
     <p>{t.mHow}</p>
     <div className="employee-pair">
-      {([['org',t.mOrganization],['subject',t.mSubject],['employeeWorkspace',t.mWorkspace],
-        ['agent',t.keyAgent],['appointment',t.mAppointment],['scope',t.mScope]]).map(([name,label]) =>
-        <label key={name}>{label}<input name={name} autoComplete="off" spellCheck={false} required /></label>)}
+      <label>{t.mPaste}<input type="text" autoComplete="off" spellCheck={false}
+        value={contact} maxLength={2048} placeholder={t.mOptional}
+        onChange={e=>setContact(e.target.value.trim())}/></label>
+      <label>{t.mSubject}<input name="subject" autoComplete="off" spellCheck={false} required/></label>
+    </div>
+    {contact && !ref && <p role="alert">{t.mBadRef}</p>}
+    <div className="employee-pair" key={ref ? contact : ''}>
+      {([['org',t.mOrganization,ref?.organizationId],['employeeWorkspace',t.mWorkspace,ref?.workspaceId],
+        ['agent',t.keyAgent,ref?.agentId],['appointment',t.mAppointment,ref?.appointmentId],['scope',t.mScope,ref?.scope]]).map(([name,label,val]) =>
+        <label key={name}>{label}<input name={name} defaultValue={val} readOnly={!!ref} autoComplete="off" spellCheck={false} required /></label>)}
     </div>
     <Bounds t={t} />
     <p>{t.mNoEffect}</p>
-    <button className="primary-button" disabled={busy}>{t.mCreate}</button>
+    <button className="primary-button" disabled={busy || (!!contact && !ref)}>{t.mCreate}</button>
   </form>
 }
 
@@ -134,6 +156,7 @@ function Desk({ company,t,reload }: Props) {
   const [next,setNext] = useState<string|null>()
   const [at,setAt] = useState(0)
   const [targets,setTargets] = useState<Targets>()
+  const [spaces,setSpaces] = useState<string[]>([])
   const [received,setReceived] = useState<Representation>()
   const [edit,setEdit] = useState<{id:string;kind:'narrow'|'revoke'}>()
   const [history,setHistory] = useState<MandateReceipt[]>()
@@ -159,7 +182,7 @@ function Desk({ company,t,reload }: Props) {
       await work(c.signal)
     } catch (error) {
       if (c.signal.aborted) return
-      if (error instanceof CompanyError) {
+      if (error instanceof CompanyError || error instanceof BlueprintError) {
         if ([401,403].includes(error.status) || error.message === 'account_changed') {
           setItems(undefined); setReceived(undefined); setTargets(undefined); setHistory(undefined)
           reload(); return
@@ -193,8 +216,17 @@ function Desk({ company,t,reload }: Props) {
     if (tab === 'new') {
       setTargets(undefined)
       void run(async signal => {
-        const space = await blueprintClient(company.subject, company.organizationId, signal, fetch, false).load()
-        setTargets(mandateTargets(space))
+        const [space,chart,queue] = await Promise.all([
+          blueprintClient(company.subject, company.organizationId, signal, fetch, false).load(),
+          organizationChart(company,signal),
+          dispatches(company,signal).catch(error=>{
+            if (error instanceof CompanyError && (error.status < 500 || error.message==='account_changed')) throw error
+            return undefined
+          }),
+        ])
+        signal.throwIfAborted()
+        setSpaces(mandateWorkspaces(company,chart,queue))
+        setTargets(mandateTargets(space,chart.active?.nodes))
       })
     }
   }
@@ -234,7 +266,7 @@ function Desk({ company,t,reload }: Props) {
     <div className="company-actions mandate-views">
       {owner && <button className="company-link" disabled={locked} aria-pressed={view==='out'} onClick={() => changeView('out')}>{t.mOut}</button>}
       <button className="company-link" disabled={locked} aria-pressed={view==='in'} onClick={() => changeView('in')}>{t.mIn}</button>
-      {owner && view!=='new' && <button className="company-link" disabled={locked} onClick={() => changeView('new')}><Plus size={16}/>{t.mNew}</button>}
+      {owner && <button className="company-link mandate-new" aria-pressed={view==='new'} disabled={locked} onClick={() => changeView('new')}><Plus size={16}/>{t.mNew}</button>}
     </div>
     {busy && <p role="status">{t.working}</p>}
     {notice && <p role="alert">{t[notice]}</p>}
@@ -263,7 +295,7 @@ function Desk({ company,t,reload }: Props) {
         <p>{t.mChecked} {date(received.at)} · {t.mNeed}</p>
       </article>}
     </>}
-    {view==='new' && targets && <NewMandate t={t} busy={locked} targets={targets} submit={submit}/>}
+    {view==='new' && targets && <NewMandate t={t} busy={locked} targets={targets} name={company.company.name} spaces={spaces} submit={submit}/>}
     {view==='out' && <>
       {items && <p>{items.length ? t.mNoEffect : t.mEmpty}</p>}
       {confirmed && history?.[0]?.mandateId===confirmed.mandateId && <Timeline rows={history} t={t}/>}

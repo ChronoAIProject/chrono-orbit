@@ -2,6 +2,8 @@ import { companyCall, CompanyError, companyPath, equalFields } from './companies
 import type { CompanyDetail } from './companies.ts'
 import { validClaimValue, validServiceAccountSubject as uuid } from './permissions.ts'
 import type { Workspace } from './blueprint/client.ts'
+import type { ChartView } from './chart.ts'
+import type { Queue } from './dispatch.ts'
 
 export const mandateFields = ['role', 'goal', 'acceptance'] as const
 export type Limit = Record<typeof mandateFields[number], boolean> & { until: number }
@@ -9,6 +11,7 @@ export type Delegate = {
   organizationId: string; workspaceId: string; subject: string
   agentId: string; appointmentId: string; scope: string
 }
+export type AppointmentRef = Omit<Delegate,'subject'>
 export type Grant = {
   delegate: Delegate; workspaceId: string; workflow: string; version: number; step: string
   action: 'draft' | 'publish'; from: number
@@ -41,11 +44,23 @@ function validLimit(l: Limit) {
   return positive(l?.until) && l.until < 253402300800 && mandateFields.every(k => typeof l[k] === 'boolean') &&
     mandateFields.some(k => l[k])
 }
+const workspaceId = (id: string) => /^wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$/.test(id)
+function validAppointment(a: AppointmentRef) {
+  return uuid(a?.organizationId) && uuid(a.appointmentId) && validClaimValue(a.scope) &&
+    workspaceId(a.workspaceId) && /^agt_[0-7][0-9a-hjkmnp-tv-z]{25}$/.test(a.agentId)
+}
+// Contact information only. A copied reference cannot set the reader or authorize an action.
+export function appointmentRef(text: string): AppointmentRef | undefined {
+  if (text.length > 2048) return
+  try {
+    const row = JSON.parse(text)
+    if (validAppointment(row) && Object.keys(row).length === 5) return row
+  } catch { /* The form still accepts individually entered fields. */ }
+}
 function validGrant(g: Grant) {
   const d = g?.delegate
-  return uuid(d?.subject) && uuid(d.organizationId) && uuid(d.appointmentId) && validClaimValue(d.scope) &&
-    [g.workspaceId, d.workspaceId].every(id => /^wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$/.test(id)) &&
-    /^agt_[0-7][0-9a-hjkmnp-tv-z]{25}$/.test(d.agentId) && validClaimValue(g.workflow) && validClaimValue(g.step) &&
+  return uuid(d?.subject) && validAppointment(d) && workspaceId(g.workspaceId) &&
+    validClaimValue(g.workflow) && validClaimValue(g.step) &&
     positive(g.version) && (g.action === 'draft' || g.action === 'publish') && Number.isSafeInteger(g.from) && g.from >= 0
 }
 function validSummary(m: Mandate) {
@@ -56,16 +71,30 @@ function matches(c: Context, row: Context) {
   return row?.issuer === c.issuer && row.organizationId === c.organizationId && row.subject === c.subject
 }
 
-export function mandateTargets(w: Pick<Workspace,'workflows'|'versions'|'published'>) {
+// Both inputs are scoped by the issuing company's current administrator.
+// Historical workspaces are editable hints, never proof of a live mapping.
+export function mandateWorkspaces(c: Context, chart: Pick<ChartView, keyof Context | 'version'>,
+  queue?: Context & { tickets: Pick<Queue['tickets'][number], 'workspaceId'|'chartVersion'>[] }) {
+  if (!queue || !matches(c,chart) || !matches(c,queue) || !positive(chart.version)) return []
+  return [...new Set(queue.tickets.filter(row => row.chartVersion === chart.version &&
+    workspaceId(row.workspaceId)).map(row => row.workspaceId))]
+}
+
+export function mandateTargets(w: Pick<Workspace,'workflows'|'versions'|'published'>,
+  nodes: {id:string;label:string}[] = []) {
   const labels = w.versions.find(v => v.revision === w.published)?.definition.handoffs ?? []
   const latest = new Map<string, Workspace['workflows']['versions'][number]>()
   for (const v of w.workflows.versions) {
     if ((latest.get(v.graph.key)?.revision ?? 0) < v.revision) latest.set(v.graph.key, v)
   }
-  return Array.from(latest.values()).flatMap(v => v.graph.nodes.filter(n => n.action.kind === 'guild').map(n => ({
-    workflow: v.graph.key, label: labels.find(h => h.workflow === v.graph.key)?.label ?? v.graph.key,
-    version: v.revision, step: n.key, published: v.published, role: String(n.action.role),
-  })))
+  return Array.from(latest.values()).flatMap(v => {
+    const steps = v.graph.nodes.filter(n => n.action.kind === 'guild')
+    return steps.map(n => ({
+      workflow: v.graph.key, label: labels.find(h => h.workflow === v.graph.key)?.label ?? v.graph.key,
+      version: v.revision, step: n.key, multiStep: steps.length > 1, published: v.published,
+      role: String(n.action.role), department: nodes.find(node => node.id === n.action.role)?.label,
+    }))
+  })
 }
 
 function root(c: Context) { return companyPath(c.organizationId) + '/mandates' }
