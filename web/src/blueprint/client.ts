@@ -1285,21 +1285,17 @@ export function recordList(view: StudioView, owner: string, match: string, selec
   return {scope:JSON.stringify([owner,view.version,view.key,view.object.key,view.columns.map(f => f.key),match]),rows}
 }
 
-// Only use a receipt returned by the signed-in owner's scoped lookup. Within
-// a publication Create fixes the values and links. Advance appends a step
-// without changing them. Do not carry a baseline across a migration.
-export function listAtReceipt(data:Workspace, records:ReturnType<typeof studioRecords>, view:StudioView,
-    owner:string, match:string, key:string, receipt:Receipt):RecordList|null {
+// The key, but not a pending command body, survives a reload. Resolve the
+// original action from the owner's scoped receipt and the published ledger.
+function createdList(data:Workspace,receipt:Receipt) {
   const {revision,version,instance}=receipt
-  if (!instance || version!==data.published || view.version!==version ||
+  if (!instance || version!==data.published ||
       !Number.isSafeInteger(data.revision) || !Number.isSafeInteger(revision) ||
-      revision<=version || revision>data.revision) return null
-  const group=linkedLists(records,view).find(g=>g.key===key && g.id===instance)
-  if (!group?.ids?.length || data.workflows.runs.some(r=>r.id===instance)) return null
-  const source=[...records.keys()].find(v=>v.key===group.view)
-  const parent=source && records.get(source)?.get(instance)?.instance
-  if (!parent || !Array.isArray(parent.history) ||
-    parent.history.some(h=>!Number.isSafeInteger(h.revision) || h.revision<=revision || h.revision>data.revision)) return null
+      revision<=version || revision>data.revision || data.templates.paused.includes(instance) ||
+      data.workflows.runs.some(r=>r.id===instance || r.work?.artifact?.id===instance)) return null
+  const instances=data.instances.filter(i=>i.id===instance)
+  if (instances.length!==1 || instances[0].version!==version) return null
+  const parent=instances[0]
   const publication=data.versions.find(v=>v.revision===version)
   const jobs=data.templates.jobs.filter(j=>j.publication===version)
   if (!publication || publication.source==='rollback' || jobs.length!==(publication.source==='upgrade'?1:0)) return null
@@ -1307,9 +1303,39 @@ export function listAtReceipt(data:Workspace, records:ReturnType<typeof studioRe
   if (job && (job.phase!=='finished' || !job.closed || !Number.isSafeInteger(job.closed) ||
       !(version<job.closed && job.closed<revision) || job.id!==publication.draft || job.id!==publication.parent ||
       !Array.isArray(job.before) || job.before.some(i=>i.id===instance))) return null
+  const model=publication.definition.objects.find(o=>o.key===parent.record.object)
+  if (!model || !Array.isArray(parent.history) || !parent.record.links.some(link=>
+    publication.definition.edges.some(e=>e.from===model.key && e.key===link.edge && e.maxTargets>1))) return null
+  const seen=new Set([revision])
+  let state=model.initial,last=revision
+  for (const step of parent.history) {
+    if (!Number.isSafeInteger(step.revision) || step.revision<=last || step.revision>data.revision ||
+        !model.transitions.some(t=>t.from===state && t.key===step.transition && t.to===step.state)) return null
+    last=step.revision
+    seen.add(last)
+    state=step.state
+  }
+  return state===parent.state ? {parent,seen,job} : null
+}
+
+export function isListCreation(data:Workspace,receipt:Receipt) {
+  return !!createdList(data,receipt)
+}
+
+// Within a publication Create fixes the values and links. Advance appends
+// a step without changing them. Do not carry a baseline across a migration.
+export function listAtReceipt(data:Workspace, records:ReturnType<typeof studioRecords>, view:StudioView,
+    owner:string, match:string, key:string, receipt:Receipt):RecordList|null {
+  const {revision,version,instance}=receipt
+  const creation=createdList(data,receipt)
+  if (!creation || view.version!==version || !instance) return null
+  const {parent,seen,job}=creation
+  const group=linkedLists(records,view).find(g=>g.key===key && g.id===instance)
+  if (!group?.ids?.length) return null
+  const source=[...records.keys()].find(v=>v.key===group.view)
+  if (!source || records.get(source)?.get(instance)?.instance!==parent) return null
   const list=recordList(view,owner,match,new Set(group.ids))
   if (!list) return null
-  const seen=new Set<number>([revision])
   for (const row of list.rows.values()) {
     const member=records.get(view)?.get(row.id)?.instance
     if (!member || !Array.isArray(member.history)) return null

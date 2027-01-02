@@ -10,7 +10,7 @@ import { recordList, compareLists, linkedLists, studioViews, studioRecords, tran
 import { pairedResults } from './blueprint/pairing.ts'
 import { eventWindows } from './blueprint/windows.ts'
 import { referenceGroups, recentRecords } from './blueprint/client.ts'
-import { memberOptions, addMembers, recordInput as createInput, listAtReceipt } from './blueprint/client.ts'
+import { memberOptions, addMembers, recordInput as createInput, listAtReceipt, isListCreation } from './blueprint/client.ts'
 
 function windowFixture(changes:Record<string,unknown>={}) {
   const field=(key:string,options?:string[]):Field=>({key,label:key,required:false,fieldType:options?
@@ -993,6 +993,29 @@ test('a scoped creation receipt restores original states from the same immutable
     return listAtReceipt(data,studioRecords(data,views),views[0],'owner','',key,{revision,version,instance})
   }
   const previous=restore(JSON.parse(JSON.stringify(fixture)))!
+  const scoped={instance:'set',version:2,revision:7}
+  // A reload loses the command body. Only an original creation can offer a reusable key.
+  assert.ok(isListCreation(fixture,scoped))
+  assert.equal(isListCreation(fixture,{...scoped,instance:'b'}),false)
+  assert.equal(isListCreation(fixture,{...scoped,version:1}),false)
+  const updated=structuredClone(fixture)
+  const owner=updated.versions[0].definition.objects[1]
+  owner.states.push({key:'closed',terminal:true})
+  owner.transitions=[{key:'archive',from:'new',to:'closed',when:{kind:'always'}}]
+  updated.instances[3].state=updated.views[1].rows[0].state='closed'
+  updated.instances[3].history=[{revision:12,author:'reader',transition:'archive',state:'closed'}]
+  assert.ok(restore(updated))
+  assert.equal(isListCreation(updated,{...scoped,revision:12}),false)
+  assert.equal(restore(updated,12),null)
+  for (const rev of [11,12]) {
+    const duplicated=structuredClone(updated)
+    duplicated.instances[3].history[0].revision=rev
+    if (rev===12) duplicated.instances[3].history.push({...duplicated.instances[3].history[0]})
+    assert.equal(restore(duplicated),null)
+  }
+  updated.instances[3].history=[]
+  assert.equal(restore(updated),null)
+  assert.equal(isListCreation(updated,scoped),false)
   const live=recordList(reopen(fixture).view,'owner','',new Set(['a','b']))!
   assert.equal(previous.rows.get('a')?.state,'review')
   assert.equal(restore(fixture,4)?.rows.get('a')?.state,'new')

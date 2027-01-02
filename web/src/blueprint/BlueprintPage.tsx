@@ -17,7 +17,7 @@ import { Upgrade } from './Upgrade'
 import { Workflow } from './Workflow'
 import { Planner } from './Planner'
 import type { Change, Field, Instance, Pending, Preview, Problem, Receipt, Version, WorkPackage, Workspace } from './client'
-import { addMembers, memberOptions, type StudioView, type studioRecords } from './client'
+import { addMembers, memberOptions, isListCreation, type StudioView, type studioRecords } from './client'
 import './blueprint.css'
 
 const StudioPanel = lazy(() => import('./WorkPanel').then(m => ({default:m.StudioPanel})))
@@ -334,10 +334,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       setPending(op ?? pending)
       const result = op ? await session.commit(op) : await session.reconcile(key)
       committed = true
-      const change=(op ?? pending)?.body.change
-      const group=change?.kind==='create' && change.record.links.some(link=>
-        published?.definition.edges.some(edge=>edge.key===link.edge && edge.maxTargets>1))
-      setReceipt(group ? {...result,listKey:key} : result)
+      setReceipt({...result,listKey:key})
       try { sessionStorage.removeItem(pendingKey) } catch { /* The receipt is already confirmed. */ }
       setUnresolved(null)
       setPending(undefined)
@@ -435,7 +432,8 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       <button disabled={busy || !!waiting} onClick={()=>setRetry(n=>n+1)}><RotateCw size={15}/>{t.deskRefresh}</button>
     </div>}
     {receipt && <p role="status">{t.committed} #{receipt.revision} {receipt.instance}</p>}
-    {receipt?.listKey && <details className="desk-save-key">
+    {receipt?.listKey && data && company?.role==='admin' && company.subject===subject &&
+      isListCreation(data,receipt) && <details className="desk-save-key">
       <summary>{t.listKey}</summary><p>{t.listKeep}</p><code>{receipt.listKey}</code>
     </details>}
     {unresolved && <div className="bp-toolbar" role="status">
