@@ -1,4 +1,7 @@
 {
+  "recordTimeline": "按时间排列",
+  "recordNextTime": "下一个时间点",
+  "recordTimePassed": "时间已过",
   "deskCompareRows": "对照记录",
   "deskCompareLists": "对照清单",
   "deskFromLinks": "从关联记录选取",

@@ -14,7 +14,7 @@ import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal, Undo2, ClipboardCheck, CircleX, Play, Timer, Hourglass,
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
-import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord } from './client'
+import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord, timelinePoints } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field } from './client'
 
 type Props = {
@@ -479,6 +479,35 @@ function RecordComparison({view, t, initial, locate, company, subject, revision,
 
 function displayValue(view: StudioView,field: Field,value: unknown) {
   return (typeof value==='string' && view.captions?.options.get(field.key)?.get(value)) || formatField(value)
+}
+
+function RecordTimeline({view, values, fieldLink, t}: {
+  view: StudioView; values:Record<string,unknown>; fieldLink:(field:Field)=>React.ReactNode; t:Labels
+}) {
+  const [now, setNow]=useState(Date.now)
+  const points=timelinePoints(view.timeline!,values,now)
+  const next=points.find(p=>p.phase==='next')?.time
+  useEffect(()=>{
+    const update=()=>setNow(Date.now())
+    const timer=next==null ? undefined : window.setTimeout(update, Math.min(2147483647,Math.max(0,next-Date.now())))
+    document.addEventListener('visibilitychange',update)
+    return ()=>{window.clearTimeout(timer);document.removeEventListener('visibilitychange',update)}
+  },[next,now])
+  return <ol className="desk-timeline" aria-label={t.recordTimeline}>
+    {points.map(({at,item,note,phase,time})=>{
+      const raw=formatField(values[at.key])
+      return <li key={at.key} data-phase={phase}>
+        <div><b>{at.label}</b>
+          {phase==='next' && <strong><Clock3 size={13}/>{t.recordNextTime}</strong>}
+          {phase==='past' && <span>{t.recordTimePassed}</span>}
+        </div>
+        {time===null ? <span>{raw}</span> :
+          <time dateTime={raw} title={raw}>{raw.slice(11,19).replace(/:00$/, '')}<small>{raw.slice(0,10)} · {/z$/i.test(raw)?'UTC':raw.slice(-6)}</small></time>}
+        {item && <div><span>{item.label} · </span>{fieldLink(item) ?? displayValue(view,item,values[item.key])}</div>}
+        {note && <p><span>{note.label} · </span>{displayValue(view,note,values[note.key])}</p>}
+      </li>
+    })}
+  </ol>
 }
 
 function Values({view, values, layout = studioLayout(view), fieldLink}: {
@@ -1184,6 +1213,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     return byId
   },[mine])
   const layout = view && studioLayout(view)
+  const timelineFields = new Set(layout?.kind==='Card' ? view?.timeline?.flatMap(p=>[p.at,p.item,p.note]) : [])
   const configured = published?.definition.handoffs != null
   const current = chart?.active
   function roleLink(id: string) {
@@ -1897,10 +1927,17 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           const context = contexts?.get(view)?.get(row.id)
           const paused = context && data.templates.paused.includes(row.id)
           const steps = processing && context ? view.object.transitions.filter(s=>s.from===row.state) : []
+          const timed = !home && context && !refreshing && timelineFields.size>0 && layout
+          const headings = timed ? timed.slots.filter(s=>s.kind==='Heading' && !timelineFields.has(s.field)) : []
           return <article key={row.id} id={anchor} tabIndex={-1}
             className={selection.hash==='#'+anchor ? 'is-located' : undefined}>
             <header><small title={row.id}>{view.object.label} · {row.id.slice(-6)}</small><strong>{row.origin ? t.deskReviewed : stateName(row.state)}</strong></header>
             {paused && <p role="status">{t.held}</p>}
+            {timed && row.values && <>
+              {headings.length>0 && <Values view={view} values={row.values} layout={{...timed,slots:headings}}
+                fieldLink={field=>fieldLink(view,row,field)}/>}
+              <RecordTimeline view={view} values={row.values} fieldLink={field=>fieldLink(view,row,field)} t={t}/>
+            </>}
             {!!steps.length && <div className="desk-actions" role="group" aria-label={t.recordNext}>
               {steps.map(step=>{
                 const blockers = transitionBlockers(step.when,view.columns,row.values,linkedStates,view.version)
@@ -1943,7 +1980,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
               {company && ticket && <DeliveryPanel key={JSON.stringify([ticket.key,ticket.revision,data.revision])}
                 company={company} ticket={ticket} accessFailed={accessFailed} run={row.origin} view={view} t={t} chartCopy={chartCopy}/>}
             </>}
-            {row.values && layout?.kind !== 'Table' && <Values view={view} values={row.values} layout={layout}
+            {row.values && layout?.kind !== 'Table' && <Values view={view} values={row.values}
+              layout={timed ? {...timed,slots:timed.slots.filter(s=>s.kind!=='Heading' && !timelineFields.has(s.field))} : layout}
               fieldLink={field=>fieldLink(view,row,field)}/>}
             {view.actions.filter(({spec:a}) => (a.fromWorkflow ?? undefined) === row.origin?.flow).map(({spec:a,workflow}) =>
               <details key={a.label}>

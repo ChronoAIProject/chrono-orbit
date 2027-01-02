@@ -4,7 +4,46 @@ import { workInputs, workRequest, workFlows, softwareStep, supportAction, regula
 
 import type { Pending, Version, Workspace } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
-import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers, transitionTargets, deliveryViews, unchangedRecord } from './blueprint/client.ts'
+import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers, transitionTargets, deliveryViews, unchangedRecord, viewPresentation, timelinePoints } from './blueprint/client.ts'
+
+function timelineFixture(timeline: unknown) {
+  const object = listView().object
+  const fields: import('./blueprint/client.ts').Field[] = [
+    ...object.fields,
+    ...['start','finish','review'].map(key=>({key,label:key,required:false,fieldType:{kind:'dateTime' as const}})),
+    {key:'item',label:'Target',required:false,fieldType:{kind:'reference',object:'target'}},
+  ]
+  const columns=fields.map(f=>f.key).filter(k=>k!=='private')
+  const layout='root=Card(['+columns.map(k=>'Paragraph("'+k+'")').join(',')+'])'
+  return viewPresentation({key:'v',object:object.key,columns,countByState:false,
+    openUi:JSON.stringify({layout,captions:{},timeline})},{...object,fields},[])
+}
+
+test('timeline uses only unique projected times and typed, visible references and notes',()=>{
+  const valid={at:'start',item:'item',note:'name'}
+  const view=timelineFixture([valid])
+  assert.deepEqual(view.timeline?.map(p=>[p.at.key,p.item?.key,p.note?.key]),[['start','item','name']])
+  for(const bad of [null,{},[],[null],[valid,valid],[{at:'unknown'}],[{at:'name'}],[{...valid,item:'name'}],
+    [{...valid,note:'item'}],[{...valid,note:'private'}],[{...valid,note:null}],[{...valid,href:'external'}],
+    [valid,{at:'review',note:'name'}],Array(9).fill(valid)]) {
+    assert.deepEqual(timelineFixture(bad),{openUi:''})
+  }
+  assert.equal(timelineFixture(undefined).timeline,undefined)
+})
+
+test('record time ordering respects offsets, equal times and an exact boundary without inventing missing dates',()=>{
+  const view=timelineFixture([{at:'review'},{at:'finish'},{at:'start'}])
+  const values={start:'2027-01-02T08:30:00+08:00',finish:'2027-01-02T01:00:00Z',review:'2027-01-01T20:00:00-05:00'}
+  const now=Date.parse('2027-01-02T00:30:00Z')
+  const result=(row:Record<string,unknown>)=>timelinePoints(view.timeline!,row,now).map(p=>[p.at.key,p.phase])
+  assert.deepEqual(result(values),[['start','past'],['review','next'],['finish','next']])
+  for(const missing of [undefined,null,0,'','2027-01-02','2027-01-02T10:00:00','2027-02-30T01:00:00Z']){
+    assert.deepEqual(result({start:values.start,finish:values.finish,review:missing}),
+      [['start','past'],['finish','next'],['review','unknown']])
+  }
+  assert.deepEqual(result({}),[['review','unknown'],['finish','unknown'],['start','unknown']])
+  assert.deepEqual(timelinePoints(view.timeline!,values,Date.parse(values.finish)).map(p=>p.phase),['past','past','past'])
+})
 
 test('a transition needs all projected fields and an allowed choice, never a caption or hidden value', () => {
   const columns = [

@@ -1,4 +1,7 @@
 {
+  "recordTimeline": "Timeline",
+  "recordNextTime": "Next up",
+  "recordTimePassed": "Time passed",
   "deskCompareRows": "Compare records",
   "deskCompareLists": "Compare lists",
   "deskFromLinks": "Select from linked records",

@@ -498,8 +498,27 @@ type Captions = {
   states: Map<string,string>; transitions: Map<string,string>; edges: Map<string,string>
   options: Map<string,Map<string,string>>
 }
+type TimelinePoint = {at:Field; item?:Field; note?:Field}
+
+// Browser dates accept local times and silently roll e.g. February 30 into March.
+// Keep incomplete or ambiguous instants visible but outside the time comparison.
+function instant(value:unknown) {
+  if (typeof value!=='string' ||
+      !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/i.test(value)) return null
+  const time=Date.parse(value)
+  if (!Number.isFinite(time) || new Date(value.slice(0,10)+'T00:00:00Z').toISOString().slice(0,10)!==value.slice(0,10)) return null
+  return time
+}
+
+export function timelinePoints(points: TimelinePoint[], values: Record<string,unknown>, now: number) {
+  const ordered=points.map(point=>({...point,time:instant(values[point.at.key])}))
+    .sort((a,b)=>(a.time??Infinity)-(b.time??Infinity))
+  const next=ordered.find(p=>p.time!==null && p.time>now)?.time
+  return ordered.map(p=>({...p,phase:p.time===null?'unknown':p.time<=now?'past':p.time===next?'next':'future'}))
+}
+
 export function viewPresentation(view: Definition['views'][number], object: ObjectType, edges: Definition['edges']):
-  {openUi?: string | null; captions?: Captions} {
+  {openUi?: string | null; captions?: Captions; timeline?:TimelinePoint[]} {
   const source = view.openUi
   if (!source?.trimStart().startsWith('{')) return {openUi:source}
   function entries(value: unknown, keys: string[]): [string,unknown][] {
@@ -519,8 +538,26 @@ export function viewPresentation(view: Definition['views'][number], object: Obje
   try {
     if (source.length > 4096 || view.object !== object.key) throw Error()
     const envelope = JSON.parse(source)
-    entries(envelope,['layout','captions'])
+    entries(envelope,['layout','captions','timeline'])
     if (typeof envelope.layout !== 'string' || !envelope.layout) throw Error()
+    let timeline: TimelinePoint[] | undefined
+    if (envelope.timeline!==undefined) {
+      const points=envelope.timeline
+      if (!Array.isArray(points) || !points.length || points.length>8 ||
+          !/^root=Card\(/.test(envelope.layout.replace(/\s/g,''))) throw Error()
+      const remaining=new Set(view.columns)
+      function take(key:unknown, kind:FieldType['kind']) {
+        if (typeof key!=='string' || !remaining.delete(key)) throw Error()
+        const fields=object.fields.filter(f=>f.key===key)
+        if (fields.length!==1 || fields[0].fieldType.kind!==kind) throw Error()
+        return fields[0]
+      }
+      timeline=points.map(p=>{
+        entries(p,['at','item','note'])
+        return {at:take(p.at,'dateTime'),item:p.item===undefined?undefined:take(p.item,'reference'),
+          note:p.note===undefined?undefined:take(p.note,'text')}
+      })
+    }
     const c = envelope.captions
     entries(c,['states','transitions','edges','options'])
     const options: Captions['options'] = new Map()
@@ -529,7 +566,7 @@ export function viewPresentation(view: Definition['views'][number], object: Obje
       if (type?.kind !== 'choice') throw Error()
       options.set(key,labels(choices,type.options))
     }
-    return {openUi:envelope.layout,captions:{
+    return {openUi:envelope.layout,timeline,captions:{
       states:labels(c.states,object.states.map(s=>s.key)),
       transitions:labels(c.transitions,object.transitions.map(s=>s.key)),
       edges:labels(c.edges,edges.filter(e=>e.from===object.key).map(e=>e.key)), options,
