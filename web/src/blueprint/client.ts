@@ -931,10 +931,10 @@ export type StudioView = ReturnType<typeof studioViews>[number]
 
 // Build both directions once per loaded workspace. Only ordinary records with
 // an unambiguous, matching projection may be changed or used as link targets.
-type RecordLink = { view: StudioView; id: string; title: string; via: string }
+type RecordLink = { view: StudioView; id: string; title: string; via: string; group?:string }
 type MemberSet = {edge: string; via: string; to: string; multiple: boolean; ids: string[] | null}
 type RecordContext = {
-  instance: Instance; title: string; members: MemberSet[]; outgoing: RecordLink[]; incoming: RecordLink[]
+  instance: Instance; title: string; paused:boolean; members: MemberSet[]; outgoing: RecordLink[]; incoming: RecordLink[]
 }
 function uniqueBy<T>(items: T[], key: (item:T)=>string) {
   const index = new Map<string,T | null>()
@@ -953,6 +953,7 @@ export function studioRecords(data: Workspace, views: StudioView[]) {
   const edges = uniqueBy(definition.edges,e=>e.key)
   const instances = uniqueBy(data.instances,i=>i.id)
   const snapshots = uniqueBy(data.views,v=>v.key)
+  const paused = new Set(data.templates?.paused)
   const artifacts = new Set(data.workflows.runs.map(r=>r.work?.artifact?.id))
   type Location = {view: StudioView; context: RecordContext}
   const targets = new Map<string, Location | null>()
@@ -978,7 +979,7 @@ export function studioRecords(data: Workspace, views: StudioView[]) {
       })) continue
       const lead = view.columns.find(f=>f.fieldType.kind==='text' && Object.hasOwn(values,f.key))
       const title = lead ? formatField(values[lead.key]).slice(0,64) : id.slice(-6)
-      const context: RecordContext = {instance,title,members:[],outgoing:[],incoming:[]}
+      const context: RecordContext = {instance,title,paused:paused.has(id),members:[],outgoing:[],incoming:[]}
       contexts.set(id,context)
       const groups = new Map<string,string[]>()
       for (const {edge,target} of instance.record.links) {
@@ -1001,11 +1002,11 @@ export function studioRecords(data: Workspace, views: StudioView[]) {
     if (!source) continue
     const {view,context} = source
     const {id,record} = context.instance
-    function link(target: unknown, object:string, via:string) {
+    function link(target: unknown, object:string, via:string, group?:string) {
       if (typeof target!=='string' || target===id) return
       const to = targets.get(target)
       if (!to || to.view.object.key!==object) return
-      context.outgoing.push({view:to.view,id:target,title:to.context.title,via})
+      context.outgoing.push({view:to.view,id:target,title:to.context.title,via,group})
       to.context.incoming.push({view,id,title:context.title,via})
     }
     for (const field of view.columns) {
@@ -1013,8 +1014,8 @@ export function studioRecords(data: Workspace, views: StudioView[]) {
         link(record.values[field.key],field.fieldType.object,field.label)
       }
     }
-    for (const {ids,to,via} of context.members) {
-      if (ids) for (const target of ids) link(target,to,via)
+    for (const {ids,to,via,edge,multiple} of context.members) {
+      if (ids) for (const target of ids) link(target,to,via,multiple ? edge : undefined)
     }
   }
   return records
@@ -1068,12 +1069,11 @@ export function memberOptions(data:Workspace, records:ReturnType<typeof studioRe
   const view=targets?.length===1 ? [...records.keys()].find(v=>v.key===targets[0].key && v.version===owner.version) : undefined
   const clock=view?.latest?.at
   if (!view || !clock) return null
-  const paused=new Set(data.templates.paused)
   const byTime=new Map<string,string[]>()
   const history=view.latest?.history
   const category=view.columns.find(f=>f.fieldType.kind==='choice')
-  const rows=[...records.get(view)!].flatMap(([id,{instance,title}])=>{
-    if (!id || paused.has(id)) return []
+  const rows=[...records.get(view)!].flatMap(([id,{instance,title,paused}])=>{
+    if (!id || paused) return []
     const raw=instance.record.values[clock.key]
     const at=typeof raw==='string' && instant(raw)!==null ? raw : undefined
     if (at) {
@@ -1104,26 +1104,31 @@ export function addMembers(selected:Set<string>, ids:string[], limit:number) {
   return next.size<=limit ? next : null
 }
 
+function memberKey(source:StudioView,id:string,edge:string,ids:string[]|null) {
+  return JSON.stringify([source.key,id,edge,ids?.slice().sort()])
+}
+
 // Show one level of current, projected membership. A partial join must never
 // make a smaller set look like the entire reference on a delivered document.
 export function referenceGroups(data:Workspace, records:ReturnType<typeof studioRecords>, owner:StudioView,id:string) {
   const source=records.get(owner)?.get(id)
-  if (!source || owner.version!==data.published || data.templates.paused.includes(id)) return []
-  return source.members.filter(m=>m.multiple).map(({via,to,ids})=>{
+  if (!source || owner.version!==data.published || source.paused) return []
+  return source.members.filter(m=>m.multiple).map(({via,to,ids,edge})=>{
     const targets=data.versions.find(v=>v.revision===owner.version)?.definition.views.filter(v=>v.object===to)
     const view=targets?.length===1 ? [...records.keys()].find(v=>v.key===targets[0].key && v.version===owner.version) : undefined
     const clock=view?.latest?.at
     const rows=ids?.flatMap(member=>{
-      if (!view || member===id || data.templates.paused.includes(member)) return []
+      if (!view || !member || member===id) return []
       const record=records.get(view)?.get(member)
-      if (!record) return []
+      if (!record || record.paused) return []
       const {state}=record.instance
       const value=clock && record.instance.record.values[clock.key]
       const at=typeof value==='string' && instant(value)!==null ? value : undefined
-      return [{id:member,at,state:view.captions?.states.get(state) ?? state}]
+      return [{id:member,title:record.title,at,state:view.captions?.states.get(state) ?? state}]
     })
-    return {via,view,clock:clock?.label,markers:choiceMarkers(owner,source),
-      rows:rows?.length && rows.length===ids?.length ? rows : null}
+    const available=rows?.length && rows.length===ids?.length ? rows : null
+    return {key:memberKey(owner,id,edge,available && ids),via,view,clock:clock?.label,
+      markers:choiceMarkers(owner,source),rows:available}
   })
 }
 
@@ -1136,9 +1141,9 @@ export function linkedLists(records: ReturnType<typeof studioRecords>, target: S
     context.members.flatMap(({edge,via,to,ids,multiple})=>{
       if (!multiple || !id || to!==target.object.key || source.version!==target.version) return []
       const state = context.instance.state
-      const members = ids?.every(member=>member && member!==id && available.has(member)) ? ids : null
+      const members = !context.paused && ids?.every(member=>member && member!==id && available.get(member)?.paused===false) ? ids : null
       const markers = choiceMarkers(source,context)
-      return [{key:JSON.stringify([source.key,id,edge,members?.slice().sort()]),via,id,view:source.key,title:context.title,markers,
+      return [{key:memberKey(source,id,edge,members),via,id,view:source.key,title:context.title,markers,
         state:source.captions?.states.get(state) ?? state,ids:members}]
     })))
 }

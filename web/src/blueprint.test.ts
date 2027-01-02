@@ -953,6 +953,25 @@ test('saved multi-target links recover exact members after reopening, with curre
   }
 })
 
+test('pausing a source or a member invalidates the same saved list in both directions',()=>{
+  for(const id of ['a','b','set']){
+    const data=memberFixture()
+    const views=studioViews(data,'reader')
+    const [before]=referenceGroups(data,studioRecords(data,views),views[1],'set')
+    const group=reopen(data).groups[0]
+    assert.ok(group.ids)
+    data.templates.paused.push(id)
+    assert.equal(reopen(data).groups.some(g=>g.key===group.key && g.ids),false)
+    assert.equal(referenceGroups(data,studioRecords(data,views),views[1],'set').some(g=>g.rows),false)
+    assert.equal(before.key,group.key)
+    data.templates.paused=[]
+    data.instances[3].record.links.reverse()
+    assert.equal(reopen(data).groups[0].key,before.key)
+    data.instances[3].record.links[0].target='c'
+    assert.notEqual(reopen(data).groups[0].key,before.key)
+  }
+})
+
 test('an unavailable, ambiguous, self-referential or over-limit member invalidates the entire saved selection', () => {
   for (const edit of [
     (d:Workspace)=>d.views[0].rows.shift(),

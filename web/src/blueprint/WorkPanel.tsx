@@ -289,14 +289,15 @@ const listKinds = ['added','removed','changed','same'] as const
 type ListSources = {
   contexts?: ReturnType<typeof studioRecords>
   openSource: (key:string,id:string)=>void
+  requested?:string
 }
 
-function ListComparison({view, owner, revision, t, locate, label, contexts, openSource}: ListSources & {
+function ListComparison({view, owner, revision, t, locate, label, contexts, openSource,requested}: ListSources & {
   view: StudioView; owner: string; revision: number; t: Labels
   locate: (id: string) => void; label: (row: StudioView['rows'][number]) => string
 }) {
   const [match, setMatch] = useState('')
-  const [selection, choose] = useState<Set<string> | string>()
+  const [selection, choose] = useState<Set<string> | string | undefined>(requested)
   const [base, pin] = useState<{list: NonNullable<ReturnType<typeof recordList>>; at: string; revision: number; source?:string}>()
   const [filter, show] = useState('')
   const groups = useMemo(()=>contexts ? linkedLists(contexts,view) : [],[contexts,view])
@@ -307,11 +308,13 @@ function ListComparison({view, owner, revision, t, locate, label, contexts, open
   const selected = typeof selection==='string' ? new Set(source?.ids ?? []) : selection
   const records = view.rows.filter(r => !r.origin)
   const active = selected ?? new Set(records.map(r => r.id))
-  const current = missing ? null : recordList(view,owner,match,selected)
+  const projected=contexts?.get(view)
+  const unavailable=[...active].some(id=>projected?.get(id)?.paused!==false)
+  const current = missing || unavailable ? null : recordList(view,owner,match,selected)
   const changes = base && current && compareLists(base.list,current)
   const inventory = useMemo(()=>base ? recordList(view,owner,'') : null,[view,owner,base])
   function sourceButton(side:string, row:ListRow) {
-    return contexts?.get(view)?.has(row.id) && comparedSource(row,inventory)
+    return projected?.get(row.id)?.paused===false && comparedSource(row,inventory)
       ? <button type="button" onClick={()=>locate(row.id)}>{side} · {row.id}<ArrowUpRight size={14}/></button>
       : <span>{side} · {row.id}</span>
   }
@@ -365,11 +368,11 @@ function ListComparison({view, owner, revision, t, locate, label, contexts, open
           if (next.has(r.id)) next.delete(r.id)
           else next.add(r.id)
           choose(next)
-        }}/>{label(r)}
+        }}/>{label(r)}{projected?.get(r.id)?.paused && ' · '+t.held}
       </label>)}</div>
     </details>
     <small>v{view.version} · {t.deskListScope}</small>
-    {!current && <p role="alert" className="bp-problems">{missing ? t.deskLinksLost : t.deskAmbiguousList}</p>}
+    {!current && <p role="alert" className="bp-problems">{missing || unavailable ? t.deskLinksLost : t.deskAmbiguousList}</p>}
     {base && current && !changes && <p role="alert" className="bp-problems">{t.deskListMismatch}</p>}
     {base && changes && <>
       <div className="desk-list-total" role="status">
@@ -410,19 +413,26 @@ function ListComparison({view, owner, revision, t, locate, label, contexts, open
   </section>
 }
 
-function RecordComparison({view, t, initial, locate, company, subject, revision, refreshing, contexts, openSource}: ListSources & {
+function RecordComparison({view, t, initial, locate, company, subject, revision, refreshing, contexts, openSource,requested}: ListSources & {
   view: StudioView; t: Labels; initial: string; locate: (id: string) => void
   company?: CompanyDetail | null; subject: string; revision: number; refreshing?: boolean
 }) {
   const [pair, setPair] = useState<string[]>([])
-  const [list, open] = useState('')
   const tools = useRef<HTMLDivElement>(null)
   const owner = company?.role === 'admin' && company.subject === subject
     ? JSON.stringify([company.issuer,company.organizationId,subject]) : ''
+  const [list, open] = useState(requested ? owner : '')
+  const [initialGroup,setInitialGroup] = useState(requested)
+  useEffect(()=>{
+    if (!requested) return
+    const picker=tools.current?.querySelector<HTMLSelectElement>('.desk-list-sources select')
+    picker?.focus({preventScroll:true})
+    tools.current?.scrollIntoView({block:'start'})
+  },[requested])
   useEffect(() => {
     if (!list) return
-    if (company !== undefined && owner !== list) {open('');return}
-    const close = () => open('')
+    const close = () => {open('');setInitialGroup(undefined)}
+    if (company !== undefined && owner !== list) {close();return}
     const hide = () => { if (document.hidden) close() }
     const panel = tools.current?.closest('details')
     const collapse = () => { if (!panel?.hasAttribute('open')) close() }
@@ -452,6 +462,7 @@ function RecordComparison({view, t, initial, locate, company, subject, revision,
         if (pair.length) setPair([])
         else {
           open('')
+          setInitialGroup(undefined)
           const focus = rows.find(r=>r.id===initial) ?? rows[0]
           setPair([rows.find(r=>r.id!==focus.id)?.id ?? '', focus.id])
         }
@@ -459,13 +470,13 @@ function RecordComparison({view, t, initial, locate, company, subject, revision,
       <GitCompareArrows size={16}/>{t.deskCompareRows}
       {pair.length ? <X size={15}/> : <ChevronDown size={15}/>}
     </button>
-    {owner && <button type="button" disabled={refreshing} aria-expanded={!!list} onClick={()=>{setPair([]);open(list?'':owner)}}>
+    {owner && <button type="button" disabled={refreshing} aria-expanded={!!list} onClick={()=>{setPair([]);setInitialGroup(undefined);open(list?'':owner)}}>
       <ListChecks size={16}/>{t.deskCompareLists}{list ? <X size={15}/> : <ChevronDown size={15}/>}
     </button>}
     </div>
     {list && (company===undefined || owner===list) && <div hidden={refreshing || owner!==list}>
       <ListComparison view={view} t={t} owner={list} revision={revision} locate={locate} label={label}
-        contexts={contexts} openSource={openSource}/>
+        contexts={contexts} openSource={openSource} requested={initialGroup}/>
     </div>}
     {pair.length > 0 && <section className="desk-compare-rows">
       <div className="desk-row-picks">
@@ -1469,12 +1480,12 @@ function TeamMap({ chart, company, node, select, chartCopy, t, accessFailed, rol
 
 export function StudioPanel({data, company, queue, changeCompany, settings, refresh, refreshing, recordsUnavailable, accessFailed, initialSection, initialView, initialHash, subject, published, companyHref, locked, t, write, navigate, recordForm, chart, chartCopy}:
   Props & {changeCompany?: string; settings?: React.ReactNode; refresh?: () => void; refreshing?: boolean; recordsUnavailable?: boolean; initialSection?: string | null; accessFailed?: (error: unknown) => void; initialView?: string; initialHash?: string; company?: CompanyDetail | null; queue?: Queue | null; chart: ChartView | null | undefined; chartCopy: Record<string, string>; recordForm: (view: StudioView, contexts?: ReturnType<typeof studioRecords>) => React.ReactNode}) {
-  const [selection, setSelection] = useState({key: initialView ?? '', hash: initialHash ?? ''})
+  const [selection, setSelection] = useState<{key:string; hash:string; group?:string}>({key: initialView ?? '', hash: initialHash ?? ''})
   const [stateFilter, setStateFilter] = useState('')
   const [menu, showMenu] = useState(false)
   const menuToggle = useRef<HTMLButtonElement>(null)
   const content = useRef<HTMLDivElement>(null)
-  function select(key: string, hash = '') {
+  function select(key: string, hash = '', group?:string) {
     const url = new URL(location.href)
     url.searchParams.delete('section')
     url.searchParams.set('view', key)
@@ -1485,8 +1496,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     setPage('view')
     setStateFilter('')
     highlight('')
-    setSelection({key, hash})
-    if (!hash) window.scrollTo(0,0)
+    setSelection({key, hash, group})
+    if (!hash && !group) window.scrollTo(0,0)
   }
   const [focus, highlight] = useState<string | Staff>('')
   const [scope, chooseScope] = useState<Lookup>()
@@ -2252,11 +2263,12 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
             {stateName(s.key)} · {counts.get(s.key) ?? 0}
           </button>)}
         </div>}
-        {!home && <RecordComparison key={JSON.stringify([view.version,subject,view.key])}
+        {!home && <RecordComparison key={JSON.stringify([view.version,subject,view.key,selection.group])}
+          requested={selection.group}
           company={company===undefined ? undefined : allowed ? company : null} subject={subject} revision={data.revision} refreshing={refreshing}
           contexts={contexts} openSource={(key,id)=>select(key,'#'+recordId(view,id))}
           view={view} t={t} initial={view.rows.find(r=>located(view,r.id))?.id ?? ''}
-          locate={id=>select(view.key,'#'+recordId(view,id))}/>}
+          locate={id=>select(view.key,'#'+recordId(view,id),selection.group)}/>}
         {layout === null && <p role="status" className="bp-problems">{t.studioFallback}</p>}
         {(!view.actions.length || view.actions.some(a => !a.spec.fromWorkflow)) &&
           <details className="bp-grid bp-entry" open={!view.rows.length}>
@@ -2295,7 +2307,10 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           const ticket = row.origin && studioTicket(row.origin, queue, company)
           const anchor = row.values && layout?.kind === 'Table' ? 'actions-' + row.id : recordId(view, row.id)
           const context = contexts?.get(view)?.get(row.id)
-          const paused = context && data.templates.paused.includes(row.id)
+          const paused = context?.paused
+          const groups=contexts && !refreshing && !home && context?.members.some(m=>m.multiple)
+            ? referenceGroups(data,contexts,view,row.id) : []
+          const outgoing=context?.outgoing.filter(link=>!link.group || home) ?? []
           const steps = processing && context ? view.object.transitions.filter(s=>s.from===row.state) : []
           const card = !home && context && !refreshing && (timelineFields.size>0 || view.rates) && layout
           const headings = card ? card.slots.filter(s=>s.kind==='Heading' && !timelineFields.has(s.field)) : []
@@ -2333,8 +2348,27 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
                 </div>
               })}
             </div>}
-            {context && (!!context.outgoing.length || !!context.incoming.length) && <div className="desk-related">
-              {(['outgoing','incoming'] as const).map(side=>context[side].map((ref,i)=>
+            {groups.map(group=>{
+              const target=group.view, members=group.rows
+              if (!target || !members) return <p key={group.key}>{group.via} · {t.outputIncompleteGroup}</p>
+              const same=members.every(r=>r.at===members[0].at) && members[0].at
+              return <div className="desk-saved-group" key={group.key}>
+                <div><Layers3 size={16}/><strong>{group.via} · {members.length}</strong>
+                  {same && <time dateTime={same}><Clock3 size={14}/>{group.clock} · {same}</time>}
+                  <button type="button" disabled={locked} onClick={()=>select(target.key,'',group.key)}>
+                    <ListChecks size={16}/>{t.deskCompareLists}<ArrowUpRight size={14}/>
+                  </button>
+                </div>
+                <details>
+                  <summary>{target.object.label} · {t.details}</summary>
+                  <ol>{members.map(m=><li key={m.id}>{recordLink(target,m.id,m.title+' · '+m.id.slice(-6),true)}
+                    {!same && m.at && <time dateTime={m.at}>{m.at}</time>}<small>{m.state}</small>
+                  </li>)}</ol>
+                </details>
+              </div>
+            })}
+            {context && (!!outgoing.length || !!context.incoming.length) && <div className="desk-related">
+              {(['outgoing','incoming'] as const).map(side=>(side==='outgoing' ? outgoing : context.incoming).map((ref,i)=>
                 <div key={side+i}>
                   <span>{side==='outgoing' ? t.recordUses : t.recordUsedBy} · {ref.via}</span>
                   {recordLink(ref.view,ref.id,ref.title)}
