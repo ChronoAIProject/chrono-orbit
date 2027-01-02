@@ -99,10 +99,12 @@ case "$url" in
                 jq -e --slurpfile op "$command_file" --arg token "$token" '
                     $op[0] as $c | select($c.expectedRevision==.revision and $c.change.version==8 and $c.change.kind=="create")
                     | ($token|endswith("_2")) as $second
-                    | select($c.change.record=={object:"entry",links:[],values:{
-                        title:(if $second then "乙" else "甲" end),origin:(if $second then "18" else "17" end),
-                        kind:(if $second then "attachment" else "root" end),when:$c.change.record.values.when,
-                        status:$c.change.record.values.status}})
+                    | ($second or $token=="skip_first") as $other
+                    | select($c.change.record=={object:"entry",links:[],values:({
+                        title:(if $other then "乙" else "甲" end),origin:(if $other then "18" else "17" end),
+                        kind:(if $other then "attachment" else "root" end),when:$c.change.record.values.when,
+                        status:$c.change.record.values.status} +
+                        (if $token|IN("edge","skip_first","first_seen") then {created:"2027-01-01T00:00:00Z"} else {} end))})
                     | .revision+=1 | .instances+=[{id:((if $second then "c" else "b" end)*24),version:8,record:$c.change.record}]
                     | .views[0].rows+=[{id:.instances[-1].id,values:$c.change.record.values}]
                 ' "$dir/workspace" >"$dir/saved"
@@ -567,3 +569,104 @@ record normal || { cat "$d/err"; exit 1; }
 jq -e '.count==1 and (.pages|map(.count))==[1,0] and .more==false' "$d/out" >/dev/null
 test "$(wc -l <"$d/sent")" -eq 2 && test "$(cat "$d/writes")" = empty_end || exit 1
 echo 'Multiple-page recovery, cumulative limit overflow and empty final response passed'
+
+# Freeze only the projection clock. Keep live key validity checks separate.
+export JQ_EXE
+JQ_EXE=$(command -v jq)
+cat >"$d/bin/jq" <<'MOCK'
+#!/bin/sh
+if [ "${9:-}" = batch ] && [ "$#" = 12 ]; then
+    exec "$JQ_EXE" "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}" \
+        "def now: (\"2027-01-02T00:00:00Z\"|fromdateiso8601); ${11}" "${12}"
+fi
+exec "$JQ_EXE" "$@"
+MOCK
+chmod +x "$d/bin/jq"
+cadence_fixture() {
+    follow_fixture "$1"
+    jq '.capture.fields.created=[{path:["created"]}]
+      | .capture.page.stable+=["created"]
+      | .capture.page.sampling={at:"when",created:"created",minGapSeconds:120,repeatBeforeSeconds:172800,futureSeconds:30}' \
+      "$d/follow" >"$d/binding.json"
+    jq '.versions[0].definition |= (.views[0].columns+=["created"] |
+       .objects[0].fields+=[{key:"created",required:true,fieldType:{kind:"dateTime"}}])
+       | .views[0].rows=[{id:("e"*24),values:{origin:"17",title:"甲",when:"2027-01-01T23:58:00Z"}},
+           {id:("f"*24),values:{origin:"18",title:"乙",when:"2027-01-02T01:58:00.000000001+02:00"}}]
+       | .instances=[.views[0].rows[]|{id,version:8,record:{object:"entry",values,links:[]}}]
+       | .templates={paused:[]}' "$d/empty" >"$d/history"
+    cp "$d/history" "$d/workspace"
+    for file in source next;do
+        jq '.items[0].created="2027-01-01T00:00:00Z"' "$d/$file" >"$d/dated"
+        mv "$d/dated" "$d/$file"
+    done
+}
+cadence_fixture edge
+record normal || { cat "$d/err"; exit 1; }
+jq -e '.count==1 and .records[0].revision==13 and
+   (.pages|map([.count,.recent,.aged,.at]))==[[1,0,0,"2027-01-02T00:00:00Z"],[0,1,0,"2027-01-02T00:00:00Z"]]' "$d/out" >/dev/null
+cp "$d/out" "$d/confirmed"
+record recovered
+cmp "$d/out" "$d/confirmed"
+test "$(cat "$d/writes")" = edge && test "$(wc -l <"$d/sent")" -eq 2 || exit 1
+echo 'Sampling clock: exact interval, subsecond offset, mixed pages and original receipts passed'
+cadence_fixture skip_first
+jq '.views[0].rows[0].values.when="2027-01-01T23:59:59Z" |
+    .views[0].rows[1].values.when="2027-01-01T23:57:59Z" |
+    .instances[0].record.values=.views[0].rows[0].values |
+    .instances[1].record.values=.views[0].rows[1].values' "$d/history" >"$d/workspace"
+record normal || { cat "$d/err"; exit 1; }
+jq -e '.count==1 and (.pages|map([.count,.recent]))==[[0,1],[1,0]] and .records[0].revision==13' "$d/out" >/dev/null
+test "$(cat "$d/writes")" = skip_first
+cadence_fixture expired_window
+jq '.items[0].created="2026-12-30T23:59:59.999999999Z"' "$d/source" >"$d/dates"
+mv "$d/dates" "$d/source"
+record normal || { cat "$d/err"; exit 1; }
+jq -e '.count==0 and .more and (.pages|length)==1 and .pages[0].aged==1 and .pages[0].pastWindow' "$d/out" >/dev/null
+test ! -s "$d/writes" && test "$(wc -l <"$d/sent")" -eq 1 || exit 1
+cadence_fixture inclusive
+jq '.items[0].created="2026-12-31T00:00:00Z"' "$d/source" >"$d/dates"
+mv "$d/dates" "$d/source"
+record normal || { cat "$d/err"; exit 1; }
+jq -e '.count==0 and (.pages|length)==2 and .pages[0].aged==1 and (.pages[0].pastWindow|not) and .pages[1].recent==1' "$d/out" >/dev/null
+test ! -s "$d/writes" && test "$(wc -l <"$d/sent")" -eq 2 || exit 1
+record recovered
+test "$(wc -l <"$d/sent")" -eq 2
+echo 'Skipped first row, repeat cutoff, page stop and zero-write replay passed'
+cadence_fixture first_seen
+jq '.instances=[] | .views[0].rows=[]' "$d/history" >"$d/workspace"
+jq '.capture.page.sampling.repeatBeforeSeconds=60' "$d/binding.json" >"$d/edited"
+mv "$d/edited" "$d/binding.json"
+record normal || { cat "$d/err"; exit 1; }
+jq -e '.count==1 and .more and .pages[0].pastWindow and .pages[0].aged==0' "$d/out" >/dev/null
+cadence_fixture revoked_history
+jq '.templates.paused=[.instances[1].id]' "$d/history" >"$d/workspace"
+refuse_record denied projection
+test ! -s "$d/writes"
+cadence_fixture premature
+jq '.items[0].created="2027-01-02T00:00:30.001Z"' "$d/source" >"$d/edited"
+mv "$d/edited" "$d/source"
+refuse_record denied projection
+test ! -s "$d/writes"
+cadence_fixture duplicate_skip
+jq '.items[0].id=17' "$d/next" >"$d/edited"
+mv "$d/edited" "$d/next"
+jq '.capture.page.sampling.minGapSeconds=500' "$d/binding.json" >"$d/edited"
+mv "$d/edited" "$d/binding.json"
+refuse_record denied projection
+test ! -s "$d/writes" && test "$(wc -l <"$d/sent")" -eq 2 || exit 1
+cadence_fixture check_history
+for bad in '.instances[0].record.values.when="contradiction"' '.views[0].rows=[]' '.instances+=.instances' \
+    'del(.versions[0].definition.views[0].columns[-1])' '.versions[0].definition.objects[0].fields[-1].fieldType.kind="text"';do
+    jq "$bad" "$d/history" >"$d/workspace"
+    refuse_record invalid destination
+done
+cp "$d/binding.json" "$d/fixed"
+cp "$d/history" "$d/workspace"
+jq '.capture.page.sampling.created="title"' "$d/fixed" >"$d/binding.json"
+refuse_record invalid destination
+for bad in '.created="unknown"' '.at="origin"' '.minGapSeconds=-1' '.futureSeconds=0.5' '.repeatBeforeSeconds=0' '.extra=1';do
+    jq ".capture.page.sampling|=($bad)" "$d/fixed" >"$d/binding.json"
+    refuse_record invalid capture
+done
+test ! -s "$d/sent" && test ! -s "$d/writes" || exit 1
+echo 'First observation, future, duplicate skipped ID, suspended source, partial history and invalid policy passed'

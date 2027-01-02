@@ -57,10 +57,18 @@ if [ "$mode" != read ]; then
                 or (keys==["path"] and (.path|source))
                 or ($paged and keys==["end","more"] and all(.[];type=="string" and length>0))));
         (.request.query // {}) as $query |
+        def seconds: type=="number" and floor==. and .>=0 and .<=9007199254740991;
         def pagination:
             . as $c | (.key|length<=97) and (.page |
-                (del(.variants,.follow)|keys)==["count","errors","identity","limit","next","stable"]
+                (del(.variants,.follow,.sampling)|keys)==["count","errors","identity","limit","next","stable"]
                 and (.limit|type=="number" and .==floor and .>=1 and .<=64)
+                and ((has("sampling")|not) or (.sampling |
+                    keys==["at","created","futureSeconds","minGapSeconds","repeatBeforeSeconds"]
+                    and ([.at,.created]|all(type=="string" and length>0) and (unique|length)==2)
+                    and (.minGapSeconds|seconds) and (.repeatBeforeSeconds|seconds and .>0)
+                    and (.futureSeconds|seconds) and ($c.fields[.at]==[{observedAt:true}])
+                    and ($c.fields[.created]|length==1 and (.[0]|has("path")))
+                    and (.created as $date | $c.page.stable|index($date)!=null)))
                 and ((has("follow")|not) or (.follow |
                     keys==["pages","parameter"] and (.pages|type=="number" and .==floor and .>=2 and .<=64)
                     and (.parameter|type=="string" and test("^[A-Za-z][A-Za-z0-9_.-]*\\z")
@@ -314,15 +322,32 @@ else
             | [$o.fields[]|select(.key==$k)] | unique_row
             | select(.fieldType.kind|IN("text","dateTime","choice"))]}
         | select((.fields|length)==($keys|length))
+        | $c.page.sampling as $s
+        | if $s then
+            select(([.fields[]|select(.key==$s.at or .key==$s.created)] |
+                length==2 and all(.[]; .fieldType.kind=="dateTime")))
+          else . end
         | if $c.page then
-            ($c.page.stable + [$c.page.identity]) as $keep
-            | .previous=([$workspace.views[]|select(.key==$c.view)]|unique_row|[.rows[].values |
+            ($c.page.stable + [$c.page.identity] + (if $s then [$s.at] else [] end)) as $keep
+            | ([$workspace.views[]|select(.key==$c.view)]|unique_row|.rows) as $rows
+            | if $s then
+                ([$workspace.instances[]|select(.record.object==$o.key and .version==$c.version)]) as $all
+                | select(($rows|length)==($all|length) and ($rows|unique_by(.id)|length)==($rows|length)
+                    and ($workspace.templates.paused|type=="array"))
+                | INDEX($all[];.id) as $byId
+                | select(($byId|length)==($all|length) and all($rows[]; . as $r | $byId[$r.id] as $i
+                    | $i!=null and ($r.values[$c.page.identity]|type=="string" and test("\\S"))
+                     and all($keep[]; . as $k | ($r.values|has($k))==($i.record.values|has($k))
+                        and $r.values[$k]==$i.record.values[$k])))
+                | .held=[$rows[] | select(.id as $id | $workspace.templates.paused | index($id)!=null) | .values[$c.page.identity]]
+              else . end
+            | .previous=([$rows[].values |
                 with_entries(select(.key as $k | $keep|index($k)!=null))])
           else . end
     ' "$stage/response" >"$stage/destination" 2>/dev/null || deny destination
     # Project and validate every authorized page before reserving any write.
     # Cursors and unselected columns stay in the private, short-lived stage.
-    echo '{"commands":[],"pages":[],"cursors":[]}' >"$stage/batch"
+    echo '{"commands":[],"pages":[],"cursors":[],"seen":[]}' >"$stage/batch"
     while :; do
         get business proxy "$proxy" 'type=="object"'
         jq -e --slurpfile plan "$plan" --slurpfile dest "$stage/destination" --slurpfile batch "$stage/batch" '
@@ -334,6 +359,33 @@ else
         def timestamp:
             test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])\\z")
             and (.[0:19]+"Z" | . == (fromdateiso8601|todateiso8601));
+        # Samples are stamped at whole seconds. Keep a nonzero fraction as
+        # a separate comparison bit, even for nanoseconds or zone offsets.
+        def elapsed($clock):
+            if (type!="string" or (timestamp|not)) then error("invalid sample date") end
+            | . as $stamp | .[-6:] as $zone
+            | (if endswith("Z") then 0 else
+                ($zone[1:3]|tonumber) as $hour | ($zone[4:6]|tonumber) as $minute
+                | if $hour>23 or $minute>59 then error("invalid offset") end
+                | ($hour*3600+$minute*60)*(if $zone[:1]=="-" then -1 else 1 end) end) as $shift
+            | [$clock-($stamp[:19]+"Z"|fromdateiso8601)+$shift,
+               (if $stamp[19:]|test("^\\.[0-9]*[1-9]") then -1 else 0 end)];
+        def classify($p;$d;$at):
+            . as $row | $p.sampling as $s
+            | [$d.previous[]|select(.[$p.identity]==$row[$p.identity])] as $old
+            | if (all($old[]; . as $prior | all($p.stable[]; . as $k |
+                  ($prior|has($k)|not) or $prior[$k]==$row[$k]))|not) then error("source changed") end
+            | if $s then
+                ($at|fromdateiso8601) as $clock
+                | ($row[$s.created]|elapsed($clock)) as $age
+                | ([$s.repeatBeforeSeconds,0]) as $end
+                | ([$old[]|.[$s.at]|elapsed($clock)] | min) as $gap
+                | if ($d.held|index($row[$p.identity]))!=null or $age<[(-$s.futureSeconds),0] or
+                     ($gap!=null and $gap<[0,0]) then error("invalid history") end
+                | {row:$row,stop:($age>$end),
+                   skip:(if $gap==null then null elif $age>=$end then "aged"
+                         elif $gap<[$s.minGapSeconds,0] then "recent" else null end)}
+              else {row:$row} end;
         def extra($page):
             . as $row | if $page.variants then
                 [$page.variants[]|select(.when as $m | $row | matches($m))|.fields]
@@ -362,20 +414,24 @@ else
           else select(length==1) | {rows:.,cursor:null} end
         | .cursor as $cursor | ($cursor!=null) as $more | $batch[0] as $b
         | [.rows[]|project($c;$d;$at;$more)]
-        | if $p then
-            select(length==$size and ($b.commands|length)+$size<=$p.limit)
+        | ($b.seen + map(.[$p.identity // ""])) as $seen
+        | (if $p then
+            select(length==$size and ($seen|length)<=$p.limit and ($seen|unique|length)==($seen|length))
             | select(($b.cursors|index($cursor))==null)
-            | select(([$b.commands[].change.record.values,.[]]|unique_by(.[$p.identity])|length)==($b.commands|length)+$size)
-            | select(all(.[]; . as $new | all($d.previous[]|select(.[$p.identity]==$new[$p.identity]); . as $old |
-                all($p.stable[]; . as $k | ($old|has($k)|not) or $old[$k]==$new[$k]))))
-          else select(length==1) end
+            | map(classify($p;$d;$at))
+          else select(length==1) | map({row:.}) end) as $checked
+        | [$checked[]|select(.skip==null)|.row]
         | to_entries | map({expectedRevision:($d.revision+($b.commands|length)+.key),change:{kind:"create",version:$c.version,
             record:{object:$d.object,values:.value,links:$d.links}}})
         | if $p then {binding:$plan[0],commands:($b.commands+.),more:$more,attempted:0}
-            | if $p.follow then
-                .pages=($b.pages+[{count:$size,at:$at,more:$more}])
-                | if $more and (.pages|length)<$p.follow.pages and (.commands|length)<$p.limit
-                  then .cursors=($b.cursors+[$cursor]) else . end
+            | if $p.follow or $p.sampling then
+                .pages=($b.pages+[{count:($checked|map(select(.skip==null))|length),at:$at,more:$more}+
+                  (if $p.sampling then {recent:($checked|map(select(.skip=="recent"))|length),
+                     aged:($checked|map(select(.skip=="aged"))|length),pastWindow:any($checked[];.stop)}
+                   else {} end)])
+                | if $p.follow and $more and (.pages|length)<$p.follow.pages and ($seen|length)<$p.limit
+                     and (.pages[-1].pastWindow|not)
+                  then .cursors=($b.cursors+[$cursor]) | .seen=$seen else . end
               else . end
           else {binding:$plan[0],command:.[0]} end
         ' "$stage/response" >"$stage/pending" 2>/dev/null || deny projection
@@ -455,6 +511,6 @@ jq -es --slurpfile saved "$saved" '
     if $saved[0].binding.capture.page then
         select(length==($saved[0].commands|length) and (unique_by(.instance)|length)==length)
         | {count:length,more:$saved[0].more,records:.}
-        | if $saved[0].binding.capture.page.follow then .pages=$saved[0].pages else . end
+        | if $saved[0].pages then .pages=$saved[0].pages else . end
     else .[0] end
 ' "$stage/verified" || deny readback

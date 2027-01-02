@@ -35,6 +35,13 @@
       "limit": 25,
       "identity": "source_id",
       "stable": ["sample_value", "origin_at", "thread_id", "kind", "post_kind", "activity", "related_source_id"],
+      "sampling": {
+        "at": "observed_at",
+        "created": "origin_at",
+        "minGapSeconds": 300,
+        "repeatBeforeSeconds": 2678400,
+        "futureSeconds": 60
+      },
       "count": ["meta", "result_count"],
       "next": ["meta", "next_token"],
       "errors": ["errors"],
