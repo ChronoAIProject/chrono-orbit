@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { workInputs, workRequest, workFlows, softwareStep, supportAction, regulatedInput, salesAction, lifecycleInput, lifecycleMotion, incidentInput, qualityInput, privacyAction, integrityAction, marketAction, foundingTerms, blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, workflowExample, workflowStart, sourceRevision, migrationPlan, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
+import { workInputs, workRequest, workFlows, stepRule, lifecycleInput, lifecycleMotion, foundingTerms,
+  blueprintClient, BlueprintError, changedPaths, portable, recordInput, workflowStart, sourceRevision,
+  migrationPlan, planRequest, planScenario, assumptionSource, type Definition } from './blueprint/client.ts'
 
 import type { Field, Pending, Version, Workspace } from './blueprint/client.ts'
 import { sameHandoff } from './blueprint/client.ts'
@@ -1581,8 +1583,19 @@ test('server rejection retains each graph pointer and the preview never uses the
   await assert.rejects(client.preview({}), (error: unknown) => error instanceof BlueprintError && error.problems[0].path === '/objects')
 })
 
+function formDefinition(): Definition {
+  return {objects:[{key:'brief',label:'Input',initial:'draft',fields:[
+    {key:'title',label:'Subject',required:true,fieldType:{kind:'text'}},
+    {key:'cost',label:'Cost',required:false,fieldType:{kind:'money',currency:'CNY'}}],
+    states:[{key:'draft',terminal:false},{key:'review',terminal:false},{key:'accepted',terminal:true}],
+    transitions:[{key:'submit',from:'draft',to:'review',when:{kind:'fieldPresent',field:'title'}},
+      {key:'accept',from:'review',to:'accepted',when:{kind:'always'}}]}],
+    edges:['cites','replaces'].map(key=>({key,from:'brief',to:'brief',maxTargets:3})),
+    views:[{key:'input',object:'brief',columns:['title','cost'],countByState:true}]}
+}
+
 test('generated form keeps exact minor units, language keys and multiple typed links', () => {
-  const def = sampleDefinition(false)
+  const def = formDefinition()
   const type = def.objects[0]
   type.fields.push({ key: 'name', label: 'Name', required: true, fieldType: { kind: 'localized', languages: ['en', 'zh'] } })
   const form = new FormData()
@@ -1598,7 +1611,7 @@ test('generated form keeps exact minor units, language keys and multiple typed l
 })
 
 test('published version comparison preserves transition order and locates changed or removed data', () => {
-  const original = sampleDefinition(true)
+  const original = formDefinition()
   const next = structuredClone(original)
   assert.deepEqual(changedPaths(original, next), [])
   next.edges.pop()
@@ -1619,31 +1632,31 @@ test('the Axum body limit returns a definite rejection even for a non-JSON respo
     (e: unknown) => e instanceof BlueprintError && e.status === 413 && e.message === 'blueprint_capacity')
 })
 
-test('blank, template and dialogue preserve the goal, source, constraints and unknown estimates', () => {
+test('blank, template and dialogue preserve dynamic input and leave estimates unknown', () => {
   const data = new FormData()
-  for (const [name, value] of Object.entries({ mode: 'blank', mission: 'Consult', product: 'Report',
-    customers: '企业，学校, 社区', currency: 'SGD', jurisdiction: 'SG', timezone: 'Asia/Singapore', budgetMinor: '5000',
-    reserved: 'Sign', requestedPermissions: 'read,write', allowedPermissions: 'read', instruction: 'Add review' })) {
-    data.set(name, value)
+  const input={mission:'Consult',customers:'企业，学校, 社区',limits:'SGD 5000',permissions:'read only'}
+  for(const [key,value] of Object.entries(input)) {
+    data.append('field',key)
+    data.append('value',value)
   }
-  const version: Version = { revision: 3, namespace: 'a', draft: null, author: 'creator', source: 'codex', definition: sampleDefinition(false) }
+  data.set('mode','blank')
+  data.set('instruction','Add review')
+  data.set('budgetMinor','5000')
+  const version: Version = { revision: 3, namespace: 'a', draft: null, author: 'creator', source: 'codex', definition: formDefinition() }
   assert.equal(planRequest(data, version).synthetic, false)
-  data.set('synthetic', 'on')
-  const blank = planRequest(data, version)
-  assert.equal(blank.base, null)
-  assert.equal(blank.instruction, null)
-  assert.deepEqual(blank.goal.customers, ['企业','学校','社区'])
-  data.set('mode', 'template')
-  assert.deepEqual(planRequest(data, version), { ...blank, mode: 'template', base: 3 })
-  data.set('mode', 'dialogue')
-  const dialogue = planRequest(data, version)
-  assert.deepEqual(dialogue, { ...blank, mode: 'dialogue', base: 3, instruction: 'Add review' })
-  const sample = { object: 'plan_order', values: { title: 'Synthetic' }, links: [] }
-  assert.deepEqual(planScenario({ request: dialogue, sample }), { sample, estimatedMinor: null, budgetMinor: 5000,
-    reviewer: null, qualification: false, requestedPermissions: ['read','write'], allowedPermissions: ['read'], stepLimit: 8 })
-  data.set('minMinor', '1000')
-  data.set('maxMinor', '3000')
-  assert.equal(planScenario({ request: planRequest(data, version), sample }).estimatedMinor, 3000)
+  data.set('synthetic','on')
+  const blank=planRequest(data,version)
+  assert.deepEqual(blank,{mode:'blank',base:null,instruction:null,synthetic:true,input})
+  data.set('mode','template')
+  assert.deepEqual(planRequest(data,version),{...blank,mode:'template',base:3})
+  data.set('mode','dialogue')
+  assert.deepEqual(planRequest(data,version),{...blank,mode:'dialogue',base:3,instruction:'Add review'})
+  const sample={object:'brief',values:{title:'Synthetic'},links:[]}
+  assert.deepEqual(planScenario({sample}),{sample,estimatedMinor:null,budgetMinor:0,stepLimit:8})
+  data.append('field','mission')
+  assert.throws(()=>planRequest(data,version),/invalid_plan_input/)
+  data.append('value','duplicate')
+  assert.throws(()=>planRequest(data,version),/invalid_plan_input/)
 })
 
 test('one bounded wait for the exact plan returns a draft without publishing or polling', async () => {
@@ -1670,7 +1683,9 @@ test('assumptions follow the selected lineage, even if a different branch adds t
 })
 
 test('preview uses the selected company and a vote carries the original run and activation', async () => {
-  const graph = workflowExample('purchase', true)
+  const graph = newWorkflow('blank')
+  graph.nodes[0].action=stepRule('join')
+  graph.fields=['brief']
   const sample = { graph, input: { amountMinor: 1000, values: { brief: 'synthetic' } }, events: [] }
   const action = { kind: 'signal', run: 'old', activation: 3, key: 'branch-a', signal: { kind: 'vote', branch: 'check', approved: false } } as const
   const client = blueprintClient('admin', 'org/a', new AbortController().signal, async (path, init) => {
@@ -1686,8 +1701,23 @@ test('preview uses the selected company and a vote carries the original run and 
   assert.equal((await client.commit({ key: 'vote-once', body: { expectedRevision: 12, change: { kind: 'flow', action } } })).version, 4)
 })
 
-test('brief permits one revision and keeps customer confirmation separate from Guild completion', () => {
-  const graph = workflowExample('brief', false)
+function reviewGraph(){
+  const graph=newWorkflow('work')
+  const assignment=(key:string, role:string, completed:string, rejected='refused')=>({
+    key,costMinor:0,action:{...stepRule('guild'),role,goal:'Check',acceptance:'Cite',completed,rejected}})
+  graph.nodes.splice(0,1,assignment('begin','author','verify'),assignment('verify','reviewer','confirm','revise'),
+    assignment('revise','author','recheck'),assignment('recheck','reviewer','confirm'),{key:'confirm',costMinor:0,action:stepRule('wait')})
+  return graph
+}
+
+test('data can require a revision and a separate confirmation after completed work', async () => {
+  const graph = reviewGraph()
+  const client=blueprintClient('author','org',new AbortController().signal,async (path,init)=>{
+    assert.equal(path,'/api/v1/companies/org/blueprint/flows/preview')
+    assert.deepEqual(JSON.parse(String(init?.body)).graph,graph)
+    return Response.json({result:null})
+  })
+  await client.previewFlow({graph,input:{amountMinor:0,values:{}},events:[],at:100})
   const step = (key: string) => graph.nodes.find(n => n.key === key)!.action
   assert.equal(step('begin').role, 'author')
   assert.equal(step('verify').role, 'reviewer')
@@ -1742,8 +1772,12 @@ test('upgrade selects the immutable origin and sends a complete explicit mapping
 })
 
 test('decision preview preserves explicit null and only the original server binding is returned on a vote', async () => {
-  const graph = workflowExample('decision', true)
+  const graph = newWorkflow('decision')
   const table = graph.nodes[0].action.table!
+  assert.equal(table.rows[0].verdict.kind,'deny')
+  table.rows=[{key:'one',priority:0,minimum:0,ceiling:1000,conditions:[],verdict:{kind:'permit'}},
+    {key:'two',priority:1,minimum:1000,conditions:[],verdict:{kind:'review',serial:true,veto:true,quorum:1,
+      seats:[{role:'check',principal:'reviewer'}]}}]
   assert.equal(table.rows[0].ceiling, table.rows[1].minimum)
   assert.deepEqual(table.rows.map(r => r.verdict.kind), ['permit','review'])
   const sample = {graph,at:123,input:{values:{brief:'sample'},amountMinor:1000,facts:{risk:null}},events:[]}
@@ -1792,110 +1826,42 @@ test('effect commands keep one business key, separate transport replays and no c
   }}}}})
 })
 
-test('desk fetches a new no-store projection after reconnect and rejects subject, scope and field drift',async()=>{
-  const inbox={key:'release',topic:'review',due:130,closed:false,escalated:false}
-  const original={issuer:'trusted',subject:'self',organizationId:'one',role:'member',revision:null,layoutVersion:4,admin:null,panels:['inbox'],inbox:[inbox],activities:[]}
-  let response:unknown=original
-  const session=blueprintClient('self','one',new AbortController().signal,async(path,init)=>{
-    assert.equal(path,'/api/v1/companies/one/blueprint/desk')
+test('a denied or expired workspace never falls back to an older desk or another company',async()=>{
+  const paths:string[]=[]
+  const ctrl=new AbortController()
+  let status=200
+  const session=blueprintClient('self','one',ctrl.signal,async(path,init)=>{
+    paths.push(String(path))
     assert.equal(init?.cache,'no-store')
     assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'),'self')
-    return Response.json(response)
+    return status===200 ? Response.json({revision:9}) : Response.json({error:'denied'},{status})
   })
-  assert.deepEqual(await session.desk(),original)
-  for(const patch of [{role:'viewer'},{admin:{}},{organizationId:'two'},{subject:'another'},{activities:[{run:'private'}]}]){
-    response={...original,...patch}
-    await assert.rejects(session.desk(),/account_changed/)
-  }
-  response={...original,role:'viewer',layoutVersion:8,inbox:[]}
-  assert.deepEqual(await session.desk(),response)
-})
-
-test('a desk subscription consumes one change and stops on an unchanged cursor, denial or identity drift',async()=>{
-  const previous={issuer:'trusted',cursor:'a'.repeat(43)}
-  const review={object:'meeting-one',action:'orders',responsible:'owner',decision:'deliver',canReview:true}
-  const fresh={issuer:'trusted',cursor:'b'.repeat(43),organizationId:'one',subject:'manager',role:'member',activities:[],
-    admin:null,revision:null,inbox:[{key:'one',review}]}
-  let next:unknown=fresh, status=200, requests=0
-  const controller=new AbortController()
-  const session=blueprintClient('manager','one',controller.signal,async(path,init)=>{
-    assert.equal(path,'/api/v1/companies/one/blueprint/desk?after='+previous.cursor)
-    assert.equal(init?.signal,controller.signal)
-    assert.equal(init?.cache,'no-store')
-    assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'),'manager')
-    ++requests
-    return Response.json(next,{status})
-  },false)
-  assert.deepEqual(await session.desk(previous),fresh)
-  next={...fresh,cursor:previous.cursor}
-  await assert.rejects(session.desk(previous),/desk_unconfirmed/)
-  for(const change of [{issuer:'another'},{subject:'owner'},{organizationId:'two'},{role:'viewer'},
-    {inbox:[{key:'two',review}]},{inbox:[{key:'one',review:{...review,responsible:'manager'}}]}]){
-    next={...fresh,...change}
-    await assert.rejects(session.desk(previous),/account_changed/)
-  }
-  next={error:'expired'}
-  status=401
-  await assert.rejects(session.desk(previous),/expired/)
-  await assert.rejects(session.desk({...previous,cursor:'bad&after=x'}),/invalid_cursor/)
-  assert.equal(requests,9)
-})
-
-test('desk joins only same-tenant observations to the original activation and excludes drafts and private fields', async()=>{
-  const identity={issuer:'trusted',subject:'self',organizationId:'one'}
-  const view={...identity,role:'admin',admin:{agenda:[],versions:[]},inbox:[],panels:['details','organization'],activities:[
-    {run:'r',step:'done',activation:3,entries:[{step:'begin',activation:1},{step:'revise',activation:2}]}
-  ]}
-  const observed={key:'flow-r-1',run:'r',step:'begin',attempt:1,workspaceId:'w',ticket:'wrk_one',revision:8,
-    observedAt:180,status:'waiting',assignee:{type:'agent',id:'u'},blockedBy:['wrk_other'],waitingFor:'review',dueAt:null}
-  const older={...observed,key:'flow-r-2',attempt:2,step:'revise',ticket:'wrk_two',observedAt:null}
-  const active={nodes:[{id:'d',kind:'office',label:'North'}],edges:[]}
-  let replace:Record<string,unknown>={}
-  const seen:string[]=[]
-  const session=blueprintClient('self','one',new AbortController().signal,async(path,init)=>{
-    assert.equal(init?.method,'GET')
-    assert.equal(init?.cache,'no-store')
-    assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'),'self')
-    seen.push(String(path))
-    if(String(path).endsWith('/desk'))return Response.json(view)
-    if(String(path).endsWith('/chart'))return Response.json({...identity,version:5,at:200,active,draft:{key:'private'}})
-    return Response.json({...identity,tickets:[{...observed,question:'private',leaderId:'private'},older,
-      {...observed,key:'flow-r-3',attempt:3},{...observed,step:'wrong'},{...observed,run:'foreign'}],...replace})
-  },false)
-  const result=await session.desk()
-  assert.deepEqual(seen.sort(),['/api/v1/companies/one/blueprint/desk','/api/v1/companies/one/chart','/api/v1/companies/one/dispatches'])
-  assert.deepEqual(result.chart,{version:5,at:200,active})
-  assert.deepEqual(result.observations,[observed])
-  assert.equal(JSON.stringify(result).includes('private'),false)
-  for(const patch of [{subject:'other'},{issuer:'untrusted'},{organizationId:'two'}]){
-    replace=patch
-    await assert.rejects(session.desk(),/account_changed/)
-  }
-})
-
-test('an absent optional route requires a fresh desk read, and secondary denials discard the admin view',async()=>{
-  let status=404
-  let count=0
-  const initial={issuer:'a',subject:'self',organizationId:'one',role:'admin',admin:{agenda:[],versions:[]},inbox:[],panels:['organization'],activities:[]}
-  const viewer={...initial,admin:null,role:'viewer'}
-  const session=blueprintClient('self','one',new AbortController().signal,async(path)=>{
-    if(String(path).endsWith('/desk'))return Response.json(++count===2?viewer:initial)
-    return Response.json({error:'denied'},{status})
-  })
-  assert.deepEqual(await session.desk(),viewer)
-  for(status of [401,403,409,503])await assert.rejects(session.desk(),/denied/)
+  assert.equal((await session.load()).revision,9)
+  for(status of [401,403,404]) await assert.rejects(session.load(),(e:unknown)=>e instanceof BlueprintError && e.status===status)
+  ctrl.abort()
+  await assert.rejects(session.load(),{name:'AbortError'})
+  assert.deepEqual(paths,Array(4).fill('/api/v1/companies/one/blueprint'))
 })
 
 test('one editable charter model varies seats, rules and holdings without borrowing current admin rights',()=>{
-  const people=['a','b','c']
-  const templates=(['sole','partners','board'] as const).map(model=>foundingTerms(model,people,'r'))
+  const terms=(people:string,weighted:boolean)=>{
+    const form=new FormData()
+    for(const [k,v] of Object.entries({people,reviewer:'r',assembly:'council',numerator:'2',denominator:'3',quorum:'1',window:'60'})) form.set(k,v)
+    if(weighted) form.set('weighted','on')
+    return foundingTerms(form,'a')
+  }
+  const templates=[terms('a 100 x',true),terms('a 40 x\nb 60 x',true),terms('a 20 x\nb 20 x\nc 60 x',false)]
+  assert.throws(()=>terms('b 100 x',false))
+  assert.throws(()=>terms('a 10 x\na 90 x',true))
   assert.deepEqual(templates.map(c=>c.assemblies[0].seats.length),[1,2,3])
   assert.deepEqual(templates.map(c=>c.assemblies[0].procedure.weighted),[true,true,false])
   assert.deepEqual(templates.map(c=>c.holdings.reduce((n,h)=>n+h.units,0)),[100,100,100])
   for(const doc of templates){
     assert.equal(doc.legalBasis,'')
     assert.equal(doc.articles.find(c=>c.action==='amend')?.limit,'reserved')
-    assert.equal(doc.articles.find(c=>c.action==='sign')?.assembly,null)
+    assert.equal(doc.articles.some(c=>c.action==='sign'),false)
+    assert.equal(doc.articles[0].limit,'prohibited')
+    assert.equal(doc.articles[0].assembly,null)
     assert.equal(doc.assemblies[0].seats.includes(doc.reviewer),false)
   }
 })
@@ -1968,383 +1934,42 @@ test('live position reads encode only the selector returned by the charter',asyn
   await assert.rejects(client.controls(need),/duty_unconfirmed/)
 })
 
-test('a forecast binds year, revision and parent across preview and recovery',async()=>{
-  let view={issuer:'trusted',subject:'me',organizationId:'org',year:2027,revision:6}
-  const writes:string[]=[]
-  const cmd={expectedRevision:6,edition:4,base:6,plan:{year:2027,demand:3}}
-  const c=blueprintClient('me','org',new AbortController().signal,async(path,init)=>{
-    const url=new URL(String(path),'https://local.test')
-    if(init?.method==='GET'){
-      assert.equal(url.search,'?year=2027')
-      return Response.json(view)
-    }
-    const key=new Headers(init?.headers).get('Idempotency-Key')
-    assert.deepEqual(JSON.parse(String(init?.body)),cmd)
-    if(url.pathname.endsWith('/preview')){
-      assert.equal(key,null)
-      return Response.json({blocked:['safety']})
-    }
-    assert.equal(key,'frozen')
-    writes.push(String(init?.body))
-    if(writes.length===1)throw Error('lost')
-    return Response.json({revision:7,version:7,instance:null})
+// Industry names are ordinary data. An unknown result is recovered only through
+// the original company, API route, account, revision and request number.
+for (const old of ['strategy','accounting','settlement','market','reporting','improvement','sales',
+    'integrity','quality','delivery','privacy','incident','subscription','editorial','regulated','support',
+    'consulting','software','desk','capacity','procurement','operations','performance']) {
+  test('round-trip '+old+' as a field without invoking a dedicated route or inferring approval',async()=>{
+    const def=formDefinition()
+    const type=def.objects[0]
+    type.fields.push({key:old,required:false,label:old,fieldType:{kind:'text'}})
+    const fields=new FormData()
+    fields.set('title','Observation')
+    fields.set(old,'001')
+    fields.set('approved','yes')
+    const record=recordInput(def,type,fields)
+    assert.deepEqual(record.values,{title:'Observation',[old]:'001'})
+    const op:Pending={key:'original/'+old,body:{expectedRevision:7,change:{kind:'create',version:6,record}}}
+    const paths:string[]=[]
+    const c=blueprintClient('self','org/a',new AbortController().signal,async(path,init)=>{
+      paths.push(String(path))
+      assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'),'self')
+      if(init?.method==='POST') {
+        assert.equal(new Headers(init.headers).get('Idempotency-Key'),op.key)
+        assert.deepEqual(JSON.parse(String(init.body)),op.body)
+        throw Error('lost')
+      }
+      assert.equal(init?.method,'GET')
+      assert.equal(init.body,undefined)
+      return Response.json({version:6,revision:8,instance:'saved'})
+    })
+    assert.equal(Object.hasOwn(c,old),false)
+    await assert.rejects(c.commit(op),/lost/)
+    assert.equal((await c.reconcile(op.key)).instance,'saved')
+    const root='/api/v1/companies/org%2Fa/blueprint'
+    assert.deepEqual(paths,[root,root+'/operations/'+encodeURIComponent(op.key)])
   })
-  assert.deepEqual((await c.previewStrategy(cmd)).blocked,['safety'])
-  await assert.rejects(c.freeze('frozen',cmd),/lost/)
-  assert.equal((await c.freeze('frozen',cmd)).revision,7)
-  assert.equal(writes[0],writes[1])
-  assert.deepEqual(await c.strategy(2027),view)
-  view.year=2026
-  await assert.rejects(c.strategy(2027),/account_changed/)
-})
-
-test('journal retries keep the controlling charter, year, source event and key, discarding a foreign response',async()=>{
-  const calls:string[]=[]
-  const view={issuer:'trusted',subject:'me',organizationId:'org',year:2027,revision:12}
-  const action={kind:'prepare',input:{instance:'origin',event:'event',entry:{kind:'deliver',sale:9}}}
-  const cmd={edition:4,year:2027,expectedRevision:10,action}
-  const c=blueprintClient('me','org',new AbortController().signal,async(path,init)=>{
-    assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'),'me')
-    if(init?.method==='GET'){
-      assert.equal(path,'/api/v1/companies/org/blueprint/accounting?year=2027')
-      return Response.json(view)
-    }
-    assert.equal(path,'/api/v1/companies/org/blueprint/accounting')
-    assert.equal(new Headers(init?.headers).get('Idempotency-Key'),'journal')
-    calls.push(String(init?.body))
-    if(calls.length===1)throw Error('lost')
-    return Response.json({revision:11,version:11,instance:null})
-  },false)
-  await assert.rejects(c.journal('journal',cmd),/lost/)
-  assert.equal((await c.journal('journal',cmd)).revision,11)
-  assert.equal(calls[0],calls[1])
-  assert.deepEqual(JSON.parse(calls[1]),cmd)
-  assert.deepEqual(await c.accounting(2027),view)
-  view.organizationId='other'
-  await assert.rejects(c.accounting(2027),/account_changed/)
-})
-
-test('settlement recovery is the same order and key, never a new bank instruction',async()=>{
-  const writes:string[]=[]
-  const view={issuer:'trusted',subject:'me',organizationId:'org',year:2027,revision:13,paymentsEnabled:false}
-  const cmd={year:2027,edition:4,expectedRevision:12,action:{kind:'send',order:11,account:'alias',party:'supplier',month:1}}
-  const c=blueprintClient('me','org',new AbortController().signal,async(path,init)=>{
-    assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'),'me')
-    if(init?.method==='GET'){
-      assert.equal(path,'/api/v1/companies/org/blueprint/settlements?year=2027')
-      return Response.json(view)
-    }
-    assert.equal(path,'/api/v1/companies/org/blueprint/settlements')
-    assert.equal(new Headers(init?.headers).get('Idempotency-Key'),'original')
-    writes.push(String(init?.body))
-    if(writes.length===1)throw Error('ack lost')
-    return Response.json({revision:13,version:11,instance:null})
-  },false)
-  await assert.rejects(c.settle('original',cmd),/ack lost/)
-  assert.equal((await c.settle('original',cmd)).version,11)
-  assert.deepEqual(writes,[JSON.stringify(cmd),JSON.stringify(cmd)])
-  assert.deepEqual(await c.settlement(2027),view)
-  for(const field of ['subject','organizationId','year','issuer']){
-    const before=view[field]
-    view[field]=field==='year'?2028:''
-    await assert.rejects(c.settlement(2027),/account_changed/)
-    view[field]=before
-  }
-})
-
-test('market actions keep the exact scope and UTC seconds and never infer a grant from an empty expiry', () => {
-  const form = new FormData()
-  for(const [k,v] of Object.entries({kind:'consent', customer:'alpha', purpose:'service', channel:'mail', evidence:'ref'})) form.set(k,v)
-  assert.throws(()=>marketAction(form), BlueprintError)
-  form.set('until','2027-01-01T00:00:01')
-  const expected = { kind:'consent', customer:'alpha', purpose:'service', channel:'mail', evidence:'ref', until:1798761601 }
-  assert.deepEqual(marketAction(form),expected)
-  form.set('kind','withdraw')
-  assert.deepEqual(marketAction(form),{...expected,until:null})
-  form.set('kind','queue')
-  assert.deepEqual(marketAction(form),{kind:'queue',customer:'alpha',purpose:'service',channel:'mail'})
-  form.set('kind','measure')
-  form.set('from','2026-12-31T23:59')
-  assert.deepEqual(marketAction(form),{kind:'measure',from:1798761540,until:1798761601})
-})
-test('capture preserves missing campaign and separation requires another customer without transferring consent', () => {
-  const f=new FormData()
-  const fields={customer:'buyer',owner:'anne',instance:'src',evidence:'interview'}
-  for(const [k,v] of Object.entries({...fields,kind:'capture',segment:'design',due:'2027-01-01T00:00',purpose:'marketing'}))f.set(k,v)
-  assert.deepEqual(marketAction(f),{...fields,kind:'capture',segment:'design',due:1798761600,campaign:null})
-  f.set('kind','separate')
-  f.set('target','new')
-  assert.deepEqual(marketAction(f),{...fields,kind:'separate',target:'new',due:1798761600})
-})
-test('consolidation requires both identities and the exact peer and period, with no retry on denial',async()=>{
-  const record={issuer:'test',subject:'me',organizationId:'a',counterparty:'b',year:2027,month:1,eliminated:100}
-  let response=record,reads=0
-  const client=blueprintClient('me','a',new AbortController().signal,async(path,init)=>{
-    assert.equal(path,'/api/v1/companies/a/blueprint/reporting/consolidation?year=2027&month=1&counterparty=b')
-    assert.equal(init.method,'GET')
-    assert.equal(new Headers(init.headers).get('X-Orbit-Subject'),'me')
-    reads++
-    return response?Response.json(response):Response.json({error:'not_found'},{status:404})
-  },false)
-  assert.equal((await client.consolidate(2027,1,'b')).eliminated,100)
-  for(const key of ['issuer','subject','organizationId','counterparty','year','month']){
-    response={...record,[key]:key==='month'?2:''}
-    await assert.rejects(client.consolidate(2027,1,'b'),/account_changed/)
-  }
-  response=null
-  await assert.rejects(client.consolidate(2027,1,'b'),/not_found/)
-  assert.equal(reads,8)
-})
-test('publishing freezes the preview input, recovering with the exact closing key',async()=>{
-  let posts=0
-  const command={year:2027,month:1,edition:4,expectedRevision:11,checklist:{cutoff:'original'},scenarios:[]}
-  const client=blueprintClient('me','a',new AbortController().signal,async(path,init)=>{
-    const key=new Headers(init.headers).get('Idempotency-Key')
-    assert.deepEqual(JSON.parse(init.body),command)
-    if(path.endsWith('/reporting/preview')){
-      assert.equal(key,null)
-      return Response.json({blocked:['delivery_period']})
-    }
-    assert.ok(path.endsWith('/reporting'))
-    assert.equal(key,'close1')
-    if(++posts===1)throw Error('lost')
-    return Response.json({revision:12,version:12,instance:null})
-  },false)
-  assert.deepEqual((await client.previewReport(command)).blocked,['delivery_period'])
-  await assert.rejects(client.publishReport('close1',command),/lost/)
-  assert.equal((await client.publishReport('close1',command)).revision,12)
-})
-
-test('operating reviews bind the organization, year and person before showing measured outcomes',async()=>{
-  const identity={issuer:'local',year:2027,subject:'me',organizationId:'acme'}
-  let response={...identity}
-  const client=blueprintClient('me','acme',new AbortController().signal,async(path,init)=>{
-    assert.equal(path,'/api/v1/companies/acme/blueprint/improvement?year=2027')
-    assert.equal(new Headers(init.headers).get('X-Orbit-Subject'),'me')
-    assert.equal(init.method,'GET')
-    return Response.json(response)
-  },false)
-  assert.deepEqual(await client.improvement(2027),identity)
-  for(const k of Object.keys(identity)){
-    response={...identity,[k]:k==='year'?2028:''}
-    await assert.rejects(client.improvement(2027),/account_changed/)
-  }
-})
-
-test('a retest submits only the observation and decision and recovers a lost receipt with the same key',async()=>{
-  const input={year:2027,edition:4,expectedRevision:10,action:{kind:'study',key:'fix_one',meeting:'Retest',
-    lesson:'Refunds rose',decision:'reopen',after:{start:105,end:106,evidence:'export',events:[{event:'x',at:105,revenue:100,refund:30}]}}}
-  let writes=0
-  const client=blueprintClient('me','acme',new AbortController().signal,async(path,init)=>{
-    const key=new Headers(init.headers).get('Idempotency-Key')
-    assert.equal(init.method,'POST')
-    assert.deepEqual(JSON.parse(init.body),input)
-    if(path.endsWith('/improvement/preview')){
-      assert.equal(key,null)
-      return Response.json({verdict:'reopen',refund:30,revenue:100})
-    }
-    assert.ok(path.endsWith('/improvement'))
-    assert.equal(key,'study-key')
-    if(++writes===1)throw Error('lost')
-    return Response.json({revision:11,version:11,instance:'run'})
-  },false)
-  assert.equal((await client.measure(input)).verdict,'reopen')
-  assert.equal(writes,0)
-  await assert.rejects(client.improve('study-key',input),/lost/)
-  assert.equal((await client.improve('study-key',input)).revision,11)
-  assert.equal(writes,2)
-})
-
-test('sales preserves exact version, UTC dates, decimal-safe minor inputs and the original receipt key', async () => {
-  const form = new FormData()
-  for(const [k,v] of Object.entries({kind:'propose',type:'amend',agreement:'alpha',customer:'buyer',scope:'report',
-    sellerSigner:'seller',buyerSigner:'signer',capacity:'schedule',obligation:'handover',policy:'4',catalog:'7',
-    delivery:'2028-01-30T12:00',expires:'2028-01-28T12:00',replaces:'10'})) form.set(k,v)
-  for(const mode of ['once','recurring','metered']) {
-    form.append('mode',mode)
-    form.append('sku','item')
-    form.append('quantity','2')
-    form.append('periods',mode==='recurring'?'3':'1')
-    form.append('discountBps','0')
-  }
-  const action=salesAction(form)
-  assert.equal(action.kind,'propose')
-  if(action.kind!=='propose') throw Error()
-  assert.equal(action.terms.replaces,10)
-  assert.equal(action.terms.delivery,Date.UTC(2028,0,30,12)/1000)
-  assert.deepEqual(action.terms.lines.map(x=>x.periods),[1,3,1])
-  assert.equal(action.terms.deliverables,undefined)
-  form.set('milestones','on')
-  for(const id of ['one','two','three']) {
-    form.append('milestone',id==='three'?'final':'draft')
-    form.append('item',id)
-    form.append('standard','approve '+id)
-    form.append('prerequisite',id==='three'?'one':'')
-    form.append('due','2028-01-29T09:00')
-  }
-  const milestones=salesAction(form)
-  if(milestones.kind!=='propose') throw Error()
-  assert.deepEqual(milestones.terms.deliverables?.map(x=>[x.item,x.prerequisite,x.due]),
-    ['one','two','three'].map(id=>[id,id==='three'?'one':null,Date.UTC(2028,0,29,9)/1000]))
-  for(const n of ['1.1','1e2','9007199254740992','']) {
-    form.set('quantity',n)
-    assert.throws(()=>salesAction(form),BlueprintError)
-  }
-  const request=blueprintClient('maker','first/second',new AbortController().signal,async (path,init)=>{
-    if(init?.method==='POST'){
-      assert.equal(String(path),'/api/v1/companies/first%2Fsecond/blueprint/sales')
-      assert.equal(new Headers(init.headers).get('Idempotency-Key'),'offer-a')
-      assert.deepEqual(JSON.parse(String(init.body)),{expectedRevision:12,action})
-    } else assert.equal(String(path),'/api/v1/companies/first%2Fsecond/blueprint/operations/offer-a')
-    return Response.json({revision:13,version:13,instance:'one'})
-  })
-  const ack=await request.commit({key:'offer-a',body:{expectedRevision:12,change:{kind:'sales',action}}})
-  assert.deepEqual(await request.reconcile('offer-a'),ack)
-})
-test('integrity reads bind the current organization, year and actor and do not persist private submissions',async()=>{
- const input=new FormData()
- for(const [k,v] of Object.entries({kind:'submit',category:'report',handler:'reviewer',evidence:'restricted',identity:'forged',key:'general'})) input.set(k,v)
- const action=integrityAction(input)
- assert.deepEqual(action,{kind:'submit',category:'report',handler:'reviewer',evidence:'restricted'})
- const cmd={year:2027,edition:4,expectedRevision:2,action}
- const scope={organizationId:'acme',subject:'a',issuer:'test',year:2027}
- let data:unknown=scope
- const client=blueprintClient('a','acme',new AbortController().signal,async(url,init)=>{
-   assert.equal(init?.cache,'no-store')
-   assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'),'a')
-   if(init?.method==='POST'){
-      assert.equal(url,'/api/v1/companies/acme/blueprint/integrity')
-      assert.equal(new Headers(init.headers).get('Idempotency-Key'),'private')
-      assert.deepEqual(JSON.parse(String(init.body)),cmd)
-      return Response.json({revision:3,version:3,instance:null})
-   }
-   assert.equal(url,'/api/v1/companies/acme/blueprint/integrity?year=2027')
-   return Response.json(data)
- })
- assert.equal((await client.commitIntegrity('private',cmd)).revision,3)
- assert.deepEqual(await client.integrity(2027),scope)
- for(const wrong of [{organizationId:'other'},{subject:'other'},{issuer:''},{year:2028}]){
-    data={...scope,...wrong}
-    await assert.rejects(client.integrity(2027),/account_changed/)
- }
-})
-test('risk assessments preserve unknown, sample failures and time-limited acceptance',()=>{
- const f=new FormData()
- for(const [k,v] of Object.entries({kind:'assess',appetite:'5',key:'risk',applicable:'unknown',evidence:'review',selected:'11',passed:'no',until:'2028-01-01T00:00',residual:'4',treatment:'accept'}))f.set(k,v)
- assert.deepEqual(integrityAction(f),{kind:'assess',key:'risk',appetite:5,applicable:null,evidence:'review'})
- f.set('kind','sample')
- assert.deepEqual(integrityAction(f),{kind:'sample',key:'risk',passed:false,selected:11,evidence:'review'})
- f.set('kind','respond')
- assert.deepEqual(integrityAction(f),{kind:'respond',key:'risk',treatment:'accept',residual:4,until:Date.UTC(2028,0,1)/1000,evidence:'review'})
-})
-
-test('delivery preserves the slot, refuses incomplete decisions and never sends a client amount',()=>{
-  const f=new FormData()
-  for(const [k,v] of Object.entries({kind:'deliver',order:'7',item:'three',step:'reserve',resource:'desk',
-    calendar:'shift 2',start:'2028-01-29T08:00',end:'2028-01-29T08:00',minor:'900'})) f.set(k,v)
-  assert.throws(()=>salesAction(f),BlueprintError)
-  f.set('end','2028-01-29T08:30:04')
-  assert.deepEqual(salesAction(f), {kind:'deliver',order:7,step:{kind:'reserve',resource:'desk',item:'three',
-    calendar:'shift 2',start:Date.UTC(2028,0,29,8)/1000,end:Date.UTC(2028,0,29,8,30,4)/1000}})
-  f.set('step','start')
-  f.set('workflow','4')
-  assert.deepEqual(salesAction(f),{kind:'deliver',order:7,step:{kind:'start',item:'three',workflow:4}})
-  f.set('step','inspect')
-  f.set('evidence','check')
-  assert.deepEqual(salesAction(f),{kind:'deliver',order:7,step:{kind:'inspect',item:'three',evidence:'check'}})
-  f.set('step','respond')
-  f.set('signature','proof')
-  assert.throws(()=>salesAction(f),BlueprintError)
-  for(const choice of ['accept','reject']) {
-    f.set('choice',choice)
-    assert.deepEqual(salesAction(f),{kind:'deliver',order:7,step:{kind:'respond',item:'three',accepted:choice==='accept',signature:'proof'}})
-  }
-  f.set('step','handover')
-  f.set('serviceOwner','care')
-  f.set('documentation','manual')
-  assert.deepEqual(salesAction(f),{kind:'deliver',order:7,step:{kind:'handover',serviceOwner:'care',documentation:'manual'}})
-})
-
-test('data access checks bind the respondent, copy and period without trusting submitted identity',async()=>{
- const form=new FormData()
- form.set('kind','hold');form.set('reference','case_a');form.set('subject','other')
- assert.deepEqual(privacyAction(form,3),{kind:'hold',id:3,freeze:true,reference:'case_a'})
- form.set('kind','release')
- assert.deepEqual(privacyAction(form,3),{kind:'hold',id:3,freeze:false,reference:'case_a'})
- form.set('kind','withdraw')
- const action=privacyAction(form,3)
- const cmd={year:2027,edition:4,expectedRevision:1,action}
- const client=blueprintClient('a','org',new AbortController().signal,async(url,init)=>{
-   if(init?.method==='POST'){
-      assert.equal(url,'/api/v1/companies/org/blueprint/privacy')
-      assert.equal(new Headers(init.headers).get('Idempotency-Key'),'data')
-      assert.deepEqual(JSON.parse(String(init.body)),{...cmd,action:{kind:'withdraw',id:3}})
-      return Response.json({revision:2,version:2,instance:null})
-   }
-   assert.equal(url,'/api/v1/companies/org/blueprint/privacy?year=2027')
-   return Response.json({year:2027,issuer:'issuer',subject:'b',organizationId:'org',items:[]})
- })
- await assert.rejects(client.privacy(2027),/account_changed/)
- assert.equal((await client.commitPrivacy('data',cmd)).revision,2)
-})
-
-test('evaluation rejects omitted outcomes and preserves unknown cost for one child',async()=>{
- const f=new FormData()
- f.set('kind','evaluate')
- const rows=Array.from({length:32},(_,i)=>({baseline:{id:i+1,output:null,cost:1,ms:40},candidate:{id:i+1,ms:1,cost:null}}))
- f.set('rows',JSON.stringify(rows))
- assert.throws(()=>qualityInput(f,1))
- f.set('kind','measure');f.set('task','child');f.set('actual','')
- const action=qualityInput(f,4)
- assert.deepEqual(action,{kind:'measure',id:4,task:'child',actual:null})
- const cmd={year:2027,edition:4,expectedRevision:6,action}
- const c=blueprintClient('owner','org',new AbortController().signal,async(path,init)=>{
-   assert.equal(new Headers(init?.headers).get('Idempotency-Key'),'pilot')
-   assert.equal(path,'/api/v1/companies/org/blueprint/quality')
-   assert.deepEqual(JSON.parse(String(init?.body)),cmd)
-   return Response.json({revision:7,version:7,instance:null})
- })
- assert.equal((await c.commitQuality('pilot',cmd)).revision,7)
-})
-
-test('incident handoff cannot forge receiver, effect outcome or authority',async()=>{
- const f=new FormData()
- f.set('kind','signal');f.set('impact','misdirection');f.set('level','1');f.set('customers','aa，bb')
- f.set('effects','source, correction');f.set('key','wrong');f.set('evidence','report')
- f.set('resolved','true');f.set('owner','fake')
- assert.deepEqual(incidentInput(f,'',''),{kind:'signal',key:'wrong',impact:'misdirection',level:1,customers:['aa','bb'],effects:['source','correction'],evidence:'report'})
- f.set('kind','take')
- const action=incidentInput(f,'wrong','old')
- const c=blueprintClient('other','org',new AbortController().signal,async(path,init)=>{
-   assert.equal(path,'/api/v1/companies/org/blueprint/incident')
-   assert.deepEqual(JSON.parse(String(init?.body)).action,{kind:'take',key:'wrong'})
-   assert.equal(new Headers(init?.headers).get('Idempotency-Key'),'shift')
-   return Response.json({revision:8,version:8,instance:null})
- })
- assert.equal((await c.commitIncident('shift',{year:2027,edition:4,expectedRevision:7,action})).revision,8)
-})
-
-test('subscriber forms bind daily terms and submit only metering facts without payment authority',()=>{
-  const f=new FormData()
-  for(const [k,v] of Object.entries({kind:'propose',type:'initial',agreement:'cycle',customer:'c',sellerSigner:'s',buyerSigner:'b',
-    policy:'2',catalog:'4',scope:'service',obligation:'daily',capacity:'5',delivery:'2028-02-04T00:00',expires:'2027-12-30T00:00',
-    subscription:'on',cycleStart:'2028-01-01',trialDays:'1',graceDays:'2',retentionDays:'30',meterSku:'call'})) f.set(k,v)
-  for(const id of ['basic','pro']) {
-    for(const [k,v] of Object.entries({sku:id,mode:'recurring',quantity:'1',discountBps:'0',periods:'15'})) f.append(k,v)
-  }
-  const result=salesAction(f)
-  if(result.kind!=='propose') throw Error()
-  assert.deepEqual(result.terms.subscription,{start:Date.UTC(2028,0,1)/1000,trialDays:1,graceDays:2,autoRenew:false,meterSku:'call',retentionDays:30})
-  f.set('milestones','on')
-  assert.throws(()=>salesAction(f),BlueprintError)
-  for(const [k,v] of Object.entries({kind:'subscription',order:'9',step:'usage',event:'evt',occurred:'2028-01-10T12:34:00',
-    units:'3',evidence:'meter ticket',paid:'true',amount:'500'})) f.set(k,v)
-  assert.deepEqual(salesAction(f),{kind:'subscription',order:9,step:{kind:'usage',event:'evt',occurred:Date.UTC(2028,0,10,12,34)/1000,units:3,evidence:'meter ticket'}})
-  f.set('step','seal')
-  assert.deepEqual(salesAction(f),{kind:'subscription',order:9,step:{kind:'seal'}})
-  f.set('step','charge')
-  assert.throws(()=>salesAction(f),BlueprintError)
-})
+}
 
 test('successor requires the same account, year and both explicit organizations',async()=>{
  const f=new FormData()
@@ -2374,189 +1999,6 @@ test('successor requires the same account, year and both explicit organizations'
  }
 })
 
-test('editorial portable guide and scoped writes keep the original key and tenant', async()=>{
-  const {starterManual}=await import('./blueprint/client.ts')
-  const manual=starterManual(true,false)
-  assert.equal(manual.channels.length,2)
-  assert.equal(starterManual(false,true).channels.length,1)
-  assert.equal('account' in manual.channels[0],false)
-  const client=blueprintClient('a','company',new AbortController().signal,async(path,init)=>{
-    assert.equal(path,'/api/v1/companies/company/blueprint/editorial')
-    if(init?.method==='GET')return Response.json({subject:'b',organizationId:'company',issuer:'issuer'})
-    assert.equal(new Headers(init?.headers).get('Idempotency-Key'),'original')
-    assert.deepEqual(JSON.parse(String(init?.body)),{expectedRevision:2,action:{kind:'install',manual}})
-    return Response.json({revision:3,version:3,instance:null})
-  })
-  await assert.rejects(client.editorial(),/account_changed/)
-  assert.equal((await client.commit({key:'original',body:{expectedRevision:2,change:{kind:'editorial',action:{kind:'install',manual}}}})).revision,3)
-})
-
-test('editorial comparisons show the revised content and constraints, not just the version',async()=>{
- const {copyChanges}=await import('./blueprint/client.ts')
- const a={brief:1,replaces:null,channel:'a',column:'brief',link:null,asset:null,body:'42 seats',start:100,end:200}
- assert.deepEqual(copyChanges(a,{...a,replaces:2}),[])
- assert.deepEqual(copyChanges(a,{...a,body:'43 seats',channel:'b',asset:'img',end:250}),['body','asset','channel','end'])
-})
-
-test('a sandbox reference alone cannot display confirmation',async()=>{
-  const {postStatus}=await import('./blueprint/client.ts')
-  const post={stamp:{revision:7,at:1,actor:'x'},reference:'sandbox-7',response:'loseResponse'}
-  assert.equal(postStatus(post,[6]),'unknown')
-  assert.equal(postStatus(post,[7]),'confirmed')
-  assert.equal(postStatus({...post,response:'reject'},[]),'rejected')
-})
-
-test('unknown counts stay null and an observed zero stays zero',async()=>{
-  const {audienceCount}=await import('./blueprint/client.ts')
-  const form=new FormData()
-  assert.equal(audienceCount(form,'n'),null)
-  for(const entry of ['-1','1.2','4294967296']){form.set('n',entry);assert.throws(()=>audienceCount(form,'n'))}
-  form.set('n','0')
-  assert.equal(audienceCount(form,'n'),0)
-})
-test('professional service binds the reference and carries neither a private key nor self-certified outcomes',async()=>{
- const f=new FormData()
- f.set('signature','proof');f.set('qualified','true');f.set('reference','fake');f.set('privateKey','excluded')
- assert.equal((regulatedInput(f,'open','') as {request:{consent:boolean}}).request.consent,false)
- const action=regulatedInput(f,'sign','bound')
- assert.deepEqual(action,{kind:'sign',reference:'bound',signature:'proof'})
- const cmd={year:2027,edition:4,expectedRevision:9,action}
- const c=blueprintClient('owner','org',new AbortController().signal,async(path,init)=>{
-   if(init?.method==='POST'){
-    assert.equal(path,'/api/v1/companies/org/blueprint/regulated')
-    assert.equal(new Headers(init.headers).get('Idempotency-Key'),'signed')
-    assert.deepEqual(JSON.parse(String(init.body)),cmd)
-    return Response.json({revision:10,version:10,instance:null})
-   }
-   assert.equal(path,'/api/v1/companies/org/blueprint/regulated?year=2027')
-   return Response.json({organizationId:'other',issuer:'issuer',year:2027,subject:'owner'})
- })
- assert.equal((await c.commitRegulated('signed',cmd)).revision,10)
- await assert.rejects(c.regulated(2027),/account_changed/)
-})
-test('support locks calendar, customer, payment and technical evidence to the server and reconciles a dropped receipt', async () => {
-  const f = new FormData()
-  for (const [key,value] of Object.entries({
-    kind:'open',channel:'phone',reference:'call-1',text:'Customer text',open:'09:00',close:'00:00',
-    first:'15',solve:'180',priority:'urgent',holidays:'2027-01-01, 2027-05-01',duty:'2027-01-03',
-    customer:'someone',resolved:'true',paid:'true',ticket:'elsewhere',at:'0',
-  })) f.append(key,value)
-  const action=supportAction(f)
-  assert.deepEqual(action,{kind:'open',priority:'urgent',contact:{channel:'phone',reference:'call-1',text:'Customer text'},
-    calendar:{open:540,close:1440,first:15,solve:180,holidays:['2027-01-01','2027-05-01'],duty:['2027-01-03']}})
-  const paths:string[]=[]
-  const client=blueprintClient('current','org/a',new AbortController().signal,async (url,init)=>{
-    paths.push(String(url))
-    assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'),'current')
-    if(init?.method==='POST'){
-      assert.equal(new Headers(init.headers).get('Idempotency-Key'),'lost-1')
-      assert.deepEqual(JSON.parse(String(init.body)),{expectedRevision:9,order:7,incident:'slow',action})
-      throw new Error('response lost')
-    }
-    return Response.json(String(url).endsWith('/7')?[]:{revision:10,version:7,instance:null})
-  })
-  await assert.rejects(client.commit({key:'lost-1',body:{expectedRevision:9,change:{kind:'support',order:7,incident:'slow',action}}}),/response lost/)
-  assert.equal((await client.reconcile('lost-1')).revision,10)
-  assert.deepEqual(await client.customer(7),[])
-  assert.deepEqual(paths,['/support','/operations/lost-1','/support/7'].map(x=>'/api/v1/companies/org%2Fa/blueprint'+x))
-  f.set('kind','reply')
-  f.set('wait','on')
-  assert.deepEqual(supportAction(f),{kind:'reply',contact:action.contact,wait:true})
-  f.set('kind','confirm')
-  f.set('signature','proof')
-  assert.deepEqual(supportAction(f),{kind:'confirm',signature:'proof'})
-  f.set('kind','refund')
-  f.set('payment','10')
-  assert.deepEqual(supportAction(f),{kind:'refund',payment:10})
-  f.set('kind','learn')
-  f.set('trial','fix_one')
-  assert.deepEqual(supportAction(f),{kind:'learn',trial:'fix_one'})
-  f.set('kind','createPayment')
-  assert.throws(()=>supportAction(f),BlueprintError)
-})
-
-test('consulting sends a scoped action without client-supplied money or facts in the archive',async()=>{
-  const {consultingInput}=await import('./blueprint/client.ts')
-  const f=new FormData()
-  f.set('fact','private')
-  f.set('minor','999')
-  f.set('method','peerReview')
-  f.set('reference','other')
-  const action=consultingInput(f,'close')
-  assert.deepEqual(action,{kind:'close',method:'peerReview'})
-  assert.deepEqual(consultingInput(f,'approveTime','hour01'),{kind:'approveTime',reference:'hour01',overtimeApproval:null})
-  f.set('start','2027-01-01T01:00:00Z')
-  f.set('end','2027-01-01T02:00:00Z')
-  f.set('sku','advice')
-  f.set('extra','on')
-  assert.deepEqual(consultingInput(f,'log'),{kind:'log',reference:'other',sku:'advice',start:1798765200,end:1798768800,extra:true})
-  const cmd={year:2027,edition:4,expectedRevision:10,order:15,action}
-  const c=blueprintClient('user','org',new AbortController().signal,async(url,init)=>{
-    if(init?.method==='POST'){
-      assert.equal(url,'/api/v1/companies/org/blueprint/consulting')
-      assert.equal(new Headers(init.headers).get('Idempotency-Key'),'archive')
-      assert.deepEqual(JSON.parse(String(init.body)),cmd)
-      return Response.json({revision:11,version:11,instance:null})
-    }
-    assert.equal(url,'/api/v1/companies/org/blueprint/consulting?year=2027')
-    return Response.json({organizationId:'org',issuer:'issuer',year:2027,subject:'other'})
-  })
-  assert.equal((await c.commitConsulting('archive',cmd)).revision,11)
-  await assert.rejects(c.consulting(2027),/account_changed/)
-})
-
-test('software accepts facts only, reconciles an interrupted commit and rejects a mismatched order',async()=>{
-  const form=new FormData()
-  const set=(data:Record<string,string>)=>Object.entries(data).forEach(([key,value])=>form.set(key,value))
-  const candidate='a'.repeat(64)
-  set({kind:'propose',candidate,cohort:'3, 7',baseline:'base',before:'100',errors:'2',minimum:'100',maxErrorBps:'100',order:'3',feedback:'9',
-    workflow:'11',sku:'basic',hypothesis:'Response time',risk:'Load',actor:'self',entitled:'true',result:'true'})
-  const step=softwareStep(form)
-  assert.deepEqual(step,{kind:'propose',plan:{order:3,candidate,cohort:[3,7],baseline:{event:'base',requests:100,failures:2},minimum:100,maxErrorBps:100,feedback:9,
-    workflow:11,sku:'basic',hypothesis:'Response time',risk:'Load'}})
-  set({before:'99'})
-  assert.throws(()=>softwareStep(form),BlueprintError)
-  set({before:'100'})
-  for (const cohort of ['7','3,3','3,1.2','3,9007199254740992']) {
-    set({cohort})
-    assert.throws(()=>softwareStep(form),BlueprintError)
-  }
-  const paths:string[]=[]
-  const client=blueprintClient('registered','org/1',new AbortController().signal,async(url,init)=>{
-    paths.push(String(url))
-    assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'),'registered')
-    if(init?.method==='POST'){
-      assert.equal(new Headers(init.headers).get('Idempotency-Key'),'version-1')
-      assert.deepEqual(JSON.parse(String(init.body)),{expectedRevision:11,step})
-      throw new Error('interrupted')
-    }
-    return Response.json(String(url).endsWith('version-1')?{revision:12,version:12,instance:'run'}:{order:3,release:12,candidate})
-  })
-  await assert.rejects(client.commit({key:'version-1',body:{expectedRevision:11,change:{kind:'software',step}}}),/interrupted/)
-  assert.equal((await client.reconcile('version-1')).revision,12)
-  assert.equal((await client.software(3)).candidate,candidate)
-  await assert.rejects(client.software(7),BlueprintError)
-  assert.deepEqual(paths,['/software','/operations/version-1','/software/3','/software/7'].map(path=>'/api/v1/companies/org%2F1/blueprint'+path))
-  set({kind:'inspect',release:'12',test:'suite',ticket:'fake',time:'0'})
-  assert.deepEqual(softwareStep(form),{kind:'inspect',release:12,test:'suite'})
-  set({kind:'observe',event:'bad',requests:'100',failures:'2'})
-  assert.deepEqual(softwareStep(form),{kind:'observe',event:'bad',requests:100,failures:2,order:3,release:12})
-  set({kind:'recover',event:'good',failures:'101'})
-  assert.throws(()=>softwareStep(form),BlueprintError)
-  set({failures:'0',seconds:'100'})
-  assert.deepEqual(softwareStep(form),{kind:'recover',release:12,event:'good',requests:100,failures:0})
-  set({kind:'followUp',contact:'34'})
-  assert.deepEqual(softwareStep(form),{kind:'followUp',release:12,contact:34,order:3})
-  set({kind:'decide',reason:'Slow',choice:'unknown'})
-  assert.throws(()=>softwareStep(form),BlueprintError)
-  set({choice:'stop'})
-  assert.deepEqual(softwareStep(form),{kind:'decide',release:12,adopt:false,reason:'Slow'})
-  set({kind:'review',correction:'Lower cap'})
-  assert.deepEqual(softwareStep(form),{kind:'review',release:12,correction:'Lower cap'})
-  set({kind:'deploy'})
-  assert.throws(()=>softwareStep(form),BlueprintError)
-})
-
 test('switching companies during plan decoding discards the old result and stops follow-up reads', async () => {
   for (const status of [200, 404]) {
     const scope = new AbortController()
@@ -2577,7 +2019,7 @@ test('switching companies during plan decoding discards the old result and stops
 })
 
 test('handoff only offers published fields and selected references, never record contents', () => {
-  const definition = sampleDefinition(false)
+  const definition = formDefinition()
   const item = definition.objects[0]
   item.fields = [
     { key:'prompt', label:'Question', fieldType:{kind:'text'}, required:true },
@@ -2603,17 +2045,17 @@ test('handoff only offers published fields and selected references, never record
 })
 
 test('handoffs use only the initiating account’s completed artifacts and current manual Guild graphs', () => {
-  const definition = sampleDefinition(true)
+  const definition = formDefinition()
   const type = definition.objects[0]
   definition.views = [{ key:'visible',object:type.key,columns:[type.fields[0].key],countByState:false }]
   const run = { author:'author',result:true,work:{request:{output:type.key,version:3},artifact:{id:'approved'}} }
   const sources = workInputs({revision:3,definition},[], [run, {...run,result:null}, {...run,author:'other'},
     {...run,work:{...run.work,request:{output:type.key,version:2}}}], 'author')
   assert.deepEqual(sources.map(s => s.id), ['approved'])
-  const graph = workflowExample('work',false)
+  const graph = newWorkflow('work')
   const published = {graph,revision:3,published:true,author:'author',base:null}
   assert.deepEqual(workFlows([published]).map(x => x.revision),[3])
   assert.deepEqual(workFlows([published,{...published,revision:5,graph:{...graph,fields:['raw']}}]),[])
   assert.deepEqual(workFlows([published,{...published,revision:6,published:false}]).map(x=>x.revision),[3])
-  assert.deepEqual(workFlows([{...published, graph: workflowExample('brief',true)}]),[])
+  assert.deepEqual(workFlows([{...published, graph: reviewGraph()}]),[])
 })
