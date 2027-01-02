@@ -42,10 +42,17 @@ if [ "$1" = --data-binary ]; then
     command_file=${2#@}
     shift 8
 fi
-test "$1" = -H && test "$3 $4 $5 $7 $8" = '-H Accept: application/json -o -w %{http_code}' && test "$#" = 9
+test "$1" = -H && test "$3 $4 $5 $7 $8" = '-H Accept: application/json -o -w %{http_code}'
 header=$(cat "${2#@}")
 out=$6
-url=$9
+if [ "$9" = --config ]; then
+    test "$#" = 10 && test -s "$dir/sent" && test -f "$dir/next" || exit 1
+    test "$(wc -l <"${10}")" -eq 1
+    url=$(jq -Rer 'select(startswith("url = "))|.[6:]|fromjson' "${10}")
+else
+    test "$#" = 9
+    url=$9
+fi
 case "$url" in
     http://localhost:22406/v1/workspaces/*) test "$header" = 'Authorization: Bearer GUILD-SYNTHETIC-KEY';;
     http://localhost:22404/api/v1/companies/*) test "$header" = "X-Orbit-Subject: $(jq -r .subject "$dir/binding.json")
@@ -58,11 +65,16 @@ Cookie: chrono-session=SESSION";;
           if [ ! -f "$dir/source" ]; then test "$budget" = 128; fi
           expected="$expected&fields.title=id%2Cname&limit=5&term=%E5%91%A8%20%26%20%3F%23%2B%25"
         fi
+        input="$dir/source"
+        if [ -f "$dir/next" ] && [ -s "$dir/sent" ]; then
+            expected="$expected&cursor=next%26limit%3D100%23%3F%2B%25"
+            input="$dir/next"
+        fi
         test "$url" = "$expected" || exit 1
         echo sent >>"$dir/sent"
         if [ -f "$dir/source" ]; then
             test "$budget" = 4096
-            cp "$dir/source" "$out"
+            cp "$input" "$out"
             printf 200;exit
         fi
         if [ "$FAULT" = oversized ]; then printf '{"partial":' >"$out"; exit 63; fi
@@ -96,7 +108,7 @@ case "$url" in
                 ' "$dir/workspace" >"$dir/saved"
                 mv "$dir/saved" "$dir/workspace"
                 jq '{instance:.instances[-1].id,version:8,revision}' "$dir/workspace" >"$dir/receipt-$token"
-                if [ "$FAULT" = cut ] && [ "$token" = "cut" ];then exit 52;fi
+                if [ "$FAULT" = cut ] && { [ "$token" = "cut" ] || [ "$token" = "delayed" ]; };then exit 52;fi
                 cp "$dir/receipt-$token" "$out"
                 printf 200;exit
             fi
@@ -480,3 +492,78 @@ if resume_page changed;then exit 1;fi
 grep -q '^Read refused at conflict' "$d/err"
 test "$(cat "$d/sent")" = sent && test "$(cat "$d/writes")" = scoped || exit 1
 echo 'Empty page, interrupted first commit, read-only recovery, explicit continuation, revocation and drift passed'
+
+# Only an explicit private opt-in permits another GET. The selector and
+# approved request remain unchanged. A cursor is one encoded value.
+follow_fixture() {
+    page_fixture "$1"
+    jq '.capture.page.follow={parameter:"cursor",pages:2}' "$d/binding.json" >"$d/follow"
+    cp "$d/follow" "$d/binding.json"
+    jq '.items=[.items[0]]|.header={size:1,next:"next&limit=100#?+%"}' "$d/two" >"$d/source"
+    jq '.items=[.items[1]]|.header={size:1}' "$d/two" >"$d/next"
+}
+follow_fixture sweep
+record normal || { cat "$d/err"; exit 1; }
+jq -e '.count==2 and .more==false and (.records|map(.revision))==[13,14]
+    and (.pages|map([.count,.more]))==[[1,true],[1,false]]
+    and all(.pages[]; (.at|fromdateiso8601)<=now)' "$d/out" >/dev/null
+jq -e --slurpfile proof "$d/out" '(.views[0].rows|map(.values.when))==($proof[0].pages|map(.at))
+    and (.views[0].rows|map(.values.status))==["partial","bounded"]' "$d/workspace" >/dev/null
+cp "$d/out" "$d/confirmed"
+record recovered
+cmp "$d/confirmed" "$d/out"
+test "$(wc -l <"$d/sent")" -eq 2 && test "$(wc -l <"$d/writes")" -eq 2 || exit 1
+if grep -Eq 'never-export|next&limit' "$d/record-sweep.json" "$d/out";then exit 1;fi
+echo 'Two pages passed: encoded cursor, distinct projections and receipt-only recovery'
+follow_fixture refused
+for bad in '.parameter="limit"' '.parameter="_nyxid_via"' '.parameter="next&other"' '.pages=1' '.pages=65' '.pages=1.5' '.extra=1'; do
+    jq ".capture.page.follow|=($bad)" "$d/follow" >"$d/binding.json"
+    refuse_record invalid capture
+done
+test ! -s "$d/sent"
+cp "$d/follow" "$d/binding.json"
+refuse_record revoked target
+test "$(wc -l <"$d/sent")" -eq 1 && test ! -s "$d/writes" || exit 1
+for bad in '.items[0].id=17' '.items[0].owner="other"' '.warnings=["missing"]' '.header.size=0' \
+    '.header.next="next&limit=100#?+%"' '.header.next="broken\nvalue"' 'del(.items[0].label)'; do
+    follow_fixture badnext
+    jq "$bad" "$d/next" >"$d/bad"
+    mv "$d/bad" "$d/next"
+    refuse_record faulty projection
+    test "$(wc -l <"$d/sent")" -eq 2 && test ! -s "$d/writes" && test ! -e "$d/record-badnext.json" || exit 1
+done
+follow_fixture capped
+jq '.header.next="not-authorized"' "$d/next" >"$d/more"
+mv "$d/more" "$d/next"
+record normal || { cat "$d/err"; exit 1; }
+jq -e '.count==2 and .more and (.pages|length)==2' "$d/out" >/dev/null
+test "$(wc -l <"$d/sent")" -eq 2
+follow_fixture bound
+jq '.capture.page.limit=1' "$d/follow" >"$d/binding.json"
+record normal || { cat "$d/err"; exit 1; }
+jq -e '.count==1 and .more and (.pages|length)==1' "$d/out" >/dev/null
+test "$(wc -l <"$d/sent")" -eq 1
+echo 'Revocation, invalid requests, cross-page faults and page or total limits passed'
+follow_fixture delayed
+refuse_record cut pending
+test "$(cat "$d/writes")" = delayed
+jq -e '.attempted==1 and (.pages|length)==2 and (.commands|length)==2 and (has("cursors")|not)' \
+    "$d/record-delayed.json" >/dev/null
+refuse_record replay incomplete
+echo '{}' >"$d/source"
+echo '{}' >"$d/next"
+resume_page continued || { cat "$d/err"; exit 1; }
+jq -e '.count==2 and (.pages|map(.count))==[1,1] and .more==false' "$d/out" >/dev/null
+test "$(wc -l <"$d/sent")" -eq 2 && test "$(cat "$d/writes")" = "$(printf 'delayed\ndelayed_2')" || exit 1
+follow_fixture overrun
+jq '.capture.page.limit=2' "$d/follow" >"$d/binding.json"
+jq '.items+=[(.items[0]|.id=19)] |.header.size=2' "$d/next" >"$d/more"
+mv "$d/more" "$d/next"
+refuse_record invalid projection
+test ! -s "$d/writes" && test "$(wc -l <"$d/sent")" -eq 2 || exit 1
+follow_fixture empty_end
+echo '{"items":[],"header":{"size":0}}' >"$d/next"
+record normal || { cat "$d/err"; exit 1; }
+jq -e '.count==1 and (.pages|map(.count))==[1,0] and .more==false' "$d/out" >/dev/null
+test "$(wc -l <"$d/sent")" -eq 2 && test "$(cat "$d/writes")" = empty_end || exit 1
+echo 'Multiple-page recovery, cumulative limit overflow and empty final response passed'

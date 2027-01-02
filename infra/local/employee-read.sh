@@ -1,5 +1,5 @@
 #!/bin/sh
-# Trusted local launcher, one approved synthetic read. Only the selector comes
+# Trusted local launcher, one approved synthetic selection. Only the selector comes
 # from stdin. Keep the binding, issuance receipts and two sessions server-side.
 set -eu
 umask 077
@@ -56,10 +56,15 @@ if [ "$mode" != read ]; then
                 .=={observedAt:true} or (keys==["literal"] and (.literal|type=="string"))
                 or (keys==["path"] and (.path|source))
                 or ($paged and keys==["end","more"] and all(.[];type=="string" and length>0))));
+        (.request.query // {}) as $query |
         def pagination:
             . as $c | (.key|length<=97) and (.page |
-                (del(.variants)|keys)==["count","errors","identity","limit","next","stable"]
+                (del(.variants,.follow)|keys)==["count","errors","identity","limit","next","stable"]
                 and (.limit|type=="number" and .==floor and .>=1 and .<=64)
+                and ((has("follow")|not) or (.follow |
+                    keys==["pages","parameter"] and (.pages|type=="number" and .==floor and .>=2 and .<=64)
+                    and (.parameter|type=="string" and test("^[A-Za-z][A-Za-z0-9_.-]*\\z")
+                        and (. as $k | $query|has($k)|not))))
                 and ([.count,.next,.errors]|all(source) and (unique|length)==3)
                 and (.identity|type=="string" and length>0 and . as $k |
                     $c.fields[$k]|type=="array" and any(.[];has("path")))
@@ -166,8 +171,13 @@ get() {
         bytes=$(jq -r '.maxBytes // empty' "$plan") || deny selector
         [ -z "$bytes" ] || set -- --max-filesize "$bytes"
     fi
-    code=$(curl -q --globoff --noproxy '*' --max-time 12 -sS "$@" -H "@$stage/$read_source.header" \
-        -H 'Accept: application/json' -o "$stage/response" -w '%{http_code}' "$url") || deny "$check"
+    set -- "$@" -H "@$stage/$read_source.header" -H 'Accept: application/json' -o "$stage/response" -w '%{http_code}'
+    if [ "$check" = proxy ] && [ -f "$stage/next.url" ]; then
+        set -- "$@" --config "$stage/next.url"
+    else
+        set -- "$@" "$url"
+    fi
+    code=$(curl -q --globoff --noproxy '*' --max-time 12 -sS "$@") || deny "$check"
     [ "$code" = 200 ] || deny "$check/$code"
     jq -ne --stream --rawfile raw "$stage/response" --slurpfile binding "$plan" '
         ($raw|fromjson) as $v | select([inputs]==[$v|tostream]) | $binding[0] as $p
@@ -310,8 +320,12 @@ else
                 with_entries(select(.key as $k | $keep|index($k)!=null))])
           else . end
     ' "$stage/response" >"$stage/destination" 2>/dev/null || deny destination
-    get business proxy "$proxy" 'type=="object"'
-    jq -e --slurpfile plan "$plan" --slurpfile dest "$stage/destination" '
+    # Project and validate every authorized page before reserving any write.
+    # Cursors and unselected columns stay in the private, short-lived stage.
+    echo '{"commands":[],"pages":[],"cursors":[]}' >"$stage/batch"
+    while :; do
+        get business proxy "$proxy" 'type=="object"'
+        jq -e --slurpfile plan "$plan" --slurpfile dest "$stage/destination" --slurpfile batch "$stage/batch" '
         def render: if type=="string" and test("\\S") then .
             elif type=="number" and fabs<=9007199254740991 and floor==. then tostring
             else error("missing value") end;
@@ -342,20 +356,38 @@ else
         | if $p then
             select(length==$size and $size<=$p.limit and ($response|getpath($p.count))==$size)
             | select($response|(missing($p.errors) or getpath($p.errors)==[]))
-            | {rows:.,more:($response|if missing($p.next) then false
-                elif (getpath($p.next)|type=="string" and test("\\S")) then true else error("bad cursor") end)}
-          else select(length==1) | {rows:.,more:false} end
-        | .more as $more | [.rows[]|project($c;$d;$at;$more)]
+            | {rows:.,cursor:($response|if missing($p.next) then null
+                elif (getpath($p.next)|type=="string" and test("\\S") and (test("[\\x00-\\x1f\\x7f]")|not))
+                then getpath($p.next) else error("bad cursor") end)}
+          else select(length==1) | {rows:.,cursor:null} end
+        | .cursor as $cursor | ($cursor!=null) as $more | $batch[0] as $b
+        | [.rows[]|project($c;$d;$at;$more)]
         | if $p then
-            select(length==$size and (unique_by(.[$p.identity])|length)==$size)
+            select(length==$size and ($b.commands|length)+$size<=$p.limit)
+            | select(($b.cursors|index($cursor))==null)
+            | select(([$b.commands[].change.record.values,.[]]|unique_by(.[$p.identity])|length)==($b.commands|length)+$size)
             | select(all(.[]; . as $new | all($d.previous[]|select(.[$p.identity]==$new[$p.identity]); . as $old |
                 all($p.stable[]; . as $k | ($old|has($k)|not) or $old[$k]==$new[$k]))))
           else select(length==1) end
-        | to_entries | map({expectedRevision:($d.revision+.key),change:{kind:"create",version:$c.version,
+        | to_entries | map({expectedRevision:($d.revision+($b.commands|length)+.key),change:{kind:"create",version:$c.version,
             record:{object:$d.object,values:.value,links:$d.links}}})
-        | if $p then {binding:$plan[0],commands:.,more:$more,attempted:0}
+        | if $p then {binding:$plan[0],commands:($b.commands+.),more:$more,attempted:0}
+            | if $p.follow then
+                .pages=($b.pages+[{count:$size,at:$at,more:$more}])
+                | if $more and (.pages|length)<$p.follow.pages and (.commands|length)<$p.limit
+                  then .cursors=($b.cursors+[$cursor]) else . end
+              else . end
           else {binding:$plan[0],command:.[0]} end
-    ' "$stage/response" >"$stage/pending" 2>/dev/null || deny projection
+        ' "$stage/response" >"$stage/pending" 2>/dev/null || deny projection
+        follow=$(jq -er 'has("cursors")|tostring' "$stage/pending") || deny projection
+        [ "$follow" = true ] || break
+        mv "$stage/pending" "$stage/batch"
+        jq -er --arg base "$proxy" '
+            "url = "+(($base+"&"+.binding.capture.page.follow.parameter+"="+(.cursors[-1]|@uri))|@json)
+        ' "$stage/batch" >"$stage/next.url" || deny projection
+        sleep "$spacing"
+        recheck
+    done
     recheck
     mv "$stage/pending" "$saved"
     fresh=true
@@ -423,5 +455,6 @@ jq -es --slurpfile saved "$saved" '
     if $saved[0].binding.capture.page then
         select(length==($saved[0].commands|length) and (unique_by(.instance)|length)==length)
         | {count:length,more:$saved[0].more,records:.}
+        | if $saved[0].binding.capture.page.follow then .pages=$saved[0].pages else . end
     else .[0] end
 ' "$stage/verified" || deny readback
