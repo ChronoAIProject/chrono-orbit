@@ -176,6 +176,7 @@
   display:flex; gap:6px; align-items:center; flex-wrap:wrap; color:var(--muted); font-size:13px;
 }
 .desk-shelf small:first-child { color:var(--text-accent); font-weight:550; }
+.desk-cited { margin-left:auto; display:inline-flex; align-items:center; gap:4px; color:#176c65; font-size:12px; }
 .desk-shelf time,.desk-signed time { margin-left:auto; color:var(--muted); font-size:12px; font-weight:400; }
 .desk-shelf b { font:550 14px/1.55 var(--font); overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
 .desk-document { padding:clamp(18px,2.5vw,36px); border:1px solid var(--line); border-radius:14px; box-shadow:0 4px 18px #23253607; }

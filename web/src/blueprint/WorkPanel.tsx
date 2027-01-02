@@ -1473,6 +1473,11 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         owner:actorName(run,'holder'),reviewer:actorName(run,'reviewer')}]
     }) : []
   const types = new Map(outputs.map(o=>[o.view.object.key,o.view.object.label]))
+  const citedBy = new Map<FlowRun,number>()
+  for (const {input} of outputs) {
+    const parent = input.row.origin
+    if (parent) citedBy.set(parent,(citedBy.get(parent) ?? 0)+1)
+  }
   const results = outputs.filter(o=>(!kind || kind===o.view.object.key) &&
     [o.excerpt,o.owner,o.reviewer,o.view.object.label,o.id].some(s=>s.toLowerCase().includes(query.trim().toLowerCase())))
   const wanted = selection.hash.startsWith('#output-') ? selection.hash.slice(8) : selection.hash ? '' : undefined
@@ -1612,12 +1617,17 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         <div className="desk-shelf" role="group" aria-label={t.outputTitle}>
           {results.map(o=>{
             const at = o.run.trace.at(-1)?.at
+            const date = at!=null ? new Date(at*1000) : null
+            const uses = citedBy.get(o.run)
             return <button key={o.id} type="button" onClick={()=>pickOutput(o.id)}
               aria-current={selected===o ? 'true' : undefined}>
               <small><FileText size={14}/>{o.view.object.label}
-                {at!=null && <time>{new Date(at*1000).toLocaleDateString()}</time>}</small>
+                {date && Number.isFinite(date.getTime()) && <time dateTime={date.toISOString()}>
+                  {date.toLocaleDateString()} {date.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'})}
+                </time>}</small>
               <b dir="auto">{o.excerpt || o.view.object.label}</b>
-              <small>{o.owner}<span>· {o.id.slice(-6)}</span></small>
+              <small>{o.owner}<span>· v{o.view.version} · {o.id.slice(-6)}</span>
+                {uses && <span className="desk-cited"><Network size={13}/>{t.recordUsedBy} · {uses}</span>}</small>
             </button>
           })}
           {!results.length && <p>{t.deskNoMatches}</p>}
