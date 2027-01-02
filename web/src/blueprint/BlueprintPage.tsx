@@ -1,8 +1,8 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { LogIn, ShieldCheck, Plus, Settings2, Building2, ChevronRight, FileDown, FileUp, GitBranch, Play, RotateCw } from 'lucide-react'
 import { messages } from '../messages'
 import { signInHref } from '../account'
-import { deskPendingKey, pageHref, prepareDeskRenewal, rememberDesk } from '../locale'
+import { deskBrowseRead, deskPendingKey, pageHref, prepareDeskRenewal, rememberDesk } from '../locale'
 import { CompanyError, listCompanies, readCompany } from '../companies'
 import type { CompanyDetail, Organization } from '../companies'
 import { dispatches } from '../dispatch'
@@ -83,7 +83,10 @@ export function BlueprintPage({ locale, subject, hosted, checking }: Props) {
   if (organization && new URLSearchParams(location.search).get('governance') === '1') {
     return <Governance key={JSON.stringify([subject,organization,hosted])} subject={subject} org={organization} hosted={hosted} t={t}/>
   }
-  return <main className="shell blueprint">
+  return <main className="shell blueprint" onChangeCapture={event=>{
+    const form = (event.target as HTMLElement).closest('form')
+    if (form) form.dataset.edited = 'true'
+  }}>
     <div className="bp-title"><h1>{studio ? t.studioTitle : t.title}</h1>{organization &&
       <a href={pageHref(locale, 'blueprint') + (studio ? '?studio=1' : '')}>{t.companies}</a>}</div>
     {organization
@@ -187,6 +190,9 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   const [waiting, setWaiting] = useState<number>()
   const [expired, setExpired] = useState(false)
   const [retry, setRetry] = useState(0)
+  const browse = useRef({org, editing:false, pending:false, busy:false})
+  const visitedEditor = useRef(false)
+  const loading = useRef(false)
   const pendingKey = deskPendingKey(subject, org)
   const [unresolved, setUnresolved] = useState(() => {
     try { return sessionStorage.getItem(pendingKey) }
@@ -204,8 +210,21 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   }
 
   const accessFailed = useCallback((error: unknown) => {
-    if (loginRequired(error)) setExpired(true)
+    if (loginRequired(error)) {
+      browse.current.pending = true
+      setExpired(true)
+    }
   }, [])
+
+  // Keep the callback stable for roster and delivery effects. Check current
+  // edits and writes at response time, even if a request started while idle.
+  const readFailed = useCallback((error: unknown) => {
+    if (!loginRequired(error)) return
+    const state = browse.current
+    if (deskBrowseRead(new URL(location.href), {...state,busy:state.busy && !loading.current}) &&
+        !document.querySelector('.blueprint form[data-edited]')) renewLocalDesk(error,subject,locale)
+    accessFailed(error)
+  }, [subject,locale,accessFailed])
 
   function report(error: unknown) {
     accessFailed(error)
@@ -228,11 +247,12 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     const controller = new AbortController()
     const session = blueprintClient(subject, org, controller.signal, fetch, hosted)
     client.current = session
+    loading.current = true
     setCompany(undefined)
     setExpired(false)
     readCompany(subject, org, controller.signal).then(detail => {
       if (!controller.signal.aborted) setCompany(detail)
-    }).catch(error => { if (!controller.signal.aborted) { accessFailed(error); setCompany(null) } })
+    }).catch(error => { if (!controller.signal.aborted) { readFailed(error); setCompany(null) } })
     setBusy(true)
     setProblems([])
     session.load().then(workspace => {
@@ -242,9 +262,15 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     }).catch(error => {
       if (controller.signal.aborted) return
       if (retry===0) renewLocalDesk(error,subject,locale)
+      else readFailed(error)
       report(error)
     })
-      .finally(() => { if (!controller.signal.aborted) setBusy(false) })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          loading.current = false
+          setBusy(false)
+        }
+      })
     return () => controller.abort()
   }, [subject, hosted, org, retry])
 
@@ -256,7 +282,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     const controller = new AbortController()
     organizationChart(company, controller.signal)
       .then(view => { if (!controller.signal.aborted) setChart(view) })
-      .catch(error => { if (!controller.signal.aborted) { accessFailed(error); setChart(null) } })
+      .catch(error => { if (!controller.signal.aborted) { readFailed(error); setChart(null) } })
     return () => controller.abort()
   }, [company, studioActive])
 
@@ -267,7 +293,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     const controller = new AbortController()
     dispatches(company, controller.signal)
       .then(q => { if (!controller.signal.aborted) setQueue(q) })
-      .catch(error => { if (!controller.signal.aborted) { accessFailed(error); setQueue(null) } })
+      .catch(error => { if (!controller.signal.aborted) { readFailed(error); setQueue(null) } })
     return () => controller.abort()
   }, [company, readTickets, data?.revision])
 
@@ -376,6 +402,12 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   const locked = busy || Boolean(unresolved) || Boolean(waiting)
   const pristine = version && portable(version) === definition && !importing
   const unsaved = version ? !pristine : importing || definition !== initial()
+  useLayoutEffect(() => {
+    // The workflow and planner keep their own edits while hidden.
+    if (tab !== 'studioTitle') visitedEditor.current = true
+    browse.current = {org, busy, editing:visitedEditor.current || !!data && unsaved,
+      pending:expired || unresolved!==null || !!pending || waiting!==undefined}
+  })
   const changes = published && version && published !== version
     ? changedPaths(published.definition, version.definition) : null
   if (expired) return <DeskLogin locale={locale} subject={subject} retry={() => {
@@ -419,7 +451,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
           locked={locked} t={t} write={write} navigate={setTab}
           settings={<>{toolbar}{tabs}</>} changeCompany={pageHref(locale, 'blueprint') + '?studio=1'}
           refresh={() => setRetry(n => n + 1)} refreshing={busy || !!waiting}
-          company={company} queue={queue} accessFailed={accessFailed} recordsUnavailable={!!problems.length}
+          company={company} queue={queue} accessFailed={readFailed} recordsUnavailable={!!problems.length}
           initialSection={new URLSearchParams(location.search).get('section')} initialView={new URLSearchParams(location.search).get('view') ?? ''} initialHash={location.hash}
           chart={company === null ? null : chart} chartCopy={messages(locale, 'companies')}
           recordForm={(key,viewKey) => published && <RecordForm key={viewKey + ':' + data.revision} version={published} only={key} viewKey={viewKey}

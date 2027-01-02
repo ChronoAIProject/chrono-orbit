@@ -114,7 +114,15 @@ export function deskPendingKey(subject: string, org: string) {
   return 'orbit:blueprint:' + JSON.stringify([subject, org])
 }
 
-// Called only on an initial local development read with an expired organization grant.
+// A record view can contain a draft even when the URL only identifies a row.
+export function deskBrowseRead(url: URL, state: {org:string; editing:boolean; pending:boolean; busy:boolean}) {
+  const q = url.searchParams
+  const section = q.get('section')
+  return !state.editing && !state.pending && !state.busy && q.get('organization')===state.org &&
+    !q.has('view') && (section===null || section==='team' || section==='jobs' || section==='outputs')
+}
+
+// Called only for a local development read with an expired organization grant.
 // Keep the cooldown across the OAuth return, even on cancellation or account change.
 export function prepareDeskRenewal(url: URL, subject: string, storage = tabStorage, at = Date.now()) {
   const q = url.searchParams

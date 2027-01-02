@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { prepareDeskRenewal, rememberDesk, takeDeskReturn, docPath, languageLocation, isPortalPath, localized, pageHref, portalPages, resolveRoute } from './locale.ts'
+import { deskBrowseRead, prepareDeskRenewal, rememberDesk, takeDeskReturn, docPath, languageLocation, isPortalPath, localized, pageHref, portalPages, resolveRoute } from './locale.ts'
 import { compileGuide } from './guideMarkdown.ts'
 
 test('the first visit uses English and a returning visit uses the saved language', () => {
@@ -133,6 +133,27 @@ test('local desk sign-in starts once per tab window and only returns to the same
   assert.equal(prepareDeskRenewal(url,'person-A',b.storage,603000),true)
   assert.equal(b.read('person-B','account',603001),null)
   assert.equal(prepareDeskRenewal(url,'person-B',b.storage,603002),false)
+})
+
+test('in-page renewal is limited to idle, unedited company browsing and returns to the same output', () => {
+  const local = 'http://localhost:24604/zh/'+desk
+  const output = '&section=outputs#output-0123456789abcdef01234567'
+  const state = {org, editing:false, pending:false, busy:false}
+  for (const suffix of ['', '&section=team', '&section=jobs', output]) {
+    const url = new URL(local+suffix)
+    assert.ok(deskBrowseRead(url,state))
+    for (const key of ['editing','pending','busy']) assert.equal(deskBrowseRead(url,{...state,[key]:true}),false)
+    assert.equal(deskBrowseRead(url,{...state,org:'11111111-2222-3333-4444-555555555556'}),false)
+  }
+  for (const suffix of ['&view=records', '&section=edit', '&section=team&view=a', '&view=']) {
+    assert.equal(deskBrowseRead(new URL(local+suffix),state),false)
+  }
+  const b = bookmark(desk)
+  const url = new URL(local+output)
+  assert.equal(prepareDeskRenewal(url,'person-A',b.storage,3000),true)
+  assert.equal(prepareDeskRenewal(url,'person-A',b.storage,3001),false)
+  assert.equal(b.read(),'/zh/'+desk+output)
+  assert.equal(b.read(),null)
 })
 
 test('renewal leaves production, ambiguous routes, outstanding operations and unavailable storage alone', () => {
