@@ -14,32 +14,34 @@ pub fn position(workflow: i64, budget: i64, named: bool, unique: bool, compatibl
 pub fn assessment(now: i64, until: i64, evidence: bool, worker: bool) -> bool {
     now < until && until <= 253_402_300_799 && evidence && worker
 }
+pub struct AssessmentChecks {
+    pub independent: bool,
+    pub workspace: bool,
+    pub candidate: bool,
+    pub position: bool,
+    pub chart: bool,
+    pub term: bool,
+    pub basis: bool,
+    pub approve: bool,
+    pub reject: bool,
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
- out == (if independent && workspace && candidate && position && chart && term && basis && approve != reject {
-    Some(approve)
+ out == (if c.independent && c.workspace && c.candidate && c.position && c.chart && c.term && c.basis && c.approve != c.reject {
+    Some(c.approve)
  } else { None }),
 ))]
-pub fn assessed(
-    independent: bool,
-    workspace: bool,
-    candidate: bool,
-    position: bool,
-    chart: bool,
-    term: bool,
-    basis: bool,
-    approve: bool,
-    reject: bool,
-) -> Option<bool> {
-    if independent
-        && workspace
-        && candidate
-        && position
-        && chart
-        && term
-        && basis
-        && approve != reject
+pub fn assessed(c: AssessmentChecks) -> Option<bool> {
+    if c.independent
+        && c.workspace
+        && c.candidate
+        && c.position
+        && c.chart
+        && c.term
+        && c.basis
+        && c.approve != c.reject
     {
-        Some(approve)
+        Some(c.approve)
     } else {
         None
     }

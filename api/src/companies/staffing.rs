@@ -470,7 +470,7 @@ impl Staff<'_> {
 
         Ok(())
     }
-    // verus-boundary 9d8e73e399da918c037285090f245314d735645ce5d535982bc21baa84e58b60 Bind the staffing action to reviewed_output. Require the precise position, candidate, chart and expiry. Only the independent employee decision can supply authorization.
+    // verus-boundary 64841aa04216b13d1027f96e97268589cea9784900716fca70a67ef4d781b22f Bind the staffing action to reviewed_output. Require the precise position, candidate, chart and expiry. Only the independent employee decision can supply authorization.
     async fn change(
         &self,
         book: &mut StaffBook,
@@ -556,17 +556,17 @@ impl Staff<'_> {
                 )
                 .await?;
                 let field = |key: &str| decision.get(key).and_then(Value::as_str);
-                let authorized = policy::assessed(
-                    &proof.holder != agent_id && &proof.reviewer != agent_id,
-                    field("workspace_id") == Some(self.workspace),
-                    field("agent_id") == Some(agent_id),
-                    field("position") == Some(position),
-                    field("chart_version") == Some(p.job.version.to_string().as_str()),
-                    field("valid_until") == Some(valid_until.to_string().as_str()),
-                    field("basis").is_some_and(|v| !v.trim().is_empty()),
-                    field("decision") == Some("approve"),
-                    field("decision") == Some("reject"),
-                )
+                let authorized = policy::assessed(policy::AssessmentChecks {
+                    independent: &proof.holder != agent_id && &proof.reviewer != agent_id,
+                    workspace: field("workspace_id") == Some(self.workspace),
+                    candidate: field("agent_id") == Some(agent_id),
+                    position: field("position") == Some(position),
+                    chart: field("chart_version") == Some(p.job.version.to_string().as_str()),
+                    term: field("valid_until") == Some(valid_until.to_string().as_str()),
+                    basis: field("basis").is_some_and(|v| !v.trim().is_empty()),
+                    approve: field("decision") == Some("approve"),
+                    reject: field("decision") == Some("reject"),
+                })
                 .ok_or(CHANGED)?;
                 book.trials.push(Assessment {
                     id: id.clone(),
