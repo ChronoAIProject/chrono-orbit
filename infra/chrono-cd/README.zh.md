@@ -2,7 +2,7 @@
 
 [English](README.md) · **简体中文**
 
-派生仓的 GitHub Actions 构建并推送两个 Linux amd64 镜像。首次上线可在本机用自己的 NyxID 登录。配置生产环境后，默认分支由 GitHub Actions 自动更新。仓库里的 `app.config.json` 随 API 镜像发布。
+派生仓的 GitHub Actions 构建并推送两个 Linux amd64 镜像。首次上线可在本机用自己的 NyxID 登录。Dev 与 Staging 按分支和镜像摘要分别发布。仓库里的 `app.config.json` 随 API 镜像发布。
 
 [生产镜像](../../api/Dockerfile)和[本地开发镜像](../local/api.Dockerfile)都由 Cargo 按 [API 清单](../../api/Cargo.toml)和[锁文件](../../api/Cargo.lock)获取 [chrono-app-runtime](https://github.com/ChronoAIProject/chrono-app-runtime/tree/52d947849e89f43cd702556e1184dd4afe92a28c)。首次构建没有缓存时，构建环境需要能访问这个公开 Git 提交。两种镜像均无需单独检出库仓或复制独立演示。升级依赖保留已有 MongoDB 和 Redis 绑定。
 
@@ -53,17 +53,15 @@
 
 ## 启用自动部署
 
-先完成上面的首次上线。在派生仓库配置以下项目，即可让开发者通过合并 PR 发布应用。
+Orbit 的生产发布未启用。仅当 `main` 也成为默认分支且另行配置正式目标时，原自动生产作业才具备触发条件。不要为开发或预发配置生产凭据。
 
-| GitHub 设置 | 填写内容 |
-| --- | --- |
-| Settings → Rules → Rulesets | 目标选默认分支，要求通过 PR 合入，必需状态检查选 GitHub Actions 的 `check`。先运行一次 PR 即可从列表选择这个检查。 |
-| Settings → Environments → production | Deployment branches and tags 只允许自己的默认分支。在此环境添加 `CHRONO_CD_API_KEY`。按[创建、限制和轮换部署凭据](credentials.zh.md)获取自己应用的部署 Key。 |
-| Settings → Secrets and variables → Actions → Variables | 新建仓库变量 `CD_PROJECT` 和 `CD_APP`。组织应用再添加 `CD_ORG`，值为自己的组织 UUID。变量必须和首次部署的目标一致。 |
+| 分支 | 环境 | 归属 | 身份服务 |
+| --- | --- | --- | --- |
+| `dev` | Dev | ChronoAI 的 orbit-dev | 预发 |
+| `release` | Staging | Orbit Staging 的 orbit-staging | 正式，独立账号 |
+| `main` | Production | 未定 | 禁止发布 |
 
-每个 PR 都会产生 `check`。它检查本次改动涉及的部分，以及工程工具的首次启动。启用 CD 后，默认分支改动涉及发布输入时，流程会验证两个服务和部署工具，再向 GHCR 发布两个镜像。生产作业从同一次运行下载创建规格，在部署锁内检查是否已有更新的发布提交，用当前 generation 条件更新镜像。GitHub 的 Deployments → production → View deployment 可打开已验收站点，运行 Summary 同时列出 URL 和版本。手动发布保留为首次创建和恢复的入口。
-
-这个仓库将默认分支 `dev` 部署到 ChronoAI 组织下的 `apps / chrono-app-starter`。模板生成的新仓库需要独立设置自己的变量、凭据和分支规则。[在线示例](https://chrono-app-starter-chronoai.apps.nyxid.ai/zh/) · [工作流](../../.github/workflows/publish.yml)
+在 Dev 先按[研发技能](../../.agents/skills/orbit-dev-iterate/SKILL.md)用数据调整业务。仅平台改动走 PR 和发布。先核对目标分支及 `check`，再核对合并树与落地检查。按上面的手动流程为 Dev 构建两个镜像。Staging 只在 release 合入同一受验文件树后复用 Dev 的镜像摘要。更新已有部署时，记录原镜像和代次，用目标应用自己的服务名构造仅含两个 image 的补丁，附当前代次 If-Match。不得沿用其他环境的组织或身份配置。核完代次、全部副本、路由和登录，再查实际业务结果。
 
 ## 更新与恢复
 

@@ -34,7 +34,7 @@ Open a PR from `feature/*` to an `integration/*` branch such as `integration/tea
 
 If your rules require `check` on branch creation, GitHub checks the commit before the first push can trigger a workflow. For GH013, check which result is missing and whether the remote branch exists. You can open a draft PR from `feature/*` into the development branch using the same commit. Verify that the tested tree matches the local tree and that the commit passed all required checks. Then create the integration branch at that commit. The draft can stay unmerged.
 
-After the first deployment, configure `CD_PROJECT`, `CD_APP` and, for an organization app, `CD_ORG` to match the existing destination. Set `CHRONO_CD_API_KEY` in the GitHub `production` environment. When release inputs change on the default branch, Actions publishes and verifies both images. Open **Deployments → production → View deployment** or find the verified URL, generation and revision in the run’s **Summary**. [Branch rules and scoped credential setup](../infra/chrono-cd/README.md#enable-continuous-deployment)
+Orbit maps `dev` to Dev and `release` to Staging. Verify the PR and landed revision, then update the respective target using pinned image digests. Follow the [iteration skill](../.agents/skills/orbit-dev-iterate/SKILL.md) for data changes. Production is disabled. The current default branch cannot deploy to production. See the [release procedure](../infra/chrono-cd/README.md#enable-continuous-deployment).
 
 ## Compare route latency over a time window
 

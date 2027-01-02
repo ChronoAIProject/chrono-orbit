@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh.md)
 
-GitHub Actions builds and pushes separate Linux amd64 web and API images from your repository. You can create the first deployment locally using your NyxID account. Configure a production environment to deploy later changes on merge. The API image includes the repository's `app.config.json`.
+GitHub Actions builds and pushes separate Linux amd64 web and API images from your repository. You can create the first deployment locally using your NyxID account. Deploy Dev and Staging by branch and digest. The API image includes the repository's `app.config.json`.
 
 The [production](../../api/Dockerfile) and [local development](../local/api.Dockerfile) builds resolve [chrono-app-runtime](https://github.com/ChronoAIProject/chrono-app-runtime/tree/52d947849e89f43cd702556e1184dd4afe92a28c) from the [API manifest](../../api/Cargo.toml) and [lockfile](../../api/Cargo.lock). On a cold build, Cargo needs access to the public Git revision. Both builds work without a separate library checkout or local copies of the examples. A dependency upgrade leaves existing MongoDB and Redis bindings in place.
 
@@ -53,17 +53,15 @@ Before merging changes to identity, concurrency or recovery, run `mise run app-d
 
 ## Enable continuous deployment
 
-Complete the first deployment, then configure these settings in your generated repository.
+Production is disabled. The existing production job requires `main` to be the default branch and a separately configured production destination. Keep production credentials out of development and staging.
 
-| GitHub setting | Value |
-| --- | --- |
-| Settings → Rules → Rulesets | Target the default branch. Require pull requests and the GitHub Actions status check `check`. Run one PR to make the check available in the picker. |
-| Settings → Environments → production | Restrict deployment branches/tags to your default branch. Add `CHRONO_CD_API_KEY` as an environment secret. [Create and scope the key](credentials.md) |
-| Settings → Secrets and variables → Actions → Variables | Add repository variables `CD_PROJECT` and `CD_APP`. Add `CD_ORG` for an organization app. Match the first deployment's destination. |
+| Branch | Environment | Owner and app | Identity |
+| --- | --- | --- | --- |
+| `dev` | Dev | ChronoAI, orbit-dev | Staging |
+| `release` | Staging | Orbit Staging, orbit-staging | Production issuer, dedicated accounts |
+| `main` | Production | Undecided | Deployment disabled |
 
-Every PR gets a `check` covering the affected components and harness setup. Changes to release inputs on the default branch run the application and deployment checks, then publish both images to GHCR. The production job reads the creation artifact from the same run, checks for newer releases under the deployment lock and updates against the current generation. **Deployments → production → View deployment** opens the verified site. The Summary includes its URL and version.
-
-The template repository deploys its default branch `dev` to the ChronoAI organization's `apps / chrono-app-starter`. Each new repository configures its own target, credentials and rules. [Live example](https://chrono-app-starter-chronoai.apps.nyxid.ai/en/) · [Release workflow](../../.github/workflows/publish.yml)
+Start with the [iteration skill](../../.agents/skills/orbit-dev-iterate/SKILL.md) for company data changes. For platform changes, verify the PR target and `check`, then confirm the merged tree and push checks. Use the manual flow above to build both Dev images. Promote the exact digests only after release contains the same verified tree. Save the previous generation and digests, then patch only the two images with target-specific service names and the current If-Match generation. Keep each target's identity settings intact. Verify the generation, pods, route, login and actual business outcome.
 
 ## Updates and recovery
 

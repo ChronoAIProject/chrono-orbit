@@ -34,7 +34,7 @@
 
 如果仓库要求建分支时已有 `check`，GitHub 会在首次推送触发工作流之前检查所选提交。若收到 GH013，先核对缺少的检查和远端分支是否已创建。可从 `feature/*` 向开发分支提交同一提交的草稿 PR。确认受检树与本地树相同且该提交通过所有必需检查后，再从该提交创建集成分支。无需合并送检草稿。
 
-首次部署完成后，设置 `CD_PROJECT`、`CD_APP`，组织应用再设置 `CD_ORG`，与已有部署目标保持一致。在 GitHub 的 `production` 环境设置 `CHRONO_CD_API_KEY`。默认分支的发布输入有改动时，Actions 会发布并验证两个镜像。通过 **Deployments → production → View deployment** 打开站点，或在该次运行的 **Summary** 查看已验证的网站 URL、generation 和 revision。[分支规则和部署凭据配置](../infra/chrono-cd/README.zh.md#启用自动部署)
+Orbit 将 `dev` 用于 Dev，`release` 用于 Staging。两者先验收 PR 和落地提交，再用固定版本的镜像摘要更新各自的目标。业务数据调整走[本地研发技能](../.agents/skills/orbit-dev-iterate/SKILL.md)。生产目标未启用，仓库默认分支不能触发生产部署。详见[发布流程](../infra/chrono-cd/README.zh.md#启用自动部署)。
 
 ## 按时间窗口比较路由耗时
 

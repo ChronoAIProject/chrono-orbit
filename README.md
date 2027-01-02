@@ -75,7 +75,7 @@ New pages inherit the active palette, text color and font. Use the same CSS vari
 2. In the successful run's **Summary**, follow the commands to sign in, download the manifests and create the app. Private GHCR packages require pull access.
 3. Open the `url` in the response. Check the status command in the Summary for `phase: ready`, ready service replicas and a serving route.
 
-To deploy on merge, configure your repository's default branch, destination variables and production credential. Actions checks the app, publishes both images and verifies the running image digests before reporting the deployment URL. [Deployment, updates and rollback](infra/chrono-cd/README.md) · [Production credential setup](infra/chrono-cd/credentials.md)
+Use [orbit-dev-iterate](.agents/skills/orbit-dev-iterate/SKILL.md) to try company changes as data on Dev first. For a confirmed platform gap, develop and test a reusable capability locally, deploy it to Dev and repeat the original scenario. See [deployment and recovery](docs/deployment.md).
 
 ## Extend the portal
 

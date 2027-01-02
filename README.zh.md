@@ -65,7 +65,7 @@ TruReturing Live 提供三种场景风格。**星穹**（`holo`）在螺旋星�
 2. 打开该次运行的 **Summary**，按其中的命令登录 NyxID、下载规格并创建应用。私有 GHCR 包还需授予镜像拉取权限。
 3. 在响应的 `url` 打开站点，用 Summary 的状态命令确认 `phase` 为 `ready`。以后发布同一个目标时，使用 Summary 中更新两个镜像的命令。[完整部署步骤、私有镜像与回退](infra/chrono-cd/README.zh.md)
 
-已启用连续部署的仓库只需合并 PR。默认分支检查通过后，Actions 会构建并推送两个镜像，使用该仓库的生产部署凭据更新应用，核对线上就绪副本与镜像摘要。模板示例站使用这条流程。[在下游仓库启用 CI/CD](infra/chrono-cd/README.zh.md#启用自动部署)
+调整公司业务时先用 [orbit-dev-iterate](.agents/skills/orbit-dev-iterate/SKILL.md) 在云端 Dev 发布和验证数据。只有确认通用能力缺口才另开平台研发，先在本地调通，发布到 Dev 后回到原公司验证。见[发布与恢复](docs/deployment.zh.md)。
 
 ## 登录与服务注册
 
