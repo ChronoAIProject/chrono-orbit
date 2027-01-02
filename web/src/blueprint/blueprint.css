@@ -539,6 +539,8 @@
   .bp-studio .desk-bars button:not(.primary-button) { gap:6px; }
   .desk-bars button span { grid-column:1/-1; grid-row:2; }
   .desk-bars button em { grid-column:2; grid-row:1; }
+  .desk-bars button > i { grid-column:1; grid-row:3; }
+  .desk-bars button strong { grid-column:2; grid-row:3; }
   .desk-bars button :is(strong,em,time) { white-space:normal; overflow-wrap:anywhere; }
 }
 .desk-recent-gaps { margin:10px 0; padding:10px 12px; background:#fff8eb; color:#754906; border-radius:8px; }
