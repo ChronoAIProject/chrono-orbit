@@ -338,6 +338,68 @@
             "fieldType": {
               "kind": "text"
             }
+          },
+          {
+            "key": "slot_ref",
+            "label": "对应排期",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "plan_slot"
+            }
+          },
+          {
+            "key": "origin_at",
+            "label": "渠道回执的发布时间",
+            "required": false,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "post_kind",
+            "label": "实际发布类型",
+            "required": false,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "original",
+                "quote"
+              ]
+            }
+          },
+          {
+            "key": "funding",
+            "label": "推广核查",
+            "required": false,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "natural",
+                "paid",
+                "unknown"
+              ]
+            }
+          },
+          {
+            "key": "read_unit",
+            "label": "计量口径",
+            "required": false,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "organic",
+                "public"
+              ]
+            }
+          },
+          {
+            "key": "organic_count",
+            "label": "自然曝光次数",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
           }
         ],
         "initial": "logged",
@@ -1219,6 +1281,66 @@
             "fieldType": {
               "kind": "reference",
               "object": "source_entry"
+            }
+          },
+          {
+            "key": "registered_at",
+            "label": "预登记时间",
+            "required": false,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "expires_at",
+            "label": "稿件有效至",
+            "required": false,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "planned_kind",
+            "label": "预登记发布类型",
+            "required": false,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "original",
+                "quote"
+              ]
+            }
+          },
+          {
+            "key": "series",
+            "label": "栏目",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "opening",
+            "label": "开头方式",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "format",
+            "label": "内容形式",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "cta",
+            "label": "引导行动",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
             }
           }
         ],
@@ -2546,10 +2668,16 @@
           "reach_count",
           "save_count",
           "reply_count",
-          "quote_count"
+          "quote_count",
+          "slot_ref",
+          "origin_at",
+          "post_kind",
+          "funding",
+          "read_unit",
+          "organic_count"
         ],
         "countByState": true,
-        "openUi": "{\"layout\":\"root = Card([Heading(\\\"source_id\\\"), Badge(\\\"kind\\\"), Badge(\\\"revision_tag\\\"), Badge(\\\"coverage\\\"), Paragraph(\\\"origin_ref\\\"), Paragraph(\\\"source_stamp\\\"), Badge(\\\"observed_at\\\"), Badge(\\\"valid_until\\\"), Paragraph(\\\"sample_value\\\"), Paragraph(\\\"metrics\\\"), Paragraph(\\\"qualifiers\\\"), Paragraph(\\\"prior_read\\\"), Paragraph(\\\"record_key\\\"), Metric(\\\"reach_count\\\"), Metric(\\\"save_count\\\"), Metric(\\\"reply_count\\\"), Metric(\\\"quote_count\\\")])\",\"captions\":{\"states\":{\"logged\":\"已登记\",\"checked\":\"已人工核对\",\"stale\":\"待重新核对\",\"kept\":\"保留为历史证据\"},\"transitions\":{\"check\":\"核对原件\",\"flag\":\"标记待核\",\"invalidate\":\"发现过期或冲突\",\"retain\":\"保留本次记录\"},\"options\":{\"kind\":{\"owned\":\"自有内容\",\"peer\":\"同行内容\",\"discussion\":\"讨论\",\"reply\":\"回复\",\"quote\":\"引用\",\"repost\":\"转发\",\"contributor\":\"贡献者\",\"promotion\":\"推广\",\"observation\":\"观察读数\",\"channel_intent\":\"渠道意图记录\",\"channel_observation\":\"渠道观察记录\",\"customer_feedback\":\"读者反馈\"},\"coverage\":{\"complete\":\"完整\",\"partial\":\"部分\",\"truncated\":\"截断\",\"missing\":\"缺失\",\"late\":\"迟到\",\"expired\":\"过期\",\"unconfirmed\":\"待核\"}},\"edges\":{}},\"rates\":[{\"label\":\"每千次曝光的收藏数\",\"numerator\":\"save_count\",\"denominator\":\"reach_count\",\"scale\":1000,\"digits\":2},{\"label\":\"每千次曝光的回复数\",\"numerator\":\"reply_count\",\"denominator\":\"reach_count\",\"scale\":1000,\"digits\":2}],\"latest\":{\"label\":\"自有内容 · 公开读数合计（部分样本）\",\"by\":\"source_id\",\"at\":\"observed_at\",\"states\":[\"logged\",\"checked\"],\"where\":{\"kind\":[\"owned\"]}}}"
+        "openUi": "{\"layout\":\"root = Card([Heading(\\\"source_id\\\"), Badge(\\\"kind\\\"), Badge(\\\"revision_tag\\\"), Badge(\\\"coverage\\\"), Paragraph(\\\"origin_ref\\\"), Paragraph(\\\"source_stamp\\\"), Badge(\\\"observed_at\\\"), Badge(\\\"valid_until\\\"), Paragraph(\\\"sample_value\\\"), Paragraph(\\\"metrics\\\"), Paragraph(\\\"qualifiers\\\"), Paragraph(\\\"prior_read\\\"), Paragraph(\\\"record_key\\\"), Metric(\\\"reach_count\\\"), Metric(\\\"save_count\\\"), Metric(\\\"reply_count\\\"), Metric(\\\"quote_count\\\"), Paragraph(\\\"slot_ref\\\"), Badge(\\\"origin_at\\\"), Badge(\\\"post_kind\\\"), Badge(\\\"funding\\\"), Badge(\\\"read_unit\\\"), Metric(\\\"organic_count\\\")])\",\"captions\":{\"states\":{\"logged\":\"已登记\",\"checked\":\"已人工核对\",\"stale\":\"待重新核对\",\"kept\":\"保留为历史证据\"},\"transitions\":{\"check\":\"核对原件\",\"flag\":\"标记待核\",\"invalidate\":\"发现过期或冲突\",\"retain\":\"保留本次记录\"},\"options\":{\"kind\":{\"owned\":\"自有内容\",\"peer\":\"同行内容\",\"discussion\":\"讨论\",\"reply\":\"回复\",\"quote\":\"引用\",\"repost\":\"转发\",\"contributor\":\"贡献者\",\"promotion\":\"推广\",\"observation\":\"观察读数\",\"channel_intent\":\"渠道意图记录\",\"channel_observation\":\"渠道观察记录\",\"customer_feedback\":\"读者反馈\"},\"coverage\":{\"complete\":\"完整\",\"partial\":\"部分\",\"truncated\":\"截断\",\"missing\":\"缺失\",\"late\":\"迟到\",\"expired\":\"过期\",\"unconfirmed\":\"待核\"},\"post_kind\":{\"original\":\"原创\",\"quote\":\"引用\"},\"funding\":{\"natural\":\"确认无推广\",\"paid\":\"有推广\",\"unknown\":\"尚未核实\"},\"read_unit\":{\"organic\":\"自然曝光次数\",\"public\":\"公开曝光次数\"}},\"edges\":{}},\"rates\":[{\"label\":\"每千次曝光的收藏数\",\"numerator\":\"save_count\",\"denominator\":\"reach_count\",\"scale\":1000,\"digits\":2},{\"label\":\"每千次曝光的回复数\",\"numerator\":\"reply_count\",\"denominator\":\"reach_count\",\"scale\":1000,\"digits\":2}],\"latest\":{\"label\":\"自有内容 · 公开读数合计（部分样本）\",\"by\":\"source_id\",\"at\":\"observed_at\",\"states\":[\"logged\",\"checked\"],\"where\":{\"kind\":[\"owned\"]}}}"
       },
       {
         "key": "evidence_sets",
@@ -2614,10 +2742,17 @@
           "observed_at",
           "measurement",
           "revision_tag",
-          "record_key"
+          "record_key",
+          "registered_at",
+          "expires_at",
+          "planned_kind",
+          "series",
+          "opening",
+          "format",
+          "cta"
         ],
         "countByState": true,
-        "openUi": "{\"layout\":\"root = Card([Heading(\\\"slot_label\\\"), Badge(\\\"kind\\\"), Badge(\\\"window_start\\\"), Badge(\\\"window_end\\\"), Paragraph(\\\"case_ref\\\"), Paragraph(\\\"previous_slot\\\"), Paragraph(\\\"experiment\\\"), Badge(\\\"pair_ref\\\"), Badge(\\\"arm\\\"), Paragraph(\\\"timing_rule\\\"), Paragraph(\\\"bias_note\\\"), Badge(\\\"observed_at\\\"), Paragraph(\\\"measurement\\\"), Badge(\\\"revision_tag\\\"), Paragraph(\\\"record_key\\\")])\",\"captions\":{\"states\":{\"proposed\":\"拟定时段\",\"recorded\":\"已记入本机排期\",\"observed\":\"已关联观察\",\"missed\":\"错过观察\",\"withdrawn\":\"已撤下本安排\"},\"transitions\":{\"record_slot\":\"登记排期\",\"cancel_plan\":\"撤下拟议时段\",\"record_observation\":\"关联现有读数\",\"mark_missed\":\"标记错过\",\"withdraw_slot\":\"撤下已登记时段\"},\"options\":{\"kind\":{\"proposal\":\"拟发时段\",\"routine\":\"固定栏目\",\"trial\":\"实验空位\",\"exploration\":\"探索时段\"}},\"edges\":{}},\"timeline\":[{\"at\":\"window_start\",\"item\":\"case_ref\"},{\"at\":\"window_end\"},{\"at\":\"observed_at\",\"item\":\"measurement\"}],\"matrix\":{\"label\":\"时段对照 · 仅供复查，16:30 独立探索\",\"group\":\"experiment\",\"row\":\"pair_ref\",\"column\":\"arm\",\"levels\":[\"09:30\",\"22:00\"],\"at\":\"window_start\",\"observed\":\"observed_at\",\"note\":\"bias_note\",\"where\":{\"kind\":[\"trial\"]}}}"
+        "openUi": "{\"layout\":\"root = Card([Heading(\\\"slot_label\\\"), Badge(\\\"kind\\\"), Badge(\\\"window_start\\\"), Badge(\\\"window_end\\\"), Paragraph(\\\"case_ref\\\"), Paragraph(\\\"previous_slot\\\"), Paragraph(\\\"experiment\\\"), Badge(\\\"pair_ref\\\"), Badge(\\\"arm\\\"), Paragraph(\\\"timing_rule\\\"), Paragraph(\\\"bias_note\\\"), Badge(\\\"observed_at\\\"), Paragraph(\\\"measurement\\\"), Badge(\\\"revision_tag\\\"), Paragraph(\\\"record_key\\\"), Badge(\\\"registered_at\\\"), Badge(\\\"expires_at\\\"), Badge(\\\"planned_kind\\\"), Paragraph(\\\"series\\\"), Paragraph(\\\"opening\\\"), Paragraph(\\\"format\\\"), Paragraph(\\\"cta\\\")])\",\"captions\":{\"states\":{\"proposed\":\"拟定时段\",\"recorded\":\"已记入本机排期\",\"observed\":\"已关联观察\",\"missed\":\"错过观察\",\"withdrawn\":\"已撤下本安排\"},\"transitions\":{\"record_slot\":\"登记排期\",\"cancel_plan\":\"撤下拟议时段\",\"record_observation\":\"关联现有读数\",\"mark_missed\":\"标记错过\",\"withdraw_slot\":\"撤下已登记时段\"},\"options\":{\"kind\":{\"proposal\":\"拟发时段\",\"routine\":\"固定栏目\",\"trial\":\"实验空位\",\"exploration\":\"探索时段\"},\"planned_kind\":{\"original\":\"原创\",\"quote\":\"引用\"}},\"edges\":{}},\"timeline\":[{\"at\":\"window_start\",\"item\":\"case_ref\"},{\"at\":\"window_end\"},{\"at\":\"observed_at\",\"item\":\"measurement\"}],\"matrix\":{\"label\":\"时段对照 · 仅供复查，16:30 独立探索\",\"group\":\"experiment\",\"row\":\"pair_ref\",\"column\":\"arm\",\"levels\":[\"09:30\",\"22:00\"],\"at\":\"window_start\",\"observed\":\"observed_at\",\"note\":\"bias_note\",\"where\":{\"kind\":[\"trial\"]},\"pairs\":{\"source\":\"source_entries\",\"link\":\"slot_ref\",\"identity\":\"source_id\",\"start\":\"origin_at\",\"sample\":\"observed_at\",\"value\":\"organic_count\",\"unit\":\"read_unit\",\"unitValue\":\"organic\",\"stratum\":\"planned_kind\",\"category\":\"post_kind\",\"match\":[\"series\",\"opening\",\"format\",\"cta\"],\"from\":\"registered_at\",\"until\":\"expires_at\",\"minuteOfDay\":[570,1320],\"states\":[\"checked\"],\"planStates\":[\"recorded\",\"observed\"],\"where\":{\"kind\":[\"observation\"],\"coverage\":[\"complete\"],\"funding\":[\"natural\"]},\"excludeAny\":{\"funding\":[\"paid\"]},\"ageMinutes\":1440,\"toleranceMinutes\":60,\"startToleranceMinutes\":30,\"daysApart\":7,\"offsetMinutes\":480,\"minPairs\":6,\"liftBps\":1500,\"alphaBps\":500,\"digits\":1}}}"
       },
       {
         "key": "learning_notes",

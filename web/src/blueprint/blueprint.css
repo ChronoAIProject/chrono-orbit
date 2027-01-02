@@ -502,6 +502,28 @@
 .desk-matrix { container-type:inline-size; overflow-wrap:anywhere; margin-bottom:16px; }
 .desk-matrix h3,.desk-matrix b { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px; }
 .desk-matrix small { color:var(--muted); font-size:12px; }
+.desk-pairs { padding:16px; margin:14px 0 6px; background:var(--wash); border-radius:12px; border:1px solid var(--line); font-size:14px; }
+.desk-pair-heading,.desk-pair-heading :is(strong,label),.desk-pairs>small,.desk-pairs>p,.desk-pair-batch>div {
+  display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px;
+}
+.desk-pair-heading,.desk-pair-batch>div { justify-content:space-between; }
+.desk-pair-heading label { font-size:14px; color:var(--text-accent); font-weight:600; }
+.desk-pair-heading meter { max-width:100%; }
+.desk-pairs>small { margin-top:6px; }
+.desk-pairs>small i { height:3px; width:3px; border-radius:50%; background:currentColor; }
+.desk-pairs summary { cursor:pointer; font-weight:500; font-size:13px; }
+.desk-pairs details { margin-top:12px; }
+.desk-pair-batch { border-top:1px solid var(--line); margin-top:12px; padding-top:10px; font-variant-numeric:tabular-nums; }
+.desk-pair-batch>div { margin:6px 0; }
+.desk-pair-batch .desk-pair-bar { border-radius:6px; overflow:hidden; gap:0; height:8px; }
+.desk-pair-bar i { background:var(--accent); height:100%; }
+.desk-pair-bar i:nth-child(2) { background:var(--line); }
+.desk-pair-bar i:last-child { background:#aa7627; }
+.desk-matrix .desk-pair-reason { display:block; line-height:1.45; }
+.desk-pair-reason svg { vertical-align:-2px; }
+.desk-pair-side { display:grid; grid-template-rows:1fr; min-width:0; gap:4px; }
+.desk-pair-side>button:first-child { width:100%; }
+.bp-studio .desk-matrix-line button.desk-pair-ref { display:flex; flex-wrap:wrap; gap:3px; padding:4px 0; min-height:26px; border:0; background:none; font-size:12px; color:var(--text-accent); }
 .desk-matrix-line { display:grid; grid-template-columns:minmax(90px,18%) 1fr; gap:10px; border-bottom:1px solid var(--line); padding:10px 0; }
 .desk-matrix-line>div:last-child { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr)); gap:10px; min-width:0; }
 .bp-studio .desk-matrix-line :is(button,span) { display:grid; align-content:start; align-items:start; justify-content:stretch; text-align:start; border:1px solid var(--line); border-radius:9px; background:var(--wash); padding:10px 14px; font-size:13px; white-space:normal; min-width:0; gap:5px; }

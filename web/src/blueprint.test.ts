@@ -7,6 +7,165 @@ import { sameHandoff } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
 import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers, transitionTargets, deliveryViews, unchangedRecord, viewPresentation, timelinePoints, displayRate, comparedSource, latestRates, matrixRows } from './blueprint/client.ts'
 
+import { pairedResults } from './blueprint/pairing.ts'
+
+// Two inspection shifts. Dates cross midnight in UTC but the local days are seven days apart.
+function inspection(changes:Record<string,unknown>={},count=6) {
+  const pairs={source:'samples',link:'visit',identity:'serial',start:'began',sample:'read',value:'units',
+    unit:'unit',unitValue:'items',stratum:'class',category:'kind',match:['tool','size'],
+    from:'registered',until:'expires',minuteOfDay:[30,1200],states:['ok'],planStates:['saved'],
+    where:{quality:['clean'],coverage:['full']},excludeAny:{quality:['tainted']},ageMinutes:1440,toleranceMinutes:60,
+    startToleranceMinutes:30,daysApart:7,offsetMinutes:480,minPairs:6,liftBps:1500,alphaBps:500,digits:2,...changes}
+  const matrix={label:'Test',group:'batch',row:'row',column:'shift',levels:['a','b'],at:'due',where:{},pairs}
+  const fields=(keys:string[],kind:'text'|'dateTime'):Field[]=>keys.map(key=>({key,label:key,required:false,fieldType:{kind}}))
+  const choice=(key:string,...options:string[]):Field=>({key,label:key,required:false,fieldType:{kind:'choice',options}})
+  const object=(key:string,fields:Field[],state:string)=>({key,label:key,fields,initial:state,states:[{key:state,terminal:false},
+    {key:'new',terminal:false}],transitions:[]})
+  const objects=[
+    object('plan',[...fields(['batch','row','shift','tool','size'],'text'),...fields(['due','registered','expires'],'dateTime'),choice('class','x','y')],'saved'),
+    object('sample',[...fields(['serial','units','base'],'text'),...fields(['began','read'],'dateTime'),
+      choice('kind','x','y'),choice('quality','clean','tainted','unknown'),choice('coverage','full','partial'),
+      choice('unit','items','kg'),{key:'visit',label:'Visit',required:true,fieldType:{kind:'reference',object:'plan'}}],'ok')]
+  const views=objects.map((o,i)=>{
+    const columns=o.fields.map(f=>f.key)
+    const layout='root=Card(['+columns.map(k=>'Paragraph("'+k+'")').join(',')+'])'
+    return {key:i?'samples':'plans',object:o.key,columns,countByState:false,
+      openUi:JSON.stringify({layout,captions:{},matrix:i?undefined:matrix})}
+  })
+  const day=86400000, first=Date.parse('2026-12-01T00:30:00+08:00')
+  const iso=(ms:number)=>new Date(ms).toISOString()
+  const instances:Workspace['instances']=[]
+  function add(id:string,values:Record<string,unknown>,i:number) {
+    instances.push({id,record:{values,object:objects[i].key,links:[]},state:objects[i].initial,version:7,history:[]})
+  }
+  for(let n=0;n<count;n++) for(const shift of ['a','b']) {
+    const id=shift+n, at=first+n*day+(shift==='b'?7*day+1170*60000:0)
+    add(id,{batch:'batch',row:String(n),shift,due:iso(at),registered:iso(at-day),expires:iso(at+day),class:'x',tool:'T',size:'S'},0)
+    add('s'+id,{serial:'ref-'+id,visit:id,began:iso(at),read:iso(at+day),quality:'clean',coverage:'full',kind:'x',
+      unit:'items',units:shift==='a'?'100':'85',base:'100'},1)
+  }
+  const data={versions:[{revision:7,draft:6,definition:{objects,views,edges:[]}}],published:7,instances,
+    workflows:{versions:[],runs:[]}} as unknown as Workspace
+  const row=(id:string)=>instances.find(i=>i.id===id)!
+  const change=(id:string,patch:Record<string,unknown>)=>Object.assign(row(id).record.values,patch)
+  const copy=(id:string,patch:Record<string,unknown>)=>add('extra'+id,{...row(id).record.values,...patch},1)
+  function calculate(now=first+40*day) {
+    data.views=views.map(v=>({key:v.key,counts:{},rows:instances.filter(i=>i.record.object===v.object)
+      .map(i=>({id:i.id,state:i.state,values:i.record.values}))}))
+    const all=studioViews(data,'reader'),contexts=studioRecords(data,all)
+    return pairedResults(all[0],contexts,now)
+  }
+  return {row,change,copy,calculate,views,first,iso,day}
+}
+
+test('two-sided sign test and exact median thresholds never use rounded inputs',()=>{
+  const good=inspection().calculate()!
+  assert.deepEqual(good.groups[0],{group:'batch',stratum:'x',wins:[6,0],ties:0,needed:0,median:['100.00','85.00'],
+    gap:'15.00',p:'0.03125',candidate:0,decision:'replicate'})
+  assert.deepEqual(good.lines[1].selected,['sa1','sb1'])
+  assert.equal(inspection({},5).calculate()!.groups[0].needed,1)
+  assert.equal(inspection({minPairs:5},5).calculate()!.groups[0].decision,'inconclusive')
+  assert.equal(inspection({liftBps:1501}).calculate()!.groups[0].decision,'inconclusive')
+  assert.equal(inspection({alphaBps:312}).calculate()!.groups[0].decision,'inconclusive')
+  assert.equal(inspection({alphaBps:313}).calculate()!.groups[0].decision,'replicate')
+  const swapped=inspection({denominator:'base'})
+  for(let n=0;n<6;n++) swapped.change('sa'+n,{units:'7',base:'10'})
+  assert.equal(swapped.calculate()!.groups[0].candidate,1)
+  const near=inspection()
+  for(let n=0;n<6;n++) {
+    near.change('sa'+n,{units:'100000000000000000'})
+    near.change('sb'+n,{units:'85000000000000001'})
+  }
+  assert.equal(near.calculate()!.groups[0].gap,'15.00')
+  assert.equal(near.calculate()!.groups[0].candidate,null)
+})
+
+test('ties are real observations, missing is not zero and strata never pool',()=>{
+  const f=inspection({},3)
+  for(const id of ['sa0','sb0'])f.change(id,{units:'0'})
+  for(const id of ['a1','b1']){f.change(id,{class:'y'});f.change('s'+id,{kind:'y'})}
+  f.change('sa2',{units:undefined})
+  const result=f.calculate()!
+  assert.equal(result.lines[2].reason,'value')
+  assert.deepEqual(result.groups.map(g=>[g.stratum,g.wins,g.ties,g.needed,g.p,g.gap]),
+    [['x',[0,0],1,6,null,'0.00'],['y',[1,0],0,5,'1.00000','15.00']])
+  const no=inspection({denominator:'base'},1)
+  no.change('sb0',{base:'0'})
+  assert.equal(no.calculate()!.lines[0].reason,'zero')
+  assert.equal(no.calculate()!.groups.length,0)
+})
+
+test('the closest reading is chosen before quality checks and ties remain unresolved',()=>{
+  const f=inspection({},1)
+  f.copy('sa0',{read:f.iso(f.first+f.day-60000),units:'999'})
+  assert.equal(f.calculate()!.lines[0].selected[0],'sa0')
+  f.change('sa0',{quality:'unknown'})
+  assert.equal(f.calculate()!.lines[0].reason,'scope')
+  f.change('sa0',{read:f.iso(f.first+f.day+60000)})
+  assert.equal(f.calculate()!.lines[0].reason,'tie')
+  f.change('sa0',{quality:'tainted',read:f.iso(f.first+3*f.day)})
+  assert.equal(f.calculate()!.lines[0].reason,'disqualified')
+  f.change('sa0',{visit:undefined})
+  assert.equal(f.calculate()!.lines[0].reason,'disqualified')
+})
+
+test('replay at the maturity boundary, time tolerance, wrong unit, source, scope and missing references',()=>{
+  const f=inspection({},1)
+  const end=f.first+8*f.day+1230*60000
+  assert.equal(f.calculate(end-1)!.lines[0].reason,'maturing')
+  assert.equal(f.calculate(end)!.lines[0].gap,'15.00')
+  f.change('sa0',{read:f.iso(f.first+f.day-3600000)})
+  assert.equal(f.calculate()!.lines[0].gap,'15.00')
+  f.change('sa0',{read:f.iso(f.first+f.day-3600001)})
+  assert.equal(f.calculate()!.lines[0].reason,'window')
+  for(const [id,patch,reason] of [
+    ['sa0',{visit:undefined},'receipt'],['sa0',{serial:'ref-b0'},'identity'],['sa0',{began:f.iso(f.first-1800001)},'start'],
+    ['sa0',{began:'2026-12-01'},'time'],['sa0',{coverage:'partial'},'scope'],['sa0',{unit:'kg'},'unit'],
+    ['sa0',{kind:'y'},'match'],['sa0',{units:'1.0'},'value'],['b0',{size:'M'},'match'],['a0',{registered:f.iso(f.first+1)},'start']
+  ] as const) {
+    const g=inspection({},1)
+    g.change(id,patch)
+    assert.equal(g.calculate()!.lines[0].reason,reason,JSON.stringify(patch))
+  }
+  const stale=inspection()
+  stale.row('a0').state='new'
+  assert.equal(stale.calculate()!.lines[0].reason,'plan')
+  stale.row('sa0').version=6
+  assert.equal(stale.calculate(),null)
+})
+
+test('pair bindings reject hidden fields, self references, scripts, wrong types and invalid limits',()=>{
+  for(const patch of [{source:'plans'},{link:'units'},{unitValue:'unknown'},{planStates:[]},{states:['bad']},
+    {match:['size','size']},{match:[]},{value:'serial'},{denominator:'units'},{sample:'began'},{ageMinutes:0},
+    {toleranceMinutes:1441},{offsetMinutes:-999},{minuteOfDay:[-1,30]},{minPairs:0},{alphaBps:0},
+    {liftBps:10001},{digits:1.5},{compute:'x()'},{where:{quality:['bad']}},{excludeAny:{coverage:['full']}}])
+    assert.equal(inspection(patch).calculate(),null,JSON.stringify(patch))
+  const f=inspection()
+  f.views[1].columns=f.views[1].columns.filter(k=>k!=='units')
+  assert.equal(f.calculate(),null)
+})
+
+test('window audit keeps both sides and recomputes the same inputs under a different clock',()=>{
+  const f=inspection({},1)
+  const target=f.first+f.day
+  f.change('sa0',{read:f.iso(target+3600001)})
+  const late=f.calculate()!.lines[0]
+  assert.deepEqual(late.evidence[0],{target,at:target+3600001,id:'sa0',reason:'window'})
+  assert.equal(late.evidence[1].score,'85.00')
+  assert.deepEqual(late.selected,[])
+  const wider=inspection({toleranceMinutes:61},1)
+  wider.change('sa0',{read:f.iso(target+3600001)})
+  assert.equal(wider.calculate()!.groups.length,1)
+  assert.equal(f.calculate()!.groups.length,0)
+  const earlier=wider.calculate(f.first+5*f.day)!.lines[0]
+  assert.equal(earlier.reason,'receipt')
+  assert.equal(earlier.evidence[1].id,undefined)
+  assert.equal(inspection({offsetMinutes:0,minuteOfDay:undefined},1).calculate()!.lines[0].reason,'days')
+  const conflict=inspection({},1)
+  conflict.copy('sa0',{serial:'other'})
+  assert.equal(conflict.calculate()!.lines[0].reason,'identity')
+})
+
 function matrixFixture(changes:Record<string,unknown>={}) {
   const base=listView().object
   const fields:Field[]=[...base.fields,

@@ -17,6 +17,7 @@ import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, A
 import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord, timelinePoints, displayRate, comparedSource, latestRates } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field, ListRow } from './client'
 import { sameHandoff, matrixRows } from './client'
+import { pairedResults } from './pairing'
 
 type Props = {
   data: Workspace; subject: string; published?: Version; companyHref: string
@@ -504,8 +505,60 @@ function RecordRates({view,values,t}:{view:StudioView;values:Record<string,unkno
 
 type RecordSummaryProps={view:StudioView; t:Labels; locate:(id:string)=>void}
 
-function RecordMatrix({view,t,locate}:RecordSummaryProps) {
+type PairReport=NonNullable<ReturnType<typeof pairedResults>>
+function PairSummary({result,view,t,at}:{result:PairReport; view:StudioView; t:Labels; at:number}) {
+  const {spec:s,lines,groups}=result
+  const used=lines.filter(l=>!l.reason).length
+  const levels=view.matrix!.levels
+  const scope=[...s.where].map(([key,allowed])=>{
+    const f=s.source.columns.find(f=>f.key===key)!
+    return f.label+' · '+allowed.map(v=>displayValue(s.source,f,v)).join(' / ')
+  })
+  const veto=[...s.exclude].map(([key,options])=>{
+    const f=s.source.columns.find(f=>f.key===key)!
+    return options.map(v=>displayValue(s.source,f,v)).join(' / ')
+  })
+  return <div className="desk-pairs">
+    <div className="desk-pair-heading">
+      <strong><GitCompareArrows size={18}/>{s.value.label}{s.denominator && ' ÷ '+s.denominator.label}</strong>
+      <label><meter min={0} max={Math.max(1,lines.length)} value={used}/>{t.pairIncluded} {used} / {lines.length}</label>
+    </div>
+    <small><Timer size={14}/> {s.age%60===0?s.age/60+' h':s.age+' min'} ± {s.tolerance} min
+      <i/> {t.pairInterval} {s.days} {t.pairDays} <i/> {t.pairMinimum} {s.min}</small>
+    {!used && <p><CircleDashed size={16}/>{t.pairEmpty}</p>}
+    {groups.map(g=><div className="desk-pair-batch" key={JSON.stringify([g.group,g.stratum])}>
+      <div><strong>{g.group} · {displayValue(view,s.stratum,g.stratum)}</strong>
+        {g.needed ? <b>{t.pairNeed} {g.needed}</b> : <b>{g.candidate===null ? t.pairUnsure : t.pairRepeat+' '+levels[g.candidate]}</b>}
+      </div>
+      <div className="desk-pair-bar" aria-hidden="true">
+        {[g.wins[0],g.ties,g.wins[1]].map((n,i)=><i key={i} style={{flex:n}}/>)}
+      </div>
+      <div>{levels[0]} · {t.pairWins} {g.wins[0]}<span>{t.pairTies} {g.ties}</span>{levels[1]} · {t.pairWins} {g.wins[1]}</div>
+      <div>{t.pairMedians} {g.median.join(' / ')}<span>{t.pairGap} {g.gap}%</span>
+        <span>{t.pairSign} {g.p===null?'—':g.p==='0.00000'?'p < 0.00001':'p = '+g.p}</span></div>
+    </div>)}
+    <details>
+      <summary>{t.pairRules} · v{view.version}</summary>
+      <p>{displayValue(s.source,s.unit,s.unitValue)} · {scope.join(' · ')} · {s.states.map(k=>s.source.captions?.states.get(k)??k).join(' / ')}</p>
+      {veto.length>0 && <p>{t.pairVeto} · {veto.join(' / ')}</p>}
+      <p>{t.pairHeld} · {[s.stratum.label,...s.match.map(k=>view.columns.find(f=>f.key===k)!.label)].join(' · ')}</p>
+      <p>{t.pairClock} ± {s.startTolerance} min · UTC {s.offset>=0?'+':''}{s.offset/60} h · |{t.pairGap}| ≥ {s.lift/100}% · p ≤ {s.alpha/10000}</p>
+      <p>{t.pairExplanation}</p>
+      <small>{t.pairAsOf} <time>{new Date(at).toISOString()}</time></small>
+    </details>
+  </div>
+}
+
+function RecordMatrix({view,t,locate,records,open}:RecordSummaryProps & {
+  records:ReturnType<typeof studioRecords>; open:(view:StudioView,id:string)=>void
+}) {
   const spec=view.matrix
+  const analysis=useMemo(()=>{
+    if (view.matrix?.pairs===undefined) return
+    const at=Date.now()
+    const result=pairedResults(view,records,at)
+    return result && studioLayout(result.spec.source)!==null ? {result,at} : null
+  },[records,view])
   if (!spec || !view.rows.length) return null
   const readings=view.rows.flatMap(r=>r.values && !r.origin ? [{id:r.id,state:r.state,values:r.values}] : [])
   const grid=readings.length===view.rows.length && matrixRows(spec,readings)
@@ -518,12 +571,22 @@ function RecordMatrix({view,t,locate}:RecordSummaryProps) {
       {!!grid.outside && <>　{t.totalOutside} · {grid.outside}</>}
       {!!grid.unmatched && <>　{t.matrixUnmatched} · {grid.unmatched}</>}
     </small>
-    {grid.lines.map(({group,name,cells})=><div className="desk-matrix-line" key={JSON.stringify([group,name])}>
-      <div><small>{group}</small><b>{name}</b></div>
+    {analysis===null ? <p role="status">{t.pairInvalid}</p> : analysis &&
+      <PairSummary result={analysis.result} view={view} t={t} at={analysis.at}/>}
+    {grid.lines.map(({group,name,cells},i)=>{
+      const pair=analysis?.result.lines[i]
+      return <div className="desk-matrix-line" key={JSON.stringify([group,name])}>
+      <div><small>{group}</small><b>{name}</b>
+        {pair && (pair.reason ? <small className="desk-pair-reason"><CircleDashed size={13}/> {pair.evidence[0].reason===pair.evidence[1].reason?t['pairSkip_'+pair.reason]:t.pairExcluded}</small> :
+          <strong>{pair.gap}%</strong>)}
+      </div>
       <div>{cells.map((cell,index)=>{
         const level=spec.levels[index]
         if (!cell) return <span key={level}>{level} · {cell===null?t.matrixConflict:t.deskMissingValue}</span>
-        return <button key={level} type="button" onClick={()=>locate(cell.id)}>
+        const e=pair?.evidence[index]
+        const delta=e?.at!==undefined && e.target!==undefined ? (e.at-e.target)/1000 : null
+        return <div key={level} className="desk-pair-side">
+        <button type="button" onClick={()=>locate(cell.id)}>
           <b>{level}<ArrowUpRight size={14}/></b>
           <time dateTime={cell.at}>{cell.at.replace('T',' ').replace(/:00(?=Z|[+-])/,'')}</time>
           <small>{view.captions?.states.get(cell.state) ?? cell.state}
@@ -531,8 +594,17 @@ function RecordMatrix({view,t,locate}:RecordSummaryProps) {
           </small>
           {cell.note && <em>{cell.note}</em>}
         </button>
+        {e?.target!==undefined && <small>{t.pairTarget} <time>{new Date(e.target).toISOString()}</time></small>}
+        {e?.at!==undefined && delta!==null && <small>{t.pairActual} <time>{new Date(e.at).toISOString()}</time>
+          {' ('+(delta>0?'+':'')+(delta%60===0?delta/60+' min':delta+' s')+')'}</small>}
+        {pair && e?.reason && e.reason!==pair.evidence[1-index].reason && <small>{t['pairSkip_'+e.reason]}</small>}
+        {e?.id && analysis && <button type="button" className="desk-pair-ref"
+          onClick={()=>open(analysis.result.spec.source,e.id!)}>
+          {e.score===undefined?t.workRecord:analysis.result.spec.value.label+' · '+e.score} · {e.id.slice(-6)}<ArrowUpRight size={12}/>
+        </button>}
+        </div>
       })}</div>
-    </div>)}
+    </div>})}
   </section>
 }
 
@@ -2011,7 +2083,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       : <details key={page + ':' + view.key} className="desk-data" open={!home || !view.rows.length}>
         <summary className="desk-caption"><Layers3 size={16}/>{home ? view.object.label : t.workRecord} · {view.rows.length}<ChevronDown size={16}/></summary>
         {!home && !refreshing && !selectedState && view.matrix && layout && contexts?.get(view)?.size===view.rows.length &&
-          <RecordMatrix view={view} t={t} locate={id=>select(view.key,'#'+recordId(view,id))}/>}
+          <RecordMatrix view={view} t={t} records={contexts} open={(v,id)=>select(v.key,'#'+recordId(v,id))}
+            locate={id=>select(view.key,'#'+recordId(view,id))}/>}
         {!home && !refreshing && !selectedState && view.latest && layout && contexts?.get(view)?.size===view.rows.length &&
           <LatestRates key={view.version+':'+view.key} view={view} t={t} locate={id=>select(view.key,'#'+recordId(view,id))}/>}
         {processing && <div className="desk-filters" role="group" aria-label={t.recordState}>

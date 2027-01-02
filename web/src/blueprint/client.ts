@@ -502,13 +502,16 @@ type TimelinePoint = {at:Field; item?:Field; note?:Field}
 type DisplayRate = {label:string; numerator:Field; denominator:Field; scale:number; digits:number}
 type Latest = {label:string; by:Field; at:Field; states:string[]; where:Map<string,string[]>}
 type Matrix = {label:string; group:Field; row:Field; column:Field; levels:string[]; at:Field;
-  observed?:Field; note?:Field; where:Map<string,string[]>}
+  observed?:Field; note?:Field; where:Map<string,string[]>; pairs?:unknown}
+
+export function unsignedCount(v:unknown):v is string {
+  return typeof v==='string' && /^(0|[1-9]\d{0,17})$/.test(v)
+}
 
 function countsFor(rate:DisplayRate, values:Record<string,unknown>) {
   const a=values[rate.numerator.key], b=values[rate.denominator.key]
   if (a==null || b==null) return {error:'missing'} as const
-  const count=(v:unknown):v is string=>typeof v==='string' && /^(0|[1-9]\d{0,17})$/.test(v)
-  if (!count(a) || !count(b)) return {error:'invalid'} as const
+  if (!unsignedCount(a) || !unsignedCount(b)) return {error:'invalid'} as const
   if (b==='0') return {error:'zero'} as const
   return {a:BigInt(a),b:BigInt(b)}
 }
@@ -527,7 +530,7 @@ export function displayRate(rate:DisplayRate, values:Record<string,unknown>) {
 
 // Browser dates accept local times and silently roll e.g. February 30 into March.
 // Keep incomplete or ambiguous instants visible but outside the time comparison.
-function instant(value:unknown) {
+export function instant(value:unknown) {
   if (typeof value!=='string' ||
       !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/i.test(value)) return null
   const time=Date.parse(value)
@@ -688,14 +691,14 @@ export function viewPresentation(view: Definition['views'][number], object: Obje
     let matrix:Matrix|undefined
     if (envelope.matrix!==undefined) {
       const m=envelope.matrix
-      entries(m,['label','group','row','column','at','observed','note','levels','where'])
+      entries(m,['label','group','row','column','at','observed','note','levels','where','pairs'])
       const fields=[m.group,m.row,m.column,m.at,m.observed,m.note].filter(k=>k!==undefined)
       if (new Set(fields).size!==fields.length || !Array.isArray(m.levels) ||
           m.levels.length<2 || m.levels.length>8) throw Error()
       const levels=m.levels.map((v:unknown)=>label(v).trim())
       if(new Set(levels).size!==levels.length) throw Error()
       matrix={label:label(m.label),group:visible(m.group,'text'),row:visible(m.row,'text'),
-        column:visible(m.column,'text'),at:visible(m.at,'dateTime'),levels,where:choices(m.where),
+        column:visible(m.column,'text'),at:visible(m.at,'dateTime'),levels,where:choices(m.where),pairs:m.pairs,
         observed:m.observed===undefined?undefined:visible(m.observed,'dateTime'),
         note:m.note===undefined?undefined:visible(m.note,'text')}
     }
