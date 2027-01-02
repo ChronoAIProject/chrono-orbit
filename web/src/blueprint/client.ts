@@ -545,8 +545,8 @@ export function timelinePoints(points: TimelinePoint[], values: Record<string,un
   return ordered.map(p=>({...p,phase:p.time===null?'unknown':p.time<=now?'past':p.time===next?'next':'future'}))
 }
 
-type Reading = {id:string; state:string; values:Record<string,unknown>}
-function inScope(row:Reading,where:Map<string,string[]>) {
+export type Reading = {id:string; state:string; values:Record<string,unknown>}
+export function inScope(row:Reading,where:Map<string,string[]>) {
   for(const [key,options] of where){
     const value=row.values[key]
     if(typeof value!=='string' || !options.includes(value)) return false
@@ -618,8 +618,14 @@ export function latestRates(spec:Latest,rates:DisplayRate[],rows:Reading[]) {
   })
 }
 
+export type WindowSpec = {
+  label:string; by:Field; at:Field; read:Field; batch:Field; batchValue:string; kind:Field
+  origin:string; sync:string; event:string; sample:string; states:string[]; where:Map<string,string[]>
+  unit:Field; unitValue:string; action:Field; targets:Field[]; metrics:Field[]; intersection?:string[]
+  beforeMinutes:number; afterMinutes:number; offsetMinutes:number; ranges:{label:string;start?:number;minutes:number;count:number}[]
+}
 export function viewPresentation(view: Definition['views'][number], object: ObjectType, edges: Definition['edges']):
-  {openUi?: string | null; captions?: Captions; timeline?:TimelinePoint[]; rates?:DisplayRate[]; latest?:Latest; matrix?:Matrix} {
+  {openUi?: string | null; captions?: Captions; timeline?:TimelinePoint[]; rates?:DisplayRate[]; latest?:Latest; matrix?:Matrix; windows?:WindowSpec} {
   const source = view.openUi
   if (!source?.trimStart().startsWith('{')) return {openUi:source}
   function entries(value: unknown, keys: string[]): [string,unknown][] {
@@ -641,9 +647,9 @@ export function viewPresentation(view: Definition['views'][number], object: Obje
   try {
     if (source.length > 4096 || view.object !== object.key) throw Error()
     const envelope = JSON.parse(source)
-    entries(envelope,['layout','captions','timeline','rates','latest','matrix'])
+    entries(envelope,['layout','captions','timeline','rates','latest','matrix','windows'])
     if (typeof envelope.layout !== 'string' || !envelope.layout) throw Error()
-    if ((envelope.timeline!==undefined || envelope.rates!==undefined || envelope.matrix!==undefined) &&
+    if ((envelope.timeline!==undefined || envelope.rates!==undefined || envelope.matrix!==undefined || envelope.windows!==undefined) &&
         !/^root=Card\(/.test(envelope.layout.replace(/\s/g,''))) throw Error()
     function visible(key:unknown, kind:FieldType['kind']) {
       if (typeof key!=='string' || !view.columns.includes(key)) throw Error()
@@ -679,6 +685,46 @@ export function viewPresentation(view: Definition['views'][number], object: Obje
         where.set(k,subset(allowed,type.options))
       }
       return where
+    }
+    let windows:WindowSpec|undefined
+    if (envelope.windows!==undefined) {
+      const w=envelope.windows
+      entries(w,['label','by','at','read','batch','batchValue','kind','origin','sync','event','sample','states','where',
+        'unit','unitValue','action','targets','metrics','intersection','beforeMinutes','afterMinutes','offsetMinutes','ranges'])
+      const kind=visible(w.kind,'choice'),unit=visible(w.unit,'choice')
+      if (kind.fieldType.kind!=='choice' || unit.fieldType.kind!=='choice') throw Error()
+      const [origin,sync,event,sample]=subset([w.origin,w.sync,w.event,w.sample],kind.fieldType.options)
+      const [unitValue]=subset([w.unitValue],unit.fieldType.options)
+      const where=choices(w.where),targets=subset(w.targets,view.columns),metrics=subset(w.metrics,view.columns)
+      const keys=[w.by,w.at,w.read,w.batch,w.kind,w.unit,w.action,...targets,...metrics,...where.keys()]
+      if (new Set(keys).size!==keys.length || targets.length>4 || metrics.length>8 ||
+          !Array.isArray(w.ranges) || !w.ranges.length || w.ranges.length>8) throw Error()
+      function limit(value:unknown,max=525600) {
+        if (typeof value!=='number' || !Number.isInteger(value) || value<1 || value>max) throw Error()
+        return value
+      }
+      const names=new Set<string>()
+      let total=0
+      const ranges=w.ranges.map((r:Record<string,unknown>)=>{
+        entries(r,['label','start','minutes','count'])
+        const name=label(r.label).trim(),start=r.start===undefined?undefined:instant(r.start)
+        const count=r.count===undefined?1:limit(r.count,32)
+        total+=count
+        if (names.has(name) || start===null || total>32) throw Error()
+        names.add(name)
+        return {label:name,start,minutes:limit(r.minutes),count}
+      })
+      const offsetMinutes=w.offsetMinutes===undefined?0:w.offsetMinutes
+      if (!Number.isInteger(offsetMinutes) || Math.abs(offsetMinutes)>840) throw Error()
+      const action=visible(w.action,'choice')
+      if (action.fieldType.kind!=='choice') throw Error()
+      const intersection=w.intersection===undefined?undefined:subset(w.intersection,action.fieldType.options)
+      if (intersection && intersection.length!==2) throw Error()
+      windows={label:label(w.label),by:visible(w.by,'text'),at:visible(w.at,'dateTime'),read:visible(w.read,'dateTime'),
+        batch:visible(w.batch,'text'),batchValue:label(w.batchValue),kind,origin,sync,event,sample,
+        states:subset(w.states,object.states.map(s=>s.key)),where,unit,unitValue,action,intersection,
+        targets:targets.map(k=>visible(k,'text')),metrics:metrics.map(k=>visible(k,'text')),
+        beforeMinutes:limit(w.beforeMinutes),afterMinutes:limit(w.afterMinutes),offsetMinutes,ranges}
     }
     let latest:Latest|undefined
     if (envelope.latest!==undefined) {
@@ -725,7 +771,7 @@ export function viewPresentation(view: Definition['views'][number], object: Obje
       if (type?.kind !== 'choice') throw Error()
       options.set(key,labels(choices,type.options))
     }
-    return {openUi:envelope.layout,timeline,rates,latest,matrix,captions:{
+    return {openUi:envelope.layout,timeline,rates,latest,matrix,windows,captions:{
       states:labels(c.states,object.states.map(s=>s.key)),
       transitions:labels(c.transitions,object.transitions.map(s=>s.key)),
       edges:labels(c.edges,edges.filter(e=>e.from===object.key).map(e=>e.key)), options,

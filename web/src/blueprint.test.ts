@@ -8,6 +8,90 @@ import { resolveRoute } from './locale.ts'
 import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers, transitionTargets, deliveryViews, unchangedRecord, viewPresentation, timelinePoints, displayRate, comparedSource, latestRates, matrixRows } from './blueprint/client.ts'
 
 import { pairedResults } from './blueprint/pairing.ts'
+import { eventWindows } from './blueprint/windows.ts'
+
+function windowFixture(changes:Record<string,unknown>={}) {
+  const field=(key:string,options?:string[]):Field=>({key,label:key,required:false,fieldType:options?
+    {kind:'choice',options}:{kind:['start','read'].includes(key)?'dateTime':'text'}})
+  const fields=[...['id','start','read','subject','parent','area','total','events'].map(k=>field(k)),
+    field('type',['origin','update','task','sample']),field('quality',['full','partial']),
+    field('unit',['raw','other']),field('activity',['open','close','other'])]
+  const columns=fields.map(f=>f.key)
+  const layout='root=Card(['+columns.map(k=>'Paragraph("'+k+'")').join(',')+'])'
+  const windows={label:'Checks',by:'id',at:'start',read:'read',batch:'area',batchValue:'north',
+    kind:'type',origin:'origin',sync:'update',event:'task',sample:'sample',states:['ok'],where:{quality:['full']},
+    unit:'unit',unitValue:'raw',action:'activity',targets:['subject','parent'],metrics:['total','events'],
+    beforeMinutes:1440,afterMinutes:1440,
+    ranges:[{label:'First',minutes:2160},{label:'Round',start:'2027-01-01T00:00:00Z',minutes:1440,count:3}],...changes}
+  const object={key:'x',label:'x',fields,initial:'ok',states:[{key:'ok',terminal:false},{key:'new',terminal:false}],transitions:[]}
+  return viewPresentation({key:'v',object:'x',columns,countByState:true,openUi:JSON.stringify({layout,captions:{},windows})},object,[])
+}
+const epoch=Date.parse('2027-01-01T00:00:00Z')
+const hour=(n:number)=>epoch+n*3600000
+const entry=(id:string,type:string,n:number,values:Record<string,unknown>={})=>({id,state:'ok',values:{id,area:'north',
+  type,start:new Date(hour(n)).toISOString(),read:new Date(hour(n)).toISOString(),unit:'raw',quality:'full',...values}})
+
+test('window roles and bounds must refer only to distinct visible columns and declared options',()=>{
+  assert.equal(windowFixture().windows?.ranges.length,2)
+  for (const patch of [{batch:'flag'},{sync:'sample'},{unitValue:'no'},{metrics:['total','total']},
+    {metrics:['read']},{metrics:['id']},{targets:['id']},{afterMinutes:0},{states:['bad']},
+    {ranges:[]},{ranges:[{label:'a',minutes:60,count:33}]},{ranges:[{label:'a',minutes:60,start:'2027-02-29'}]},
+    {ranges:[{label:'hi',minutes:60,eval:'()'}]},{input:'url'}])
+    assert.deepEqual(windowFixture(patch),{openUi:''},JSON.stringify(patch))
+})
+
+test('fixed and relative periods are half-open, retain missing coverage and never manufacture zero',()=>{
+  const settings=windowFixture().windows!
+  const rows=[entry('root','origin',0),entry('sync','update',72),entry('at','task',0,{activity:'open'}),
+    entry('day','task',24,{activity:'close'}),entry('stop','task',36,{activity:'open'}),
+    entry('last','task',72,{activity:'close'}),entry('far','task',2,{area:'other',activity:'close'})]
+  const r=eventWindows(settings,rows,hour(80))!
+  assert.deepEqual(r.windows.map(w=>w.count),[2,3,1,2,0])
+  assert.deepEqual(r.windows.map(w=>w.phase),Array(5).fill('complete'))
+  assert.deepEqual(r.windows[1].actions.map(a=>a.id),['stop','day','at'])
+  const partial=eventWindows(settings,rows,hour(28))!
+  assert.equal(partial.windows[2].phase,'unread')
+  assert.equal(partial.windows[4].phase,'upcoming')
+  assert.equal(partial.windows[4].count,null)
+  assert.equal(eventWindows(settings,[],hour(80))!.windows[0].phase,'anchor')
+  assert.equal(eventWindows(settings,[...rows,entry('root2','origin',2)],hour(80))!.windows[0].count,null)
+  assert.equal(eventWindows(settings,[...rows,entry('dup','task',5,{id:'at',activity:'open'})],hour(80))!.windows[2].phase,'partial')
+  assert.equal(eventWindows(settings,[...rows,rows[0]],hour(80)),null)
+})
+
+test('intersection counts distinct primary targets and ignores a secondary-only match',()=>{
+  const settings=windowFixture({intersection:['open','close']}).windows!
+  const rows=[entry('sync','update',74),entry('one','task',0,{activity:'open',subject:'A'}),
+    entry('two','task',1,{activity:'open',subject:'A'}),entry('three','task',6,{activity:'close',subject:'A'}),
+    entry('four','task',9,{activity:'close',subject:'B'}),entry('five','task',12,{activity:'open',subject:'C',parent:'B'})]
+  const r=eventWindows(settings,rows,hour(80))!
+  assert.deepEqual(r.windows.map(w=>w.shared),[null,1,1,0,0])
+  assert.equal(windowFixture({intersection:['close','close']}).windows,undefined)
+})
+
+test('strict before and after samples preserve reversals, simultaneous activity, overlap and per-metric gaps',()=>{
+  const target={id:'device'}
+  const rows=[entry('root','origin',0),entry('act','task',28,{subject:'device',activity:'open'}),
+    entry('also','task',32,{parent:'device',activity:'close'}),entry('same','sample',28,{...target,total:'777'}),
+    entry('early','sample',3,{...target,total:'50'}),entry('before','sample',27,{...target,total:'70',events:'2'}),
+    entry('first','sample',30,{...target,total:'110'}),entry('end','sample',52,{...target,total:'120',events:'1'}),
+    entry('late','sample',53,{...target,total:'150'}),entry('sync','update',74)]
+  const read=(time:number,items=rows)=>eventWindows(windowFixture().windows!,items,hour(time))!
+    .windows[1].actions.find(a=>a.id==='act')!.comparisons[0]
+  assert.equal(read(28).phase,'waiting')
+  assert.deepEqual(read(31).delta,['40',null])
+  assert.equal(read(31).closed,false)
+  assert.deepEqual(read(75).delta,['50','-1'])
+  assert.deepEqual(read(75).overlap,['also'])
+  assert.equal(read(75).closed,true)
+  assert.equal(read(75,rows.filter(r=>r.id!=='before')).phase,'baseline')
+  assert.equal(read(75,rows.filter(r=>!['first','end'].includes(r.id))).phase,'missed')
+  assert.equal(read(75,[...rows,entry('another','sample',52,target)]).phase,'ambiguous')
+  assert.equal(read(75,[...rows,entry('fake','sample',51,{...target,unit:'other'})]).after,'end')
+  const bad=structuredClone(rows)
+  bad.find(r=>r.id==='end')!.state='new'
+  assert.equal(read(75,bad).phase,'partial')
+})
 
 // Two inspection shifts. Dates cross midnight in UTC but the local days are seven days apart.
 function inspection(changes:Record<string,unknown>={},count=6) {

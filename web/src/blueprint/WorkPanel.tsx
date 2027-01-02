@@ -18,6 +18,7 @@ import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliver
 import type { Change, Version, Workspace, StudioView, FlowRun, Field, ListRow } from './client'
 import { sameHandoff, matrixRows } from './client'
 import { pairedResults } from './pairing'
+import { eventWindows } from './windows'
 
 type Props = {
   data: Workspace; subject: string; published?: Version; companyHref: string
@@ -605,6 +606,61 @@ function RecordMatrix({view,t,locate,records,open}:RecordSummaryProps & {
         </div>
       })}</div>
     </div>})}
+  </section>
+}
+
+function ObservationWindows({view,t,locate}:RecordSummaryProps) {
+  const s=view.windows!
+  const report=useMemo(()=>eventWindows(s,view.rows.map(r=>({id:r.id,state:r.state,values:r.values!})),Date.now()),[s,view])
+  if (!report) return <p role="status">{t.windowInvalid}</p>
+  const time=(value:number)=>new Date(value+s.offsetMinutes*60000).toISOString().slice(0,19).replace('T',' ')
+  const link=(id:string,label:string)=><button type="button" onClick={()=>locate(id)}>
+    {label} · {id.slice(-6)}<ArrowUpRight size={13}/>
+  </button>
+  return <section className="desk-total desk-windows" aria-label={s.label}>
+    <h3><Clock3 size={17}/>{s.label}</h3>
+    <small>{s.batchValue} · UTC{s.offsetMinutes>=0?'+':''}{s.offsetMinutes/60} · {t.windowLimit}</small>
+    <div className="desk-periods">{report.windows.map((w,i)=><div key={i} className={'is-'+w.phase}>
+      <strong>{w.label}</strong>
+      <b>{w.count??'—'} <small>{t['window_'+w.phase]}</small></b>
+      {w.start===undefined || w.end===undefined?<small>{s.at.label} · —</small>:<>
+        <time>{time(w.start)}</time><time>→ {time(w.end)}</time>
+      </>}
+      {[...w.counts].map(([k,n])=><small key={k}>{displayValue(view,s.action,k)} · {n}</small>)}
+      {s.intersection && <small>{t.windowShared} · {w.shared??'—'}</small>}
+    </div>)}</div>
+    <details>
+      <summary>{t.windowAudit} · v{view.version}</summary>
+      <small>{t.windowBefore} {s.beforeMinutes/60} h · {t.windowAfter} {s.afterMinutes/60} h · {displayValue(view,s.unit,s.unitValue)}</small>
+      {s.intersection && <p>{t.windowShared} · {s.intersection.map(k=>displayValue(view,s.action,k)).join(' ∩ ')} · {s.targets[0].label}</p>}
+      <div className="desk-period-links">
+        {report.anchor && link(report.anchor,t.windowOrigin)}
+        {report.sync && report.readAt!==undefined && link(report.sync,t.windowSync+' '+time(report.readAt))}
+      </div>
+      {report.windows.map((w,i)=>!w.actions.length?null:<details key={i}>
+        <summary>{w.label} · {w.actions.length}</summary>
+        {w.actions.map(a=><div key={a.id} className="desk-period-item">
+          <div className="desk-period-links">
+            {link(a.id,a.valid?displayValue(view,s.action,a.action):t.windowInvalid)}
+            <time>{time(a.at)}</time>
+          </div>
+          {a.comparisons.map(c=><div key={c.target}>
+            <b>{c.target} · {t['window_'+c.phase]}</b>
+            <small> · {c.closed?t.windowClosed:t.windowDeadline} {time(c.deadline)}</small>
+            <div className="desk-period-links">
+              {c.before && link(c.before,t.windowBefore)}
+              {c.after && link(c.after,t.windowAfter)}
+            </div>
+            <div className="desk-period-deltas">{c.delta.map((delta,j)=>
+              <span key={j}>{s.metrics[j].label} <strong>{delta===null?'—':(+delta>0?'+':'')+delta}</strong></span>)}</div>
+            {!!c.otherCount && <details><summary>{t.windowOverlap} · {c.otherCount}</summary>
+              <div className="desk-period-links">{c.overlap.map(id=><div key={id}>{link(id,t.workRecord)}</div>)}</div>
+              {c.otherCount>c.overlap.length && <small>{t.windowTruncated}</small>}
+            </details>}
+          </div>)}
+        </div>)}
+      </details>)}
+    </details>
   </section>
 }
 
@@ -2087,6 +2143,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
             locate={id=>select(view.key,'#'+recordId(view,id))}/>}
         {!home && !refreshing && !selectedState && view.latest && layout && contexts?.get(view)?.size===view.rows.length &&
           <LatestRates key={view.version+':'+view.key} view={view} t={t} locate={id=>select(view.key,'#'+recordId(view,id))}/>}
+        {!home && !refreshing && !selectedState && view.windows && layout && contexts?.get(view)?.size===view.rows.length &&
+          <ObservationWindows view={view} t={t} locate={id=>select(view.key,'#'+recordId(view,id))}/>}
         {processing && <div className="desk-filters" role="group" aria-label={t.recordState}>
           <button type="button" aria-pressed={!selectedState} onClick={()=>setStateFilter('')}>{t.recordAll} · {view.rows.length}</button>
           {view.object.states.map(s=><button key={s.key} type="button" aria-pressed={s.key===selectedState}

@@ -499,6 +499,17 @@
 .desk-total summary { cursor:pointer; font-size:14px; font-weight:550; }
 .desk-total-row { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); align-items:center; gap:8px; font-size:13px; padding:10px 0; border-top:1px solid var(--line); margin-top:10px; }
 .desk-total-row button { text-align:start; white-space:normal; min-width:0; }
+.desk-periods { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,158px),1fr)); gap:8px; margin:12px 0; }
+.desk-periods>div { display:grid; align-content:start; padding:12px; gap:4px; border:1px solid var(--line); border-radius:10px; background:var(--wash); font-size:14px; }
+.desk-periods>div.is-complete { border-color:var(--accent); }
+.desk-periods b { font-size:20px; font-variant-numeric:tabular-nums; }
+.desk-periods b small { font-weight:500; }
+.desk-periods time { font:12px/1.4 ui-monospace,monospace; }
+.desk-period-links,.desk-period-deltas { display:flex; align-items:center; flex-wrap:wrap; gap:6px 14px; margin:6px 0; }
+.desk-period-links button { font-size:13px; color:var(--text-accent); background:none; padding:4px 0; min-width:0; white-space:normal; text-align:start; }
+.desk-windows details details { padding:8px 0; border-top:1px solid var(--line); }
+.desk-period-item { border-inline-start:3px solid var(--line); margin:10px 0; padding-inline-start:12px; font-size:14px; }
+.desk-period-deltas strong { font-variant-numeric:tabular-nums; color:var(--text-accent); }
 .desk-matrix { container-type:inline-size; overflow-wrap:anywhere; margin-bottom:16px; }
 .desk-matrix h3,.desk-matrix b { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px; }
 .desk-matrix small { color:var(--muted); font-size:12px; }
