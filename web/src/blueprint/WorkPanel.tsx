@@ -1468,7 +1468,7 @@ function TeamMap({ chart, company, node, select, chartCopy, t, accessFailed, rol
 }
 
 export function StudioPanel({data, company, queue, changeCompany, settings, refresh, refreshing, recordsUnavailable, accessFailed, initialSection, initialView, initialHash, subject, published, companyHref, locked, t, write, navigate, recordForm, chart, chartCopy}:
-  Props & {changeCompany?: string; settings?: React.ReactNode; refresh?: () => void; refreshing?: boolean; recordsUnavailable?: boolean; initialSection?: string | null; accessFailed?: (error: unknown) => void; initialView?: string; initialHash?: string; company?: CompanyDetail | null; queue?: Queue | null; chart: ChartView | null | undefined; chartCopy: Record<string, string>; recordForm: (object: string, viewKey: string) => React.ReactNode}) {
+  Props & {changeCompany?: string; settings?: React.ReactNode; refresh?: () => void; refreshing?: boolean; recordsUnavailable?: boolean; initialSection?: string | null; accessFailed?: (error: unknown) => void; initialView?: string; initialHash?: string; company?: CompanyDetail | null; queue?: Queue | null; chart: ChartView | null | undefined; chartCopy: Record<string, string>; recordForm: (view: StudioView, contexts?: ReturnType<typeof studioRecords>) => React.ReactNode}) {
   const [selection, setSelection] = useState({key: initialView ?? '', hash: initialHash ?? ''})
   const [stateFilter, setStateFilter] = useState('')
   const [menu, showMenu] = useState(false)
@@ -2261,7 +2261,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         {(!view.actions.length || view.actions.some(a => !a.spec.fromWorkflow)) &&
           <details className="bp-grid bp-entry" open={!view.rows.length}>
             <summary>{t.newRecord} · {view.object.label}</summary>
-            {recordForm(view.object.key,view.key)}
+            {recordForm(view,contexts)}
           </details>}
         {!configured && <p>{t.studioFree}</p>}
         {view.actions.map(({spec:a,workflow,output,task}) =>

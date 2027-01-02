@@ -10,6 +10,7 @@ import { recordList, compareLists, linkedLists, studioViews, studioRecords, tran
 import { pairedResults } from './blueprint/pairing.ts'
 import { eventWindows } from './blueprint/windows.ts'
 import { referenceGroups, recentRecords } from './blueprint/client.ts'
+import { memberOptions, addMembers, recordInput as createInput } from './blueprint/client.ts'
 
 function windowFixture(changes:Record<string,unknown>={}) {
   const field=(key:string,options?:string[]):Field=>({key,label:key,required:false,fieldType:options?
@@ -802,6 +803,67 @@ function memberFixture() {
   }
   return data
 }
+
+function memberChoices(data:Workspace) {
+  const views=studioViews(data,'reader')
+  return memberOptions(data,studioRecords(data,views),views[1],data.versions[0].definition.edges[0])
+}
+
+test('a declared time groups ordinary links without merging repeated sources or silently replacing a selection',()=>{
+  const data=memberFixture()
+  const result=memberChoices(data)!
+  assert.equal(result.clock,'Collected')
+  assert.deepEqual(result.groups.map(g=>[g.at,g.ids]),[
+    ['2027-01-01T02:00:00Z',['b','c']],['2027-01-01T01:00:00Z',['a']]])
+  assert.ok(!JSON.stringify(result).includes('never show'))
+  const {definition}=data.versions[0], edge=definition.edges[0], ids=result.groups[0].ids
+  const selected=addMembers(new Set(['b']),ids,edge.maxTargets)!
+  assert.deepEqual([...selected],['b','c'])
+  assert.equal(addMembers(new Set(['a']),ids,edge.maxTargets),null)
+  assert.equal(addMembers(new Set(),['b','b'],edge.maxTargets),null)
+  const form=new FormData()
+  for (const id of selected) form.append('edge:'+edge.key,id)
+  const record=createInput(definition,definition.objects[1],form)
+  assert.deepEqual(record.links,[{edge:'receipts',target:'b'},{edge:'receipts',target:'c'}])
+  data.instances[3].record=record
+  data.instances[3].record.values={name:'Item set'}
+  assert.deepEqual(reopen(data).groups[0].ids,['b','c'])
+  data.instances[2].record.values.when=data.views[0].rows[2].values.when='2027-01-01T02:00:00.0001Z'
+  assert.equal(memberChoices(data)!.groups.length,3)
+})
+
+test('missing projections and invalid or hidden times cannot silently shorten a time group',()=>{
+  for(const change of [
+    (d:Workspace)=>d.templates.paused.push('b'),
+    (d:Workspace)=>d.instances[1].version++,
+    (d:Workspace)=>d.instances.push(d.instances[1]),
+    (d:Workspace)=>d.views[0].rows.splice(1,1),
+    (d:Workspace)=>d.views[0].rows[1].values.when='different',
+    (d:Workspace)=>d.views[0].rows.push(d.views[0].rows[1]),
+  ]) {
+    const data=memberFixture()
+    change(data)
+    const result=memberChoices(data)!
+    assert.deepEqual(result.groups,[])
+    assert.deepEqual(result.rows.map(r=>r.id),['a','c'])
+  }
+  for(const change of [
+    (d:Workspace)=>d.versions[0].definition.views[0].columns=['name'],
+    (d:Workspace)=>d.versions[0].definition.views.push({...d.versions[0].definition.views[0],key:'other'}),
+    (d:Workspace)=>d.versions[0].definition.edges[0].maxTargets=1,
+  ]) {
+    const data=memberFixture()
+    change(data)
+    assert.equal(memberChoices(data),null)
+  }
+  for(const value of ['',undefined,'2027-02-29T14:17:00Z']){
+    const data=memberFixture()
+    data.instances[1].record.values.when=data.views[0].rows[1].values.when=value
+    const result=memberChoices(data)!
+    assert.deepEqual(result.groups,[])
+    assert.equal(result.rows[1].at,undefined)
+  }
+})
 
 test('an output links to every visible list member with its own declared observation time and state',()=>{
   const groups=(data:Workspace)=>{

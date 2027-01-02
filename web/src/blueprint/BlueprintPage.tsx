@@ -9,7 +9,7 @@ import { dispatches } from '../dispatch'
 import type { Queue } from '../dispatch'
 import { organizationChart } from '../chart'
 import type { ChartView } from '../chart'
-import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, portableWork, previewWork, recordInput, emptyDefinition, viewPresentation, transitionBlockers, transitionTargets } from './client'
+import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, portableWork, previewWork, recordInput, emptyDefinition, transitionBlockers, transitionTargets } from './client'
 import { Lifecycle } from './Lifecycle'
 import { Controls } from './Controls'
 import { Governance } from './Governance'
@@ -17,6 +17,7 @@ import { Upgrade } from './Upgrade'
 import { Workflow } from './Workflow'
 import { Planner } from './Planner'
 import type { Change, Field, Instance, Pending, Preview, Problem, Receipt, Version, WorkPackage, Workspace } from './client'
+import { addMembers, memberOptions, type StudioView, type studioRecords } from './client'
 import './blueprint.css'
 
 const StudioPanel = lazy(() => import('./WorkPanel').then(m => ({default:m.StudioPanel})))
@@ -454,7 +455,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
           company={company} queue={queue} accessFailed={readFailed} recordsUnavailable={!!problems.length}
           initialSection={new URLSearchParams(location.search).get('section')} initialView={new URLSearchParams(location.search).get('view') ?? ''} initialHash={location.hash}
           chart={company === null ? null : chart} chartCopy={messages(locale, 'companies')}
-          recordForm={(key,viewKey) => published && <RecordForm key={viewKey + ':' + data.revision} version={published} only={key} viewKey={viewKey}
+          recordForm={(view,contexts) => published && <RecordForm key={view.key + ':' + data.revision} version={published} view={view} contexts={contexts}
             data={data} t={t} locked={locked} write={write} />}
           companyHref={pageHref(locale, 'companies') + '/' + encodeURIComponent(org) + '#dispatch'} />}
       {tab === 'work' && published?.definition.handoffs == null && <WorkPanel key={data.revision} data={data} subject={subject} published={published}
@@ -596,15 +597,70 @@ function control(field: Field, instances: Instance[], t: Copy, label: (item: Ins
   }
 }
 
-function RecordForm({ version, data, locked, write, t, only, viewKey }: {
-  version: Version; data: Workspace; locked: boolean; write: (change: Change) => void; t: Copy; only?: string; viewKey?: string
+function MemberPicker({options,name,label,limit,t,locked}:{
+  options:NonNullable<ReturnType<typeof memberOptions>>; name:string; label:string; limit:number; t:Copy; locked:boolean
+}) {
+  const {groups,rows,clock,object}=options
+  const [at,filter]=useState(groups[0]?.at ?? '')
+  const [selected,choose]=useState(new Set<string>())
+  const [review,showSelected]=useState(false)
+  const group=groups.find(g=>g.at===at)
+  const next=group && addMembers(selected,group.ids,limit)
+  const visible=rows.filter(row=>review ? selected.has(row.id) : !group || group.at===row.at)
+  return <fieldset className="desk-members" disabled={locked}>
+    <legend>{label} · {object}</legend>
+    <div className="desk-members-head">
+      <strong role="status">{t.membersSelected} {selected.size} / {limit}</strong>
+      <button type="button" aria-pressed={review} disabled={!review && !selected.size}
+        onClick={()=>showSelected(!review)}>{review ? t.membersBrowse : t.membersReview}</button>
+      <button type="button" disabled={!selected.size} onClick={()=>{choose(new Set());showSelected(false)}}>{t.deskNoRows}</button>
+    </div>
+    {!review && (groups.length ? <>
+      <div className="desk-members-group">
+        <label>{clock}
+          <select value={at} onChange={e=>filter(e.target.value)}>
+            {groups.map(g=><option key={g.at} value={g.at}>{g.at} · {g.ids.length}</option>)}
+            <option value="">{t.membersAll} · {rows.length}</option>
+          </select>
+        </label>
+        {group && <button type="button" className="primary-button" disabled={!next || next.size===selected.size}
+          onClick={event=>{
+            if (!next) return
+            if (event.currentTarget.form) event.currentTarget.form.dataset.edited='true'
+            choose(next)
+          }}><Plus size={16}/>{t.membersAdd} · {group.ids.length}</button>}
+      </div>
+      <p>{group && !next ? t.membersLimit : t.membersScope}</p>
+    </> : <p>{t.membersUnavailable}</p>)}
+    <div className="desk-members-rows">
+      {visible.map(row=><label key={row.id}>
+        <input type="checkbox" checked={selected.has(row.id)} value={row.id}
+          disabled={!selected.has(row.id) && selected.size>=limit}
+          onChange={e=>{
+            const ids=new Set(selected)
+            if (e.target.checked) ids.add(row.id)
+            else ids.delete(row.id)
+            choose(ids)
+            if (!ids.size) showSelected(false)
+          }}/>
+        <span><b>{row.title}</b><small>{row.state} · {row.at ?? t.unknown}</small><code>{row.id}</code></span>
+      </label>)}
+    </div>
+    {[...selected].map(id=><input type="hidden" name={name} value={id} key={id}/>)}
+  </fieldset>
+}
+
+function RecordForm({ version, data, locked, write, t, view, contexts }: {
+  version: Version; data: Workspace; locked: boolean; write: (change: Change) => void; t: Copy
+  view?: StudioView; contexts?: ReturnType<typeof studioRecords>
 }) {
   const { objects, edges } = version.definition
+  const only=view?.object.key
   const [key, setKey] = useState(only ?? objects[0].key)
   const object = objects.find(o => o.key === key)!
+  const linksUnavailable=!!view && !contexts?.has(view) && edges.some(e=>e.from===key && e.maxTargets>1)
   const instances = data.instances.filter(item => item.version === version.revision)
-  const spec = version.definition.views.find(v=>v.key===viewKey && v.object===key)
-  const captions = spec && viewPresentation(spec,object,edges).captions
+  const captions = view?.captions
   const labels = new Map<string,string>()
   for (const target of version.definition.views) {
     const type = objects.find(o=>o.key===target.object)
@@ -618,17 +674,25 @@ function RecordForm({ version, data, locked, write, t, only, viewKey }: {
   const label = (item: Instance) => labels.has(item.id) ? labels.get(item.id)+' · '+item.id.slice(-6) : item.id
   return <form key={key + ':' + data.revision} onSubmit={event => {
       event.preventDefault()
+      if (linksUnavailable) return
       write({ kind: 'create', version: version.revision, record: recordInput(version.definition, object, new FormData(event.currentTarget)) })
     }}>
       <h2>{t.newRecord} · v{version.revision}</h2>
       {!only && <label>{t.type}<select value={key} onChange={event => setKey(event.target.value)}>
         {objects.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}</select></label>}
       {object.fields.map(field => <label key={field.key}>{field.label}{field.required && ' *'}{control(field, instances, t,label,captions?.options.get(field.key))}</label>)}
-      {edges.filter(edge => edge.from === key).map(edge => <label key={edge.key}>{captions?.edges.get(edge.key) ?? edge.key} (≤ {edge.maxTargets})
-        <select name={'edge:' + edge.key} multiple={edge.maxTargets > 1}>
-          <option value="">—</option>{instances.filter(item => item.record.object === edge.to).map(item => <option key={item.id} value={item.id}>{label(item)}</option>)}
-        </select></label>)}
-      <button className="primary-button" disabled={locked}>{t.create}</button>
+      {edges.filter(edge => edge.from === key).map(edge => {
+        const name='edge:'+edge.key, title=captions?.edges.get(edge.key) ?? edge.key
+        if (linksUnavailable && edge.maxTargets>1) return <p key={edge.key} role="status">{title} · {t.deskLinksLost}</p>
+        const options=view && contexts && memberOptions(data,contexts,view,edge)
+        if (options) return <MemberPicker key={edge.key} options={options} name={name} label={title}
+          limit={edge.maxTargets} t={t} locked={locked}/>
+        return <label key={edge.key}>{title} (≤ {edge.maxTargets})
+          <select name={name} multiple={edge.maxTargets > 1}>
+            <option value="">—</option>{instances.filter(item => item.record.object === edge.to).map(item => <option key={item.id} value={item.id}>{label(item)}</option>)}
+          </select></label>
+      })}
+      <button className="primary-button" disabled={locked || linksUnavailable}>{t.create}</button>
     </form>
 }
 

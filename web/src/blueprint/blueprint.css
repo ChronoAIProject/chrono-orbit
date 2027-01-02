@@ -490,6 +490,26 @@
 .desk-record-board .bp-slots { margin-top:16px; overflow-wrap:anywhere; }
 .desk-record-board .bp-slots .bp-slot-Heading,.desk-record-board .bp-entry form :is(h2,button) { grid-column:1/-1; }
 .desk-record-board .bp-entry form label { min-width:0; }
+.bp-entry .desk-members { grid-column:1/-1; min-inline-size:0; margin:0; padding:14px; border:1px solid var(--line); border-radius:10px; }
+.desk-members legend { padding-inline:6px; font-weight:600; }
+.desk-members-head,.desk-members-group { display:flex; align-items:center; flex-wrap:wrap; gap:8px; font-size:13px; }
+.desk-members-head strong { margin-inline-end:auto; color:var(--text-accent); font-variant-numeric:tabular-nums; }
+.desk-members-group { align-items:end; margin-top:12px; }
+.bp-grid .desk-members-group label:not(.bp-file) { flex:1 1 240px; min-width:0; grid-template-columns:minmax(0,1fr); margin:0; }
+.desk-members-group select { font-variant-numeric:tabular-nums; }
+.desk-members p { margin:8px 0 12px; font-size:13px; }
+.desk-members-rows {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,258px),1fr)); gap:8px;
+  max-height:320px; overflow:auto; padding:3px;
+}
+.bp-grid .desk-members-rows label:not(.bp-file) {
+  display:flex; gap:10px; margin:0; padding:10px; border:1px solid var(--line); border-radius:8px; cursor:pointer;
+}
+.desk-members-rows label:hover { background:var(--wash); }
+.bp-grid .desk-members-rows label:has(:checked):not(.bp-file) { background:#f6f5fe; border-color:#b1a4ee; }
+.desk-members-rows input[type=checkbox] { flex:none; width:16px; height:16px; margin:2px 0 0; accent-color:var(--accent); }
+.desk-members-rows span { display:grid; align-content:start; gap:3px; min-width:0; overflow-wrap:anywhere; font-size:13px; }
+.desk-members-rows :is(code,small) { color:var(--muted); font-size:12px; }
 .desk-rates,.desk-timeline {
   display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr)); gap:10px;
   list-style:none; padding:0; margin:16px 0; font-size:13px; overflow-wrap:anywhere;

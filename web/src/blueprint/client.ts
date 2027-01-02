@@ -1058,6 +1058,42 @@ function choiceMarkers(source:StudioView,context:RecordContext) {
   })
 }
 
+// An observation time is a shortcut for choosing visible records, not a
+// business key. Keep the exact spelling (Date.parse loses sub-ms precision).
+export function memberOptions(data:Workspace, records:ReturnType<typeof studioRecords>, owner:StudioView,
+    edge:Definition['edges'][number]) {
+  if (!records.has(owner) || owner.version!==data.published || edge.from!==owner.object.key ||
+      !Number.isSafeInteger(edge.maxTargets) || edge.maxTargets<2 || edge.maxTargets>64) return null
+  const targets=data.versions.find(v=>v.revision===owner.version)?.definition.views.filter(v=>v.object===edge.to)
+  const view=targets?.length===1 ? [...records.keys()].find(v=>v.key===targets[0].key && v.version===owner.version) : undefined
+  const clock=view?.latest?.at
+  if (!view || !clock) return null
+  const paused=new Set(data.templates.paused)
+  const byTime=new Map<string,string[]>()
+  const rows=[...records.get(view)!].flatMap(([id,{instance,title}])=>{
+    if (!id || paused.has(id)) return []
+    const raw=instance.record.values[clock.key]
+    const at=typeof raw==='string' && instant(raw)!==null ? raw : undefined
+    if (at) {
+      const group=byTime.get(at) ?? []
+      group.push(id)
+      byTime.set(at,group)
+    }
+    return [{id,title,at,state:view.captions?.states.get(instance.state) ?? instance.state}]
+  })
+  // Never offer a smaller group as though a missing member did not exist.
+  const complete=rows.every(r=>r.at) && rows.length===view.rows.filter(r=>!r.origin).length &&
+    rows.length===data.instances.filter(i=>i.record.object===edge.to && i.version===view.version).length
+  const groups=complete ? Array.from(byTime,([at,ids])=>({at,ids})).sort((a,b)=>instant(b.at)!-instant(a.at)!) : []
+  return {clock:clock.label,object:view.object.label,rows,groups}
+}
+
+export function addMembers(selected:Set<string>, ids:string[], limit:number) {
+  if (new Set(ids).size!==ids.length) return null
+  const next=new Set([...selected,...ids])
+  return next.size<=limit ? next : null
+}
+
 // Show one level of current, projected membership. A partial join must never
 // make a smaller set look like the entire reference on a delivered document.
 export function referenceGroups(data:Workspace, records:ReturnType<typeof studioRecords>, owner:StudioView,id:string) {
