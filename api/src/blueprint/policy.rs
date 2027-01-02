@@ -106,6 +106,27 @@ pub fn package_size(format: bool, count: usize, unique: usize, handoffs: usize) 
     format && (1..=64).contains(&count) && unique == count && handoffs == count
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures ok == (count <= 64)))]
+pub fn read_count(count: usize) -> bool {
+    count <= 64
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (unique_visible && supported && covers_required)))]
+pub fn read_projection(unique_visible: bool, supported: bool, covers_required: bool) -> bool {
+    unique_visible && supported && covers_required
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (if reads { second } else { first })))]
+pub fn package_format(reads: bool, first: bool, second: bool) -> bool {
+    if reads {
+        second
+    } else {
+        first
+    }
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (first && role_matches && local && manual_only && reviewed && root_reachable)
 ))]

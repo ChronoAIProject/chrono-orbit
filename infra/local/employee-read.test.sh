@@ -126,6 +126,9 @@ case "$url" in
             if [ "$FAULT" = disconnect ];then exit 52;fi
             cp "$dir/receipt" "$out"
         else
+            if [ "$FAULT" = republished ] && [ -s "$dir/sent" ]; then
+                jq '.published=9' "$dir/workspace" >"$out"; printf 200;exit
+            fi
             cp "$dir/workspace" "$out"
         fi
         printf 200;exit;;
@@ -418,6 +421,45 @@ page_fixture() {
     : >"$d/sent"
     : >"$d/writes"
 }
+page_fixture restricted
+jq '.versions[0].definition.reads=[]' "$d/empty" >"$d/workspace"
+if record normal; then
+    echo "Disabled collection still reached source and created records" >&2
+    wc -l "$d/sent" "$d/writes" >&2
+    exit 1
+fi
+grep -q '^Read refused at destination' "$d/err"
+jq '.read={key:"observations",service:"archive",operation:"list_entries"}' "$d/binding.json" >"$d/bound"
+cp "$d/bound" "$d/binding.json"
+refuse_record denied destination
+cp "$d/empty" "$d/workspace"
+refuse_record denied destination
+jq '.versions[0].definition |= (.roles=["research"] | .reads=[{
+    key:"observations",label:"Collect",service:"archive",operation:"list_entries",role:"research",
+    view:"selected",fields:["origin","kind","when","title","status"],limit:2,
+    choices:[{field:"kind",options:["root","attachment"]}]}])' "$d/empty" >"$d/declared"
+for bad in '.role="sales"' '.key="other"' '.operation="other"' '.service="other"' '.limit=1' \
+    '.view="other"' '.fields|=.[1:]' '.choices[0].options=["attachment"]' '.fields+=["extra"]'; do
+    jq ".versions[0].definition.reads[0]|=($bad)" "$d/declared" >"$d/workspace"
+    refuse_record denied destination
+done
+jq '.versions[0].definition.reads+=.versions[0].definition.reads' "$d/declared" >"$d/workspace"
+refuse_record denied destination
+cp "$d/declared" "$d/workspace"
+for bad in 'del(.read)' '.read=null' '.read.extra="unused"' '.read.operation="other"' \
+    '.capture.page.variants[1].fields.kind=[{path:["kind"]}]'; do
+    jq "$bad" "$d/bound" >"$d/binding.json"
+    refuse_record denied destination
+done
+test ! -s "$d/sent" && test ! -s "$d/writes" || exit 1
+cp "$d/bound" "$d/binding.json"
+refuse_record republished publication
+test "$(cat "$d/sent")" = sent && test ! -s "$d/writes" || exit 1
+record normal || { cat "$d/err"; exit 1; }
+record recovered || { cat "$d/err"; exit 1; }
+test "$(wc -l <"$d/sent")" -eq 2 && test "$(wc -l <"$d/writes")" -eq 2 || exit 1
+echo 'Published reads: disabled, missing, mismatched, out of scope and changed publication refused. Bound replay passed'
+rm "$d/spacing"
 page_fixture two
 test ! -e "$d/spacing"
 record normal || { cat "$d/err"; exit 1; }

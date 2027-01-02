@@ -1,6 +1,7 @@
 {
-  "format": "orbit.work/1",
+  "format": "orbit.work/2",
   "definition": {
+    "reads": [],
     "roles": [
       "p1"
     ],

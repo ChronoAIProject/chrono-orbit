@@ -104,7 +104,7 @@ if [ "$mode" != read ]; then
                 and (if $paged then pagination else true end)))
     ' "$plan" >/dev/null 2>&1 || deny capture
 else
-    jq -e 'has("capture")|not' "$plan" >/dev/null || deny mode
+    jq -e 'has("capture") or has("read") | not' "$plan" >/dev/null || deny mode
 fi
 jq -ne --stream --rawfile raw "$stage/request" --slurpfile plans "$plan" --arg issuer "$issuer" '
     def uuid: type=="string" and test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\z");
@@ -278,6 +278,12 @@ recheck() {
     authorize
     read_config binding >"$stage/current"
     cmp -s "$plan" "$stage/current" || deny conflict
+    if jq -e 'has("read")' "$plan" >/dev/null; then
+        # Published versions are immutable. Never continue a selection on a
+        # replacement publication, including after a partial write.
+        # shellcheck disable=SC2016
+        get browser publication "$blueprint" '.published==$p.capture.version'
+    fi
     jq -e '.until>now' "$plan" >/dev/null || deny expired
 }
 fresh=false
@@ -307,6 +313,23 @@ else
         | select(all($options[]; . as $opt |
             all($o.fields[]; .key as $k | .required==false or ($opt|has($k)))))
         | ($options|add|keys) as $keys
+        # Local approval pins one endpoint and one exact request. The
+        # publication can restrict that choice, never supply it.
+        | $plan[0] as $p
+        | select(if ($definition|has("reads")) or ($p|has("read")) then
+            ($p.read|type=="object" and keys==["key","operation","service"])
+            and ($definition.reads|type=="array")
+            and ([$definition.reads[]|select(.key==$p.read.key)]|unique_row
+                | . as $rule
+                | .service==$p.read.service and .operation==$p.read.operation
+                and .role==$p.node and .view==$c.view and ($definition.roles|index($rule.role)!=null)
+                and (.fields|sort)==$keys and (.limit|type=="number" and .>=($c.page.limit // 1))
+                and ($c|has("links")|not)
+                and (.choices|type=="array" and all(.[]; . as $choice |
+                    all($options[]; .[$choice.field] as $parts |
+                        ($parts|type=="array" and length==1 and (.[0]|keys==["literal"]))
+                        and ($choice.options|index($parts[0].literal)!=null)))))
+          else true end)
         | select(all($c.page.stable[]?; . as $k | $keys|index($k)!=null))
         | ($c.links // []) as $links
         | select(all($links[]; . as $link

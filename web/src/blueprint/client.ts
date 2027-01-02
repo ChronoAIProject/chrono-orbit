@@ -66,8 +66,13 @@ export type Handoff = {
   label: string; workflow: string; role: string; view: string; fields: string[]
   output: string; skill: string; skillVersion: string; fromWorkflow?: string | null
 }
+type ReadRequirement = {
+  key:string; label:string; service:string; operation:string; role:string; view:string
+  fields:string[]; choices:{field:string; options:string[]}[]; limit:number
+}
 export type Definition = {
   handoffs?: Handoff[] | null
+  reads?: ReadRequirement[] | null
   roles?: string[]
   objects: ObjectType[]
   edges: { key: string; from: string; to: string; maxTargets: number }[]
@@ -405,13 +410,52 @@ export function workFlows(versions: FlowVersion[]) {
   return [...current.values()].filter(({graph}) => workGraph(graph))
 }
 
-export type WorkPackage = {format:'orbit.work/1'; definition:Definition; workflows:FlowGraph[]}
+export type WorkPackage = {format:'orbit.work/1'|'orbit.work/2'; definition:Definition; workflows:FlowGraph[]}
+
+// Resolve only declarations, never the importing company's permissions.
+export function readRequirements(d:Definition) {
+  if (d.reads===undefined) return undefined
+  const identifier = (value:unknown) => typeof value==='string' && /^[a-z][a-z0-9_]{0,47}$/.test(value)
+  const caption = (value:unknown) => typeof value==='string' && !!value.trim() && new TextEncoder().encode(value.trim()).length<=200
+  if (!Array.isArray(d.reads) || d.reads.length>64) throw Error('invalid_read_requirement')
+  const used = new Set<string>()
+  const views = uniqueBy(d.views,v=>v.key)
+  const objects = uniqueBy(d.objects,o=>o.key)
+  return d.reads.map(r=>{
+    const view = views.get(r.view)
+    const object = view && objects.get(view.object)
+    if (Object.keys(r).length!==9 || !identifier(r.key) || used.has(r.key) || !caption(r.label) ||
+        !identifier(r.service) || !identifier(r.operation) || !caption(r.role) || !d.roles?.includes(r.role) ||
+        !Number.isInteger(r.limit) || r.limit<1 || r.limit>64 || !view || !object || !caption(object.label) ||
+        !Array.isArray(view.columns) || !Array.isArray(r.fields) || !r.fields.length || r.fields.length>32 ||
+        new Set(r.fields).size!==r.fields.length || object.fields.some(f=>f.required && !r.fields.includes(f.key)) ||
+        !Array.isArray(r.choices) || new Set(r.choices.map(c=>c.field)).size!==r.choices.length) throw Error('invalid_read_requirement')
+    used.add(r.key)
+    const fields = uniqueBy(object.fields,f=>f.key)
+    const columns = r.fields.map(key=>{
+      const field=fields.get(key)
+      if (!identifier(key) || !view.columns.includes(key) || !field || !caption(field.label) ||
+          !['text','choice','dateTime'].includes(field.fieldType.kind)) throw Error('invalid_read_requirement')
+      return field
+    })
+    const captions=viewPresentation(view,object,d.edges).captions
+    const choices=r.choices.map(c=>{
+      const field=columns.find(f=>f.key===c.field)
+      const type=field?.fieldType
+      if (Object.keys(c).length!==2 || !field || type?.kind!=='choice' || !Array.isArray(type.options) ||
+          !Array.isArray(c.options) || !c.options.length || c.options.length>32 || new Set(c.options).size!==c.options.length ||
+          !c.options.every(v=>identifier(v) && type.options.includes(v))) throw Error('invalid_read_requirement')
+      return {field,options:c.options.map(key=>captions?.options.get(c.field)?.get(key) ?? key)}
+    })
+    return {rule:r,object,columns,choices}
+  })
+}
 
 // Check references used in the preview. Only the server can authorize and validate a publication.
 function linkedWork(pack: WorkPackage) {
   const {definition:d, workflows} = pack
   const steps = d.handoffs
-  if (pack.format !== 'orbit.work/1' || Object.keys(pack).length !== 3 ||
+  if (pack.format !== (readRequirements(d)===undefined ? 'orbit.work/1' : 'orbit.work/2') || Object.keys(pack).length !== 3 ||
       !Array.isArray(steps) || !steps.length || steps.length > 64 ||
       !Array.isArray(workflows) || workflows.length !== steps.length ||
       ![d.views,d.roles,d.objects,d.edges].every(Array.isArray)) return false
@@ -460,8 +504,8 @@ export function portableWork(data: Pick<Workspace,'published'|'versions'|'workfl
   if (!definition?.handoffs?.length) return null
   const keys = new Set(definition.handoffs.map(step=>step.workflow))
   const workflows = workFlows(data.workflows.versions).filter(v => keys.has(v.graph.key)).map(v=>v.graph)
-  const pack: WorkPackage = {format:'orbit.work/1',definition,workflows}
-  return linkedWork(pack) ? pack : null
+  const pack: WorkPackage = {format:definition.reads===undefined ? 'orbit.work/1' : 'orbit.work/2',definition,workflows}
+  try { return linkedWork(pack) ? pack : null } catch { return null }
 }
 
 type WorkInput = { id: string; version: number; view: string; object: string; artifact: boolean; fields: Field[] }

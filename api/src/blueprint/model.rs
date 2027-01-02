@@ -23,6 +23,30 @@ pub struct Definition {
     /// Omission preserves the free-form authoring contract of earlier definitions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoffs: Option<Vec<Handoff>>,
+    /// Logical collection requirements only. A present empty list stops collection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reads: Option<Vec<ReadRequirement>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadRequirement {
+    pub key: String,
+    pub label: String,
+    pub service: String,
+    pub operation: String,
+    pub role: String,
+    pub view: String,
+    pub fields: Vec<String>,
+    pub choices: Vec<ReadChoice>,
+    pub limit: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadChoice {
+    pub field: String,
+    pub options: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
@@ -383,7 +407,7 @@ fn validate_object(
     }
 }
 
-// verus-boundary 4425aef1960556d1a51084098735c8540131f2f9fc36e3bd91fbd953aa8a4d7f Maps the JSON graph and field indexes to policy::graph_limits, policy::cardinality, policy::valid_column and policy::handoff_schema. Resolve projection keys against this definition only.
+// verus-boundary 8f8533ba0d3707828a56b753cc03552b08ecdce95cfc1a882aba82ff062d579c Maps the JSON graph and field indexes to policy::graph_limits, policy::cardinality, policy::valid_column, policy::read_projection and policy::handoff_schema. Resolve projection keys against this definition only.
 pub fn validate(definition: &Definition) -> Vec<Problem> {
     let mut problems = Vec::new();
     if !policy::graph_limits(
@@ -458,6 +482,69 @@ pub fn validate(definition: &Definition) -> Vec<Problem> {
                     format!("/views/{index}/columns/{column}"),
                     "invalid_column",
                 ));
+            }
+        }
+    }
+    if let Some(reads) = &definition.reads {
+        if !policy::read_count(reads.len()) {
+            problems.push(issue("/reads", "definition_limit_exceeded"));
+            return problems;
+        }
+        keys(
+            reads.iter().map(|r| r.key.as_str()),
+            "/reads",
+            &mut problems,
+        );
+        for (i, read) in reads.iter().enumerate() {
+            let path = format!("/reads/{i}");
+            let view = definition.views.iter().find(|v| v.key == read.view);
+            let object = view.and_then(|v| definition.objects.iter().find(|o| o.key == v.object));
+            for (key, valid) in [
+                ("label", label(&read.label)),
+                ("service", identifier(&read.service)),
+                ("operation", identifier(&read.operation)),
+                ("role", definition.roles.contains(&read.role)),
+                ("view", object.is_some()),
+                ("limit", policy::cardinality(read.limit)),
+            ] {
+                if !valid {
+                    problems.push(issue(format!("{path}/{key}"), "invalid_read_requirement"));
+                }
+            }
+            let (Some(view), Some(object)) = (view, object) else {
+                continue;
+            };
+            let field = |key: &str| object.fields.iter().find(|f| f.key == key);
+            if !policy::read_projection(
+                unique_options(&read.fields, |key| view.columns.iter().any(|k| k == key)),
+                read.fields.iter().all(|key| {
+                    field(key).is_some_and(|f| {
+                        matches!(
+                            f.field_type,
+                            FieldType::Text {} | FieldType::Choice { .. } | FieldType::DateTime {}
+                        )
+                    })
+                }),
+                object
+                    .fields
+                    .iter()
+                    .all(|f| !f.required || read.fields.contains(&f.key)),
+            ) {
+                problems.push(issue(format!("{path}/fields"), "invalid_read_requirement"));
+            }
+            let mut seen = BTreeSet::new();
+            for (j, choice) in read.choices.iter().enumerate() {
+                if !policy::valid_column(
+                    read.fields.contains(&choice.field),
+                    seen.insert(&choice.field),
+                ) || !matches!(field(&choice.field).map(|f| &f.field_type),
+                        Some(FieldType::Choice { options }) if unique_options(&choice.options, |v| options.iter().any(|s|s == v)))
+                {
+                    problems.push(issue(
+                        format!("{path}/choices/{j}"),
+                        "invalid_read_requirement",
+                    ));
+                }
             }
         }
     }

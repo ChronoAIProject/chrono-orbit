@@ -777,6 +777,117 @@ fn portable_case(money: bool) -> (Workspace, Value, Value) {
 }
 
 #[test]
+fn portable_reads_declare_only_local_requirements_and_cannot_be_silently_dropped() {
+    let (_, _, mut package) = portable_case(true);
+    let mut legacy = Workspace::default();
+    let install = |w: &mut Workspace, value: &Value| {
+        work_change(w, json!({"kind":"installWork","package":value}))
+    };
+    install(&mut legacy, &package).unwrap();
+    let stored = mongodb::bson::serialize_to_document(&legacy).unwrap();
+    let legacy: Workspace = mongodb::bson::deserialize_from_document(stored).unwrap();
+    assert_eq!(
+        serde_json::to_value(&legacy.published().unwrap().definition).unwrap(),
+        package["definition"]
+    );
+    let requirement = json!({"key":"lookup","label":"Import categories","service":"archive","operation":"list_items",
+        "role":"analyst","view":"continue","fields":["risk"],"limit":5,
+        "choices":[{"field":"risk","options":["low"]}]});
+    package["format"] = json!("orbit.work/2");
+    package["definition"]["reads"] = json!([requirement]);
+    for (key, value) in [
+        ("key", json!("bad key")),
+        ("operation", json!("https://example.invalid")),
+        ("service", json!("../archive")),
+        ("label", json!(" ")),
+        ("role", json!("other")),
+        ("view", json!("unknown")),
+        ("fields", json!(["hidden"])),
+        ("fields", json!(["risk", "risk"])),
+        ("limit", json!(65)),
+        ("limit", json!(0)),
+        ("choices", json!([{"field":"risk","options":["unknown"]}])),
+        ("choices", json!([{"field":"risk","options":[]}])),
+    ] {
+        let mut w = Workspace::default();
+        let mut bad = package.clone();
+        bad["definition"]["reads"][0][key] = value;
+        let Err(Failure::Invalid(errors)) = install(&mut w, &bad) else {
+            panic!("accepted {key}")
+        };
+        assert!(
+            errors.iter().any(|e| e
+                .path
+                .starts_with(&format!("/change/package/definition/reads/0/{key}"))),
+            "{errors:?}"
+        );
+        assert_eq!(w.revision, 0);
+        assert!(
+            w.versions.is_empty() && w.workflows.versions.is_empty() && w.workflows.runs.is_empty()
+        );
+    }
+    for field in [
+        "credential",
+        "url",
+        "connection",
+        "subject",
+        "code",
+        "agent",
+    ] {
+        let mut bad = package.clone();
+        bad["definition"]["reads"][0][field] = json!("private");
+        assert!(serde_json::from_value::<WorkPackage>(bad).is_err());
+    }
+    let mut w = Workspace::default();
+    let mut duplicate = package.clone();
+    duplicate["definition"]["reads"] = json!([requirement, requirement]);
+    assert!(matches!(
+        install(&mut w, &duplicate),
+        Err(Failure::Invalid(_))
+    ));
+    let mut downgrade = package.clone();
+    downgrade["format"] = json!("orbit.work/1");
+    assert!(matches!(
+        install(&mut w, &downgrade),
+        Err(Failure::Invalid(_))
+    ));
+    let mut invalid = package.clone();
+    invalid["definition"]["reads"][0]["view"] = json!("select");
+    invalid["definition"]["reads"][0]["fields"] = json!(["amount"]);
+    invalid["definition"]["reads"][0]["choices"] = json!([]);
+    assert!(matches!(
+        install(&mut w, &invalid),
+        Err(Failure::Invalid(_))
+    ));
+    assert_eq!(install(&mut w, &package).unwrap().version, 6);
+    let stored = mongodb::bson::serialize_to_document(&w).unwrap();
+    let mut w: Workspace = mongodb::bson::deserialize_from_document(stored).unwrap();
+    assert_eq!(
+        serde_json::to_value(&w.published().unwrap().definition).unwrap(),
+        package["definition"]
+    );
+    let mut disabled = package["definition"].clone();
+    disabled["reads"] = json!([]);
+    let draft = work_change(
+        &mut w,
+        json!({"kind":"edit","base":6,"definition":disabled}),
+    )
+    .unwrap();
+    let live = work_change(&mut w, json!({"kind":"publish","draft":draft.version})).unwrap();
+    disabled.as_object_mut().unwrap().remove("reads");
+    let draft = work_change(
+        &mut w,
+        json!({"kind":"edit","base":live.version,"definition":disabled}),
+    )
+    .unwrap();
+    assert!(matches!(
+        work_change(&mut w, json!({"kind":"publish","draft":draft.version})),
+        Err(Failure::Conflict("reads_required"))
+    ));
+    assert_eq!(w.published().unwrap().revision, live.version);
+}
+
+#[test]
 fn portable_work_requires_a_complete_unbound_graph_before_any_publication() {
     for money in [true, false] {
         let (origin, request, package) = portable_case(money);

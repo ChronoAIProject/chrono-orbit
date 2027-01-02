@@ -1,6 +1,72 @@
 {
-  "format": "orbit.work/1",
+  "format": "orbit.work/2",
   "definition": {
+    "reads": [
+      {
+        "key": "owned_public",
+        "label": "自有时间线 · 公开读数",
+        "role": "p0",
+        "service": "public_feed",
+        "operation": "list_by_author",
+        "view": "source_entries",
+        "limit": 25,
+        "fields": [
+          "record_key", "revision_tag", "source_id", "source_stamp", "origin_ref", "thread_id",
+          "observed_at", "origin_at", "sample_value", "read_unit", "funding", "reach_count",
+          "save_count", "reply_count", "repost_count", "quote_count", "coverage", "qualifiers",
+          "kind", "post_kind", "activity", "related_source_id"
+        ],
+        "choices": [
+          {"field":"kind","options":["owned","reply","repost"]},
+          {"field":"activity","options":["original","quote","reply","repost"]},
+          {"field":"read_unit","options":["public"]},
+          {"field":"funding","options":["unknown"]}
+        ]
+      },
+      {
+        "key": "peer_activity",
+        "label": "同行动态 · 含回复和转发",
+        "role": "p0",
+        "service": "public_feed",
+        "operation": "list_by_author",
+        "view": "source_entries",
+        "limit": 5,
+        "fields": [
+          "record_key", "revision_tag", "source_id", "source_stamp", "origin_ref", "thread_id",
+          "observed_at", "origin_at", "sample_value", "read_unit", "funding", "reach_count",
+          "save_count", "reply_count", "repost_count", "quote_count", "coverage", "qualifiers",
+          "kind", "review_scope", "activity", "related_source_id"
+        ],
+        "choices": [
+          {"field":"kind","options":["peer"]},
+          {"field":"activity","options":["original","quote","reply","repost"]},
+          {"field":"read_unit","options":["public"]},
+          {"field":"funding","options":["unknown"]}
+        ]
+      },
+      {
+        "key": "peer_sample",
+        "label": "同行取样 · 仅原创和引用",
+        "role": "p0",
+        "service": "public_feed",
+        "operation": "list_by_author",
+        "view": "source_entries",
+        "limit": 25,
+        "fields": [
+          "record_key", "revision_tag", "source_id", "source_stamp", "origin_ref", "thread_id",
+          "observed_at", "origin_at", "sample_value", "read_unit", "funding", "reach_count",
+          "save_count", "reply_count", "repost_count", "quote_count", "coverage", "qualifiers",
+          "kind", "review_scope", "activity", "related_source_id", "post_kind"
+        ],
+        "choices": [
+          {"field":"kind","options":["peer"]},
+          {"field":"activity","options":["original","quote"]},
+          {"field":"post_kind","options":["original","quote"]},
+          {"field":"read_unit","options":["public"]},
+          {"field":"funding","options":["unknown"]}
+        ]
+      }
+    ],
     "roles": [
       "p0"
     ],

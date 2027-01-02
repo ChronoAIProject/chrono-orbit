@@ -1,0 +1,96 @@
+{
+  "peer_activity": {
+    "read": {"key":"peer_activity","service":"public_feed","operation":"list_by_author"},
+    "query": {"max_results":"5","post.fields":"created_at,conversation_id,public_metrics"},
+    "maxBytes": 65536,
+    "capture": {
+      "view": "source_entries",
+      "rows": ["data"],
+      "match": [{"path":["author_id"],"equals":"890102"}],
+      "fields": {
+        "record_key": [{"literal":"同行动态 · "},{"path":["author_id"]},{"literal":" · "},{"path":["id"]},{"literal":" · "},{"observedAt":true}],
+        "revision_tag": [{"literal":"同行动态 · "},{"observedAt":true}],
+        "source_id": [{"literal":"peer_activity · "},{"path":["author_id"]},{"literal":" · "},{"path":["id"]}],
+        "source_stamp": [{"literal":"发布时间 "},{"path":["created_at"]},{"literal":" · 版本 "},{"path":["edit_history_post_ids",0]}],
+        "origin_ref": [{"literal":"本机模拟 X · 作者 "},{"path":["author_id"]},{"literal":" · 原编号 "},{"path":["id"]}],
+        "thread_id": [{"path":["conversation_id"]}],
+        "observed_at": [{"observedAt":true}],
+        "origin_at": [{"path":["created_at"]}],
+        "sample_value": [{"path":["text"]}],
+        "read_unit": [{"literal":"public"}],
+        "funding": [{"literal":"unknown"}],
+        "reach_count": [{"path":["public_metrics","impression_count"]}],
+        "save_count": [{"path":["public_metrics","bookmark_count"]}],
+        "reply_count": [{"path":["public_metrics","reply_count"]}],
+        "repost_count": [{"path":["public_metrics","repost_count"]}],
+        "quote_count": [{"path":["public_metrics","quote_count"]}],
+        "coverage": [{"more":"truncated","end":"partial"}],
+        "qualifiers": [{"more":"仅此作者公开读数，仍有下一页。推广待核。","end":"仅此作者本次公开样本，未见续页标识。推广待核。"},{"literal":" 关联类型与原编号 "},{"ranked":true}],
+        "review_scope": [{"literal":"同行动态"}],
+        "kind": [{"literal":"peer"}]
+      },
+      "page": {
+        "limit": 5,
+        "identity": "source_id",
+        "ranked": {"field":"referenced_posts","kind":"type","id":"id","format":"digits","order":["retweeted","replied_to","quoted"]},
+        "stable": ["sample_value","origin_at","thread_id","kind","activity","related_source_id"],
+        "sampling": {"at":"observed_at","created":"origin_at","minGapSeconds":300,"repeatBeforeSeconds":2678400,"futureSeconds":60},
+        "count": ["meta","result_count"],
+        "next": ["meta","next_token"],
+        "errors": ["errors"],
+        "variants": [
+          {"when":{"path":["referenced_posts"],"absent":true},"fields":{"activity":[{"literal":"original"}]}},
+          {"when":{"path":["referenced_posts",0,"type"],"equals":"quoted"},"fields":{"activity":[{"literal":"quote"}],"related_source_id":[{"path":["referenced_posts",0,"id"]}]}},
+          {"when":{"path":["referenced_posts",0,"type"],"equals":"replied_to"},"fields":{"activity":[{"literal":"reply"}],"related_source_id":[{"path":["referenced_posts",0,"id"]}]}},
+          {"when":{"path":["referenced_posts",0,"type"],"equals":"retweeted"},"fields":{"activity":[{"literal":"repost"}],"related_source_id":[{"path":["referenced_posts",0,"id"]}]}}
+        ]
+      }
+    }
+  },
+  "peer_sample": {
+    "read": {"key":"peer_sample","service":"public_feed","operation":"list_by_author"},
+    "query": {"max_results":"25","post.fields":"created_at,conversation_id,public_metrics","exclude":"retweets,replies"},
+    "maxBytes": 65536,
+    "capture": {
+      "view": "source_entries",
+      "rows": ["data"],
+      "match": [{"path":["author_id"],"equals":"890102"}],
+      "fields": {
+        "record_key": [{"literal":"同行取样 · "},{"path":["author_id"]},{"literal":" · "},{"path":["id"]},{"literal":" · "},{"observedAt":true}],
+        "revision_tag": [{"literal":"同行取样 · "},{"observedAt":true}],
+        "source_id": [{"literal":"peer_sample · "},{"path":["author_id"]},{"literal":" · "},{"path":["id"]}],
+        "source_stamp": [{"literal":"发布时间 "},{"path":["created_at"]},{"literal":" · 版本 "},{"path":["edit_history_post_ids",0]}],
+        "origin_ref": [{"literal":"本机模拟 X · 作者 "},{"path":["author_id"]},{"literal":" · 原编号 "},{"path":["id"]}],
+        "thread_id": [{"path":["conversation_id"]}],
+        "observed_at": [{"observedAt":true}],
+        "origin_at": [{"path":["created_at"]}],
+        "sample_value": [{"path":["text"]}],
+        "read_unit": [{"literal":"public"}],
+        "funding": [{"literal":"unknown"}],
+        "reach_count": [{"path":["public_metrics","impression_count"]}],
+        "save_count": [{"path":["public_metrics","bookmark_count"]}],
+        "reply_count": [{"path":["public_metrics","reply_count"]}],
+        "repost_count": [{"path":["public_metrics","repost_count"]}],
+        "quote_count": [{"path":["public_metrics","quote_count"]}],
+        "coverage": [{"more":"truncated","end":"partial"}],
+        "qualifiers": [{"more":"仅此作者公开读数，仍有下一页。推广待核。","end":"仅此作者本次公开样本，未见续页标识。推广待核。"},{"literal":" 关联类型与原编号 "},{"ranked":true}],
+        "review_scope": [{"literal":"同行取样"}],
+        "kind": [{"literal":"peer"}]
+      },
+      "page": {
+        "limit": 25,
+        "identity": "source_id",
+        "ranked": {"field":"referenced_posts","kind":"type","id":"id","format":"digits","order":["retweeted","replied_to","quoted"]},
+        "stable": ["sample_value","origin_at","thread_id","kind","post_kind","activity","related_source_id"],
+        "sampling": {"at":"observed_at","created":"origin_at","minGapSeconds":300,"repeatBeforeSeconds":2678400,"futureSeconds":60},
+        "count": ["meta","result_count"],
+        "next": ["meta","next_token"],
+        "errors": ["errors"],
+        "variants": [
+          {"when":{"path":["referenced_posts"],"absent":true},"fields":{"post_kind":[{"literal":"original"}],"activity":[{"literal":"original"}]}},
+          {"when":{"path":["referenced_posts",0,"type"],"equals":"quoted"},"fields":{"post_kind":[{"literal":"quote"}],"activity":[{"literal":"quote"}],"related_source_id":[{"path":["referenced_posts",0,"id"]}]}}
+        ]
+      }
+    }
+  }
+}

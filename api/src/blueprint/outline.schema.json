@@ -392,6 +392,36 @@
             "additionalProperties": false
           }
         },
+        "reads": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "key": {"type":"string"},
+              "label": {"type":"string"},
+              "service": {"type":"string"},
+              "operation": {"type":"string"},
+              "role": {"type":"string"},
+              "view": {"type":"string"},
+              "fields": {"type":"array","items":{"type":"string"}},
+              "choices": {
+                "type":"array",
+                "items": {
+                  "type":"object",
+                  "properties": {
+                    "field":{"type":"string"},
+                    "options":{"type":"array","items":{"type":"string"}}
+                  },
+                  "required":["field","options"],
+                  "additionalProperties":false
+                }
+              },
+              "limit":{"type":"integer"}
+            },
+            "required":["key","label","service","operation","role","view","fields","choices","limit"],
+            "additionalProperties":false
+          }
+        },
         "handoffs": {
           "anyOf": [
             {
@@ -458,7 +488,8 @@
         "objects",
         "edges",
         "views",
-        "handoffs"
+        "handoffs",
+        "reads"
       ],
       "additionalProperties": false
     },

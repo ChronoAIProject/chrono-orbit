@@ -1264,6 +1264,37 @@ test('a work export uses the publication, excluding drafts, other graphs and ten
   assert.equal(portableWork(data),null)
 })
 
+test('portable reads require the new format, visible fields and a local role with bounded choices', () => {
+  const data = packageSource()
+  const definition: Version['definition'] = data.versions[0].definition
+  const object = definition.objects[0]
+  object.fields = [
+    {key:'ref',label:'Category',required:true,fieldType:{kind:'choice',options:['one','two']}},
+    {key:'private',label:'Notes',required:false,fieldType:{kind:'text'}}
+  ]
+  const read = {key:'notes',label:'Read',role:'team',view:'entry',service:'catalog',operation:'lookup',
+    fields:['ref'],limit:64,choices:[{field:'ref',options:['one']}]}
+  definition.reads = [read]
+  const pack = portableWork(data)!
+  assert.equal(pack.format,'orbit.work/2')
+  assert.deepEqual(previewWork(JSON.stringify(pack)),pack)
+  assert.equal(previewWork(JSON.stringify({...pack,format:'orbit.work/1'})),null)
+  const preview = (reads:unknown) => previewWork(JSON.stringify({...pack,definition:{...definition,reads}}))
+  for (const invalid of [undefined,null,{},[read,read],Array.from({length:65},(_,i)=>({...read,key:'key'+i})),
+      ...[{key:'../remote'},{role:'lost'},{view:'missing'},{limit:0},{limit:1.5},{limit:65},
+        {service:'http://example.invalid'},{operation:'run()'},{credential:'hidden'},{fields:['private']},
+        {fields:['ref','ref']},{choices:[{field:'ref',options:['other']}]},{choices:[...read.choices,...read.choices]},
+        {choices:[{field:'ref',options:['one','one']}]},{choices:[{field:'private',options:['one']}]},
+        {choices:[{...read.choices[0],token:'hidden'}]}].map(bad=>[{...read,...bad}])]) {
+    assert.equal(preview(invalid),null)
+  }
+  object.fields[1].required=true
+  assert.equal(portableWork(data),null)
+  definition.reads=[]
+  assert.deepEqual(preview([])?.definition.reads,[])
+  assert.equal(portableWork(data)?.format,'orbit.work/2')
+})
+
 test('missing, foreign, cyclic and malformed graphs never become a valid package preview', () => {
   const pack = portableWork(packageSource())!
   const step = pack.definition.handoffs![0]

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { LogIn, ShieldCheck, Plus, Settings2, Building2, ChevronRight, FileDown, FileUp, GitBranch, Play, RotateCw } from 'lucide-react'
+import { LogIn, ShieldCheck, Plus, Settings2, Building2, ChevronRight, FileDown, FileUp, GitBranch, Play, RotateCw, Database, Unplug, ListFilter } from 'lucide-react'
 import { messages } from '../messages'
 import { signInHref } from '../account'
 import { deskBrowseRead, deskPendingKey, pageHref, prepareDeskRenewal, rememberDesk } from '../locale'
@@ -17,7 +17,7 @@ import { Upgrade } from './Upgrade'
 import { Workflow } from './Workflow'
 import { Planner } from './Planner'
 import type { Change, Field, Instance, Pending, Preview, Problem, Receipt, Version, WorkPackage, Workspace } from './client'
-import { addMembers, memberOptions, isListCreation, type StudioView, type studioRecords } from './client'
+import { addMembers, memberOptions, isListCreation, readRequirements, type Definition, type StudioView, type studioRecords } from './client'
 import './blueprint.css'
 
 const StudioPanel = lazy(() => import('./WorkPanel').then(m => ({default:m.StudioPanel})))
@@ -148,6 +148,28 @@ function Problems({ items, t }: { items: Problem[]; t: Copy }) {
     <li key={i}>{path && <code>{path} </code>}{t[code] ?? code}</li>)}</ul>
 }
 
+function ReadSummary({definition,t}: {definition:Definition; t:Copy}) {
+  let rows
+  try { rows = readRequirements(definition) } catch { return <p role="alert">{t.invalid_read_requirement}</p> }
+  if (!rows) return null
+  return <div className="bp-reads">
+    <h3><Database size={16}/>{t.packageReads} · {rows.length}</h3>
+    {!rows.length ? <p><Unplug size={15}/>{t.packageNoReads}</p> : <>
+      <p>{t.packageReadScope}</p>
+      <ul>{rows.map(({rule,object,columns,choices})=><li key={rule.key}>
+        <div><strong>{rule.label}</strong><span>{t.packageLimit} {rule.limit}</span></div>
+        <div><span>{t.packageRole} {rule.role}</span><ChevronRight size={14}/><b>{object.label}</b></div>
+        <details>
+          <summary><ListFilter size={14}/> {t.packageColumns} · {columns.length}</summary>
+          <small><code>{rule.service} / {rule.operation} · {rule.key}</code></small>
+          {choices.map(({field,options})=><small key={field.key}><b>{field.label}</b> · {options.join(' / ')}</small>)}
+          <p>{columns.map(f=>f.label).join(' · ')}</p>
+        </details>
+      </li>)}</ul>
+    </>}
+  </div>
+}
+
 function PackageSummary({pack,t}: {pack:WorkPackage; t:Copy}) {
   const {objects,views,handoffs} = pack.definition
   const steps = handoffs!
@@ -166,6 +188,7 @@ function PackageSummary({pack,t}: {pack:WorkPackage; t:Copy}) {
         <small>{t.packageFields} · {fields.join(' · ')}</small>
       </li>
     })}</ul>
+    <ReadSummary definition={pack.definition} t={t}/>
     <p>{t.packageScope}</p>
   </section>
 }
@@ -567,6 +590,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
             <p>{t.author} <code>{version.author}</code></p>
             {version.plan && <button onClick={() => setTab('planner')}>{t.proposal} · {version.plan.model}</button>}
             {version.draft && <p>{t.fromDraft} v{version.draft}</p>}
+            {!editingWork && <ReadSummary definition={version.definition} t={t}/>}
             {changes && <details><summary>{t.changes} · v{version.revision} / v{published?.revision} ({changes.length})</summary>
               {changes.map(path => <div key={path}><code>{path}</code></div>)}</details>}
             {version.definition.objects.map(object => <section key={object.key}>

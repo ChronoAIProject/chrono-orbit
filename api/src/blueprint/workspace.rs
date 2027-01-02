@@ -281,7 +281,7 @@ impl Workspace {
         }
     }
 
-    // verus-boundary b66d8cc7df6bc14d3053870678f7ce7f8f9e5a1735fa4da2305dea7a5930be9a Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
+    // verus-boundary 2bc32083fa665d7fca92bc777bacde8da1aee0df5a025eb58220402f835b4898 Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
     pub fn apply(&mut self, author: &str, command: Command) -> Outcome<Receipt> {
         let revision = policy::next_revision(self.revision, command.expected_revision)
             .ok_or(Failure::Conflict("revision_conflict"))?;
@@ -434,10 +434,10 @@ impl Workspace {
                 }
                 if let Some(prior) = self.published() {
                     if let Some(problem) = self.role_problems(prior, &source.definition).first() {
-                        return Err(Failure::Conflict(if problem.code == "handoffs_required" {
-                            "handoffs_required"
-                        } else {
-                            "referenced_role"
+                        return Err(Failure::Conflict(match problem.code.as_str() {
+                            "handoffs_required" => "handoffs_required",
+                            "reads_required" => "reads_required",
+                            _ => "referenced_role",
                         }));
                     }
                 }
@@ -541,7 +541,7 @@ impl Workspace {
         Ok(receipt)
     }
 
-    // verus-boundary 0805069ffe47a878951ca48204e10d9684c33ee5d3db3f6f63d3c46f5ef7d72b Resolve package-local graph references and extract entry facts for policy::package_size, policy::empty_work_target and policy::portable_handoff. Stage existing commands privately before replacing the caller's workspace.
+    // verus-boundary 5de5f652c34d9c75bfb49d553793962340b2393d0714460a9917fad986f66498 Resolve package-local graph references and extract entry facts for policy::package_format, policy::package_size, policy::empty_work_target and policy::portable_handoff. Stage existing commands privately before replacing the caller's workspace.
     fn install_work(&mut self, author: &str, package: WorkPackage) -> Outcome<Receipt> {
         if !policy::empty_work_target(
             self.versions.len(),
@@ -560,20 +560,13 @@ impl Workspace {
         };
         let steps = package.definition.handoffs.as_deref().unwrap_or_default();
         let graphs: BTreeMap<_, _> = package.workflows.iter().map(|g| (&g.key, g)).collect();
-        if !policy::package_size(
+        let format = policy::package_format(
+            package.definition.reads.is_some(),
             package.format == "orbit.work/1",
-            package.workflows.len(),
-            graphs.len(),
-            steps.len(),
-        ) {
-            return Err(invalid(
-                if package.format == "orbit.work/1" {
-                    "workflows"
-                } else {
-                    "format"
-                }
-                .into(),
-            ));
+            package.format == "orbit.work/2",
+        );
+        if !policy::package_size(format, package.workflows.len(), graphs.len(), steps.len()) {
+            return Err(invalid(if format { "workflows" } else { "format" }.into()));
         }
         let mut staged = self.clone();
         let mut apply = |change| {

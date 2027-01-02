@@ -1,4 +1,5 @@
 {
+  "read": {"key":"owned_public","service":"public_feed","operation":"list_by_author"},
   "query": {
     "max_results": "25",
     "post.fields": "created_at,conversation_id,public_metrics"
