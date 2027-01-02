@@ -670,3 +670,50 @@ for bad in '.created="unknown"' '.at="origin"' '.minGapSeconds=-1' '.futureSecon
 done
 test ! -s "$d/sent" && test ! -s "$d/writes" || exit 1
 echo 'First observation, future, duplicate skipped ID, suspended source, partial history and invalid policy passed'
+
+# A multi-valued array must have the same primary member in either order.
+# These checks use read-only projections with a repeat window to prevent
+# writes until all the expected stable columns match the original receipt.
+ranked_fixture() {
+    cadence_fixture "$1"
+    jq '.capture.page.ranked={field:"parts",kind:"tag",id:"ref",format:"digits",order:["first","second"]}
+      | .capture.page.variants=[{when:{path:["parts",0,"tag"],equals:"first"},
+          fields:{kind:[{literal:"attachment"}],titleKey:[{path:["parts",0,"ref"]}],details:[{ranked:true}]}},
+         {when:{path:["parts"],absent:true},fields:{kind:[{literal:"root"}]}}]
+      | .capture.page.stable+=["titleKey","details"]
+      | .capture.page.sampling.minGapSeconds=200' "$d/binding.json" >"$d/ranked"
+    cp "$d/ranked" "$d/binding.json"
+    jq '.versions[0].definition |= (.views[0].columns+=["titleKey","details"] |
+          .objects[0].fields+=[{key:"titleKey",required:false,fieldType:{kind:"text"}},
+                          {key:"details",required:false,fieldType:{kind:"text"}}])
+        | .views[0].rows[0].values+={kind:"attachment",titleKey:"12",details:([["first","12"],["second","11"]]|tojson)}
+        | .views[0].rows[1].values.kind="root"
+        | .instances[0].record.values=.views[0].rows[0].values
+        | .instances[1].record.values=.views[0].rows[1].values' "$d/history" >"$d/workspace"
+    jq '.items[0].parts=[{tag:"second",ref:"11",extra:"hidden"},{tag:"first",ref:"12"}]' "$d/source" >"$d/parts"
+    cp "$d/parts" "$d/source"
+    jq '.items[0].parts=[]' "$d/next" >"$d/absent"
+    mv "$d/absent" "$d/next"
+}
+ranked_fixture ordered
+record normal || { cat "$d/err"; exit 1; }
+jq -e '.count==0 and (.pages|length)==2 and all(.pages[];.recent==1)' "$d/out" >/dev/null
+ranked_fixture reversed
+jq '.items[0].parts|=reverse' "$d/parts" >"$d/source"
+record normal || { cat "$d/err"; exit 1; }
+test ! -s "$d/writes"
+ranked_fixture bad_parts
+for bad in '.parts[1].tag="second"' '.parts[0].tag="missing"' '.parts[1].ref="other"' \
+           '.parts[0].ref="99"' '.parts=null' '.parts={}' 'del(.parts[0].ref)';do
+    jq ".items[0]|=($bad)" "$d/parts" >"$d/source"
+    : >"$d/sent"
+    refuse_record invalid projection
+    test ! -s "$d/writes"
+done
+for bad in '.order+=["first"]' '.order=[]' '.format="any"' '.id="tag"' '.extra=1';do
+    jq ".capture.page.ranked|=($bad)" "$d/ranked" >"$d/binding.json"
+    refuse_record invalid capture
+done
+jq 'del(.capture.page.ranked)' "$d/ranked" >"$d/binding.json"
+refuse_record invalid capture
+echo 'Ranked collection: explicit priority, full set, empty, malformed, duplicates and changed secondary passed'

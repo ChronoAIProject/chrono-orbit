@@ -51,17 +51,24 @@ if [ "$mode" != read ]; then
             (type=="number" and fabs<=9007199254740991 and floor==.);
         def source: path_parts and length>0;
         def matcher: keys==["equals","path"] and (.path|source) and (.equals|scalar);
-        def fields($paged): type=="object" and length>0 and all(.[];
+        def fields($paged;$ranked): type=="object" and length>0 and all(.[];
             type=="array" and length>0 and all(.[];
                 .=={observedAt:true} or (keys==["literal"] and (.literal|type=="string"))
                 or (keys==["path"] and (.path|source))
+                or ($ranked and .=={ranked:true})
                 or ($paged and keys==["end","more"] and all(.[];type=="string" and length>0))));
         (.request.query // {}) as $query |
         def seconds: type=="number" and floor==. and .>=0 and .<=9007199254740991;
         def pagination:
             . as $c | (.key|length<=97) and (.page |
-                (del(.variants,.follow,.sampling)|keys)==["count","errors","identity","limit","next","stable"]
+                (del(.variants,.follow,.sampling,.ranked)|keys)==["count","errors","identity","limit","next","stable"]
                 and (.limit|type=="number" and .==floor and .>=1 and .<=64)
+                and ((has("ranked")|not) or (.ranked |
+                    keys==["field","format","id","kind","order"]
+                    and ([.field,.kind,.id]|all(type=="string" and test("^[a-zA-Z0-9_.-]+\\z")))
+                    and .id!=.kind and (.format|IN("digits","text"))
+                    and (.order|type=="array" and length>0 and length<=64 and (unique|length)==length
+                        and all(.[];type=="string" and test("\\S")))))
                 and ((has("sampling")|not) or (.sampling |
                     keys==["at","created","futureSeconds","minGapSeconds","repeatBeforeSeconds"]
                     and ([.at,.created]|all(type=="string" and length>0) and (unique|length)==2)
@@ -78,7 +85,7 @@ if [ "$mode" != read ]; then
                     $c.fields[$k]|type=="array" and any(.[];has("path")))
                 and (.stable|type=="array" and (unique|length)==length and all(.[];type=="string" and length>0))
                 and ((has("variants")|not) or (.variants|type=="array" and length>0 and length<=64 and all(.[];
-                    keys==["fields","when"] and (.fields|fields(true))
+                    keys==["fields","when"] and (.fields|fields(true;$c.page.ranked))
                     and (.when|matcher or (keys==["absent","path"] and .absent==true and (.path|source)))
                     and (.fields|keys|all(.[];. as $k | $c.fields|has($k)|not))))));
         has("maxBytes") and (.capture |
@@ -93,7 +100,7 @@ if [ "$mode" != read ]; then
             and (.view|type=="string" and length>0)
             and (.rows|path_parts)
             and (.match|type=="array" and length>0 and all(.[];matcher))
-            and (has("page") as $paged | (.fields|fields($paged) and any(.[][];has("path")))
+            and (has("page") as $paged | .page.ranked as $ranked | (.fields|fields($paged;$ranked) and any(.[][];has("path")))
                 and (if $paged then pagination else true end)))
     ' "$plan" >/dev/null 2>&1 || deny capture
 else
@@ -386,16 +393,32 @@ else
                    skip:(if $gap==null then null elif $age>=$end then "aged"
                          elif $gap<[$s.minGapSeconds,0] then "recent" else null end)}
               else {row:$row} end;
+        # Sort only the projected copy after the original scope check. A
+        # repeated kind would make the primary member depend on wire order.
+        def ranked($r):
+            if $r==null or (has($r.field)|not) then .
+            elif (.[$r.field]|type)!="array" then error("invalid collection")
+            elif (.[$r.field]|length)==0 then del(.[$r.field])
+            else .[$r.field] |= (
+                if length>($r.order|length) or (unique_by(.[$r.kind])|length)!=length
+                   or any(.[]; .[$r.kind] as $kind |
+                       ($kind|type)!="string" or ($r.order|index($kind))==null or
+                       (.[$r.id]|type!="string" or
+                        (if $r.format=="digits" then test("^[0-9]+\\z") else test("\\S") end|not)))
+                then error("ambiguous collection") end
+                | sort_by(.[$r.kind] as $kind | $r.order|index($kind))) end;
         def extra($page):
             . as $row | if $page.variants then
                 [$page.variants[]|select(.when as $m | $row | matches($m))|.fields]
                 | if length==1 then .[0] else error("unclassified row") end
             else {} end;
         def project($c;$d;$at;$more):
-            . as $row | ($c.fields + extra($c.page)) as $fields
+            $c.page.ranked as $r | ranked($r)
+            | . as $row | ($c.fields + extra($c.page)) as $fields
             | reduce ($d.fields[]|select(.key as $k|$fields|has($k))) as $f ({}; .[$f.key]=(
                 [$fields[$f.key][] |
                     if .observedAt then $at elif has("literal") then .literal
+                    elif .ranked then ([$row[$r.field][]? | [.[$r.kind],.[$r.id]]] | tojson)
                     elif has("more") then (if $more then .more else .end end)
                     else .path as $path | $row | getpath($path) | render end] | join("")
                 | . as $value | if $f.fieldType.kind=="choice" then select($f.fieldType.options|index($value)!=null)

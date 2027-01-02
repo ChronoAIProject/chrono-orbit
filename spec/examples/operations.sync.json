@@ -29,11 +29,18 @@
       "qualifiers": [{
         "more": "自有时间线仍有下一页。仅本页公开读数，未采集其他作者原文，推广待核。",
         "end": "自有时间线本页没有续页标识。仅公开读数，未采集其他作者原文，推广待核。"
-      }]
+      }, {"literal": " 关联类型与原编号 "}, {"ranked": true}]
     },
     "page": {
       "limit": 25,
       "identity": "source_id",
+      "ranked": {
+        "field": "referenced_posts",
+        "kind": "type",
+        "id": "id",
+        "format": "digits",
+        "order": ["retweeted", "replied_to", "quoted"]
+      },
       "stable": ["sample_value", "origin_at", "thread_id", "kind", "post_kind", "activity", "related_source_id"],
       "sampling": {
         "at": "observed_at",
