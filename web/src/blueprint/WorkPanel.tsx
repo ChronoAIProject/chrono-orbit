@@ -1454,18 +1454,31 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   }
   const recent = mine.filter(r => workState(r) === 'active')
   const [kind,chooseKind] = useState('')
-  // Following a second link to the same library can change only the fragment.
-  // Scope the new selection to the URL, even when no new document is mounted.
+  // A link to another revision on this page may change only the fragment.
+  // Never leave an unrelated record's actions under the requested address.
   useEffect(()=>{
-    if (!library) return
+    if (!library && page!=='view') return
     const changed = ()=>{
+      if (page==='view') {
+        const hash=location.hash
+        if (hash && !hash.startsWith('#record-')) return
+        const key=new URLSearchParams(location.search).get('view') ?? ''
+        if (content.current?.querySelector('form[data-edited]') &&
+            (key!==selection.key || (hash && view?.rows.filter(r=>'#record-'+view.version+'-'+r.id===hash).length!==1))) {
+          history.replaceState(history.state,'',location.pathname+location.search+selection.hash)
+          return
+        }
+        setStateFilter('')
+        setSelection({key,hash})
+        return
+      }
       chooseKind('')
       search('')
       setSelection({key:'',hash:location.hash})
     }
     window.addEventListener('hashchange',changed)
     return ()=>window.removeEventListener('hashchange',changed)
-  },[library])
+  },[library,page,selection,view])
   // A text field can cite a document by its exact library fragment. Offer a
   // link only after matching the projected value to a verified local output.
   // This identifies a reference, not a verified handoff or a delivery.
