@@ -19,6 +19,8 @@ import type { Change, Version, Workspace, StudioView, FlowRun, Field, ListRow } 
 import { sameHandoff, matrixRows, referenceGroups, recentRecords, listAtReceipt, changedColumns, recordAddress, migratedRecord, type Receipt } from './client'
 import { pairedResults } from './pairing'
 import { eventWindows } from './windows'
+import { filterRecords, type RecordFilter } from './client'
+import { Search, ChartBar } from 'lucide-react'
 
 type Props = {
   data: Workspace; subject: string; published?: Version; companyHref: string
@@ -591,6 +593,73 @@ function RecordComparison({view, t, initial, locate, company, subject, revision,
 
 function displayValue(view: StudioView,field: Field,value: unknown) {
   return (typeof value==='string' && view.captions?.options.get(field.key)?.get(value)) || formatField(value)
+}
+
+function RecordFilters({view,t,filter,result,set,active}:{
+  view:StudioView; t:Labels; filter:RecordFilter; result:ReturnType<typeof filterRecords>
+  set:(filter:RecordFilter)=>void; active:boolean
+}) {
+  const clocks=view.columns.filter(f=>f.fieldType.kind==='dateTime')
+  const texts=view.columns.filter(f=>f.fieldType.kind==='text')
+  const choices=view.columns.filter(f=>f.fieldType.kind==='choice')
+  const dimension=choices.find(f=>f.key===filter.by)
+  const options=(fields:Field[])=>fields.map(f=><option key={f.key} value={f.key}>{f.label}</option>)
+  const total=result ? [...result.counts.values()].reduce((a,b)=>a+b,0) : 0
+  const bars=dimension?.fieldType.kind==='choice' && result
+    ? [...dimension.fieldType.options,null].filter(k=>result.counts.has(k) || filter.value===k) : []
+  return <section className="desk-find" aria-label={t.findTitle}>
+    <div className="desk-find-top">
+      <span><Search size={16}/>{t.findTitle}</span>
+      <strong role="status">{result ? result.rows.length+' / '+view.rows.length : '—'}</strong>
+      <button type="button" disabled={!active} onClick={()=>set({})}><Undo2 size={14}/>{t.findReset}</button>
+    </div>
+    <div className="desk-find-tools">
+      <input type="search" value={filter.text ?? ''} aria-label={t.findText} placeholder={t.findText}
+        onChange={e=>set({...filter,text:e.target.value})}/>
+      <select aria-label={t.findColumn} value={filter.field ?? ''} onChange={e=>set({...filter,field:e.target.value})}>
+        <option value="">{t.findAll}</option>{options(view.columns)}
+      </select>
+      {!!choices.length && <label><ChartBar size={16}/>
+        <select aria-label={t.findBy} value={filter.by ?? ''} onChange={e=>set({...filter,by:e.target.value,value:undefined})}>
+          <option value="">{t.findBy}</option>{options(choices)}
+        </select>
+      </label>}
+    </div>
+    {!!texts.length && <div className="desk-find-unique">
+      <select aria-label={t.findDistinct} value={filter.distinct ?? ''} onChange={e=>set({...filter,distinct:e.target.value})}>
+        <option value="">{t.findDistinct}</option>{options(texts)}
+      </select>
+      {result && filter.distinct && <span role="status">
+        <b>{t.findUnique} {result.distinct}</b> · {t.findRepeat} {result.rows.length-result.distinct-result.missing} · {t.deskMissingValue} {result.missing}
+      </span>}
+    </div>}
+    {!!clocks.length && <details className="desk-find-period">
+      <summary>{t.findPeriod}{filter.from || filter.until ? ' · '+(filter.from || '…')+' → '+(filter.until || '…') : ''}</summary>
+      <div>
+        <label>{t.findClock}<select value={filter.at || clocks[0].key}
+          onChange={e=>set({...filter,at:e.target.value})}>{options(clocks)}</select></label>
+        <label>{t.findStart}<input type="date" value={filter.from ?? ''}
+          onChange={e=>set({...filter,at:filter.at||clocks[0].key,from:e.target.value})}/></label>
+        <label>{t.findEnd}<input type="date" value={filter.until ?? ''}
+          onChange={e=>set({...filter,at:filter.at||clocks[0].key,until:e.target.value})}/></label>
+      </div>
+    </details>}
+    {result && dimension && !!bars.length && <div className="desk-find-bars" role="group" aria-label={dimension.label}>
+      {bars.map(k=>{
+        const n=result.counts.get(k) ?? 0
+        return <button type="button" key={JSON.stringify(k)} aria-pressed={filter.value===k}
+          onClick={()=>set({...filter,value:filter.value===k?undefined:k})}>
+          <span>{k===null?t.deskMissingValue:displayValue(view,dimension,k)}</span><b>{n}</b>
+          <i><i style={{width:(total?100*n/total:0)+'%'}}/></i>
+        </button>
+      })}
+    </div>}
+    {!result ? <p role="alert">{t.findInvalid}</p> : <>
+      {result.undated>0 && <small>{t.findUndated} · {result.undated}</small>}
+      {!result.rows.length && <p role="status">{t.deskNoMatches}</p>}
+      {active && <small>{t.findScope}</small>}
+    </>}
+  </section>
 }
 
 function RecordRates({view,values,t}:{view:StudioView;values:Record<string,unknown>;t:Labels}) {
@@ -1611,6 +1680,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   Props & {changeCompany?: string; settings?: React.ReactNode; refresh?: (automatic?: boolean) => void; refreshing?: boolean; recordsUnavailable?: boolean; initialSection?: string | null; accessFailed?: (error: unknown) => void; initialView?: string; initialHash?: string; company?: CompanyDetail | null; queue?: Queue | null; chart: ChartView | null | undefined; chartCopy: Record<string, string>; recordForm: (view: StudioView, contexts?: ReturnType<typeof studioRecords>) => React.ReactNode}) {
   const [selection, setSelection] = useState<{key:string; hash:string; group?:ListRequest}>({key: initialView ?? '', hash: initialHash ?? ''})
   const [stateFilter, setStateFilter] = useState('')
+  const [criteria,setCriteria]=useState<RecordFilter>({})
   const [menu, showMenu] = useState(false)
   const menuToggle = useRef<HTMLButtonElement>(null)
   const content = useRef<HTMLDivElement>(null)
@@ -1624,6 +1694,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     chooseScope(undefined)
     setPage('view')
     setStateFilter('')
+    setCriteria({})
     highlight('')
     setSelection({key, hash, group})
     if (!hash && !group) window.scrollTo(0,0)
@@ -1723,7 +1794,13 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   const counts = new Map<string,number>()
   for (const row of view?.rows ?? []) counts.set(row.state,(counts.get(row.state) ?? 0)+1)
   const selectedState = processing && counts.has(stateFilter) ? stateFilter : ''
-  const rows = view?.rows.filter(row=>!selectedState || selectedState===row.state).reverse() ?? []
+  const scoped=view?.rows.filter(row=>!selectedState || selectedState===row.state) ?? []
+  const canFilter=view && page==='view' && !refreshing && view.rows.length>0 &&
+    contexts?.get(view)?.size===view.rows.length
+  const filterActive=!!(criteria.text?.trim() || criteria.value!==undefined || criteria.from || criteria.until)
+  const result=canFilter ? filterRecords(view.columns,scoped,criteria,view.captions?.options) : null
+  const rows=(canFilter || (filterActive && page==='view') ? result?.rows ?? [] : scoped).reverse()
+  const showTotals=!home && !refreshing && !selectedState && !filterActive && view && layout && contexts?.get(view)?.size===view.rows.length
   const historyEnabled = !team && allowed && !refreshing && !!queue
   const documents = useMemo(()=>historyEnabled ? deliveryViews(data,subject,views) : views,
     [historyEnabled,data,subject,views])
@@ -1915,6 +1992,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       return
     }
     setStateFilter('')
+    setCriteria({})
     setSelection({key,hash})
     const requested=recordAddress(hash)
     if (requested && view && key===view.key && requested.version>view.version &&
@@ -2394,13 +2472,15 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         <button className="primary-button" disabled={locked} onClick={() => navigate('model')}>{t.model} <ArrowRight size={16}/></button></section>
       : <details key={page + ':' + view.key} className="desk-data" open={!home || !view.rows.length}>
         <summary className="desk-caption"><Layers3 size={16}/>{home ? view.object.label : t.workRecord} · {view.rows.length}<ChevronDown size={16}/></summary>
-        {!home && !refreshing && !selectedState && view.matrix && layout && contexts?.get(view)?.size===view.rows.length &&
+        {canFilter && <RecordFilters view={view} t={t} filter={criteria} result={result}
+          set={setCriteria} active={Object.values(criteria).some(v=>v!==undefined && v!=='')}/>}
+        {showTotals && view.matrix &&
           <RecordMatrix view={view} t={t} records={contexts} open={(v,id)=>select(v.key,'#'+recordId(v,id))}
             locate={id=>select(view.key,'#'+recordId(view,id))}/>}
-        {!home && !refreshing && !selectedState && view.latest && layout && contexts?.get(view)?.size===view.rows.length &&
+        {showTotals && view.latest &&
           view.rows.every(r=>contexts.get(view)?.get(r.id)?.paused===false) &&
           <LatestRates key={JSON.stringify([company?.organizationId,subject,view.version,view.key])} view={view} t={t} locate={id=>select(view.key,'#'+recordId(view,id))}/>}
-        {!home && !refreshing && !selectedState && view.windows && layout && contexts?.get(view)?.size===view.rows.length &&
+        {showTotals && view.windows &&
           <ObservationWindows view={view} t={t} locate={id=>select(view.key,'#'+recordId(view,id))}/>}
         {processing && <div className="desk-filters" role="group" aria-label={t.recordState}>
           <button type="button" aria-pressed={!selectedState} onClick={()=>setStateFilter('')}>{t.recordAll} · {view.rows.length}</button>

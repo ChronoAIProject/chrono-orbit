@@ -532,6 +532,27 @@
 .desk-record-board { grid-column:1/-1; min-width:0; }
 .desk-record-board .desk-filters { margin:12px 0; }
 .desk-record-board .desk-filters button:disabled { opacity:.65; }
+.desk-find { display:grid; gap:10px; margin:0 0 16px; min-width:0; grid-template-columns:minmax(0,1fr); padding:14px; border:1px solid var(--line); border-radius:14px; }
+.desk-find-top,.desk-find-top span,.desk-find-tools label { display:flex; align-items:center; gap:7px; flex-wrap:wrap; }
+.desk-find-top span { font-weight:600; }
+.desk-find-top svg,.desk-find-tools svg,.desk-find-top strong { color:var(--text-accent); }
+.desk-find-top strong { font:600 13px var(--font); font-variant-numeric:tabular-nums; margin-right:auto; }
+.bp-studio .desk-find-top button:not(.primary-button) { padding:6px 9px; font-size:13px; }
+.desk-find-tools,.desk-find-period>div { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,176px),1fr)); gap:9px; }
+.bp-studio .desk-find-tools label { display:flex; flex-direction:row; flex-wrap:nowrap; align-items:center; gap:7px; }
+.desk-find-tools label select { flex:1; }
+.desk-find-unique { display:flex; align-items:center; flex-wrap:wrap; gap:10px; font-size:13px; color:var(--muted); }
+.desk-find-unique select { max-width:min(100%,300px); }
+.desk-find-unique b { color:var(--text-accent); }
+.desk-find :is(label,input,select) { min-width:0; width:100%; box-sizing:border-box; font-size:14px; }
+.desk-find small,.desk-find-period summary { color:var(--muted); font-size:13px; }
+.desk-find-period>div { margin-top:8px; }
+.desk-find-bars { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(130px,100%),1fr)); gap:7px; }
+.bp-studio .desk-find-bars button:not(.primary-button) { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:5px; text-align:left; padding:10px; font-size:13px; }
+.desk-find-bars span { overflow-wrap:anywhere; }
+.desk-find-bars i { display:block; height:5px; grid-column:1/-1; background:var(--line); border-radius:4px; }
+.desk-find-bars i i { background:var(--accent); }
+.bp-studio .desk-find-bars button[aria-pressed=true]:not(.primary-button) { color:var(--text-accent); border-color:currentColor; background:#f1efff; }
 .desk-record-board .bp-slots,.desk-record-board .bp-entry form { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)); gap:12px 24px; }
 .desk-record-board .bp-slots { margin-top:16px; overflow-wrap:anywhere; }
 .desk-record-board .bp-slots .bp-slot-Heading,.desk-record-board .bp-entry form :is(h2,button) { grid-column:1/-1; }

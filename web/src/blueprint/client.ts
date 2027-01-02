@@ -1038,6 +1038,64 @@ export function studioViews(data: Workspace, subject: string) {
 
 export type StudioView = ReturnType<typeof studioViews>[number]
 
+export type RecordFilter = {
+  text?:string; field?:string; by?:string; value?:string|null
+  at?:string; from?:string; until?:string; distinct?:string
+}
+
+// A view can carry other fields on its backing instances. Even a count or
+// the absence of a hit must depend only on the published column projection.
+export function filterRecords<T extends {values?:Record<string,unknown>}>(
+  columns:Field[], rows:T[], filter:RecordFilter, labels?:Map<string,Map<string,string>>,
+) {
+  const index=uniqueBy(columns,f=>f.key)
+  const dimension=filter.by && index.get(filter.by)?.fieldType
+  if (index.size!==columns.length || (filter.field && !index.get(filter.field)) ||
+      (filter.distinct && index.get(filter.distinct)?.fieldType.kind!=='text') ||
+      (filter.at && index.get(filter.at)?.fieldType.kind!=='dateTime') ||
+      (!filter.at && (filter.from || filter.until)) ||
+      (filter.by && (!dimension || dimension.kind!=='choice')) ||
+      (filter.value!==undefined && (!dimension || dimension.kind!=='choice' ||
+        (filter.value!==null && !dimension.options.includes(filter.value))))) return null
+  const start=filter.from ? instant(filter.from+'T00:00:00Z') : -Infinity
+  const end=filter.until ? instant(filter.until+'T00:00:00Z') : Infinity
+  if (start===null || end===null || start>=end) return null
+  const query=filter.text?.trim().toLowerCase()
+  const search=filter.field ? [filter.field] : columns.map(f=>f.key)
+  const counts=new Map<string|null,number>()
+  const unique=new Set<string>()
+  const visible:T[]=[]
+  let undated=0,missing=0
+  for (const row of rows) {
+    const values=row.values
+    if (!values) return null
+    const read=(key:string)=>Object.hasOwn(values,key) ? values[key] : undefined
+    if (query && !search.some(key=>{
+      const value=read(key)
+      const label=typeof value==='string' && labels?.get(key)?.get(value)
+      return value!=null && (label || formatField(value)).toLowerCase().includes(query)
+    })) continue
+    if (filter.at && (filter.from || filter.until)) {
+      const at=instant(read(filter.at))
+      if (at===null) {undated++;continue}
+      if (at<start || at>=end) continue
+    }
+    if (filter.by && dimension && dimension.kind==='choice') {
+      const value=read(filter.by) ?? null
+      if (value!==null && (typeof value!=='string' || !dimension.options.includes(value))) return null
+      counts.set(value,(counts.get(value) ?? 0)+1)
+      if (filter.value!==undefined && filter.value!==value) continue
+    }
+    if (filter.distinct) {
+      const value=read(filter.distinct)
+      if (typeof value==='string' && value.trim()) unique.add(value)
+      else missing++
+    }
+    visible.push(row)
+  }
+  return {rows:visible,counts,undated,distinct:unique.size,missing}
+}
+
 // Build both directions once per loaded workspace. Only ordinary records with
 // an unambiguous, matching projection may be changed or used as link targets.
 type RecordLink = { view: StudioView; id: string; title: string; via: string; group?:string }

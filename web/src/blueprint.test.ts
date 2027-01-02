@@ -12,6 +12,55 @@ import { eventWindows } from './blueprint/windows.ts'
 import { referenceGroups, recentRecords, changedColumns } from './blueprint/client.ts'
 import { memberOptions, addMembers, recordInput as createInput, listAtReceipt, isListCreation } from './blueprint/client.ts'
 import { recordAddress, migratedRecord } from './blueprint/client.ts'
+import { filterRecords, type RecordFilter } from './blueprint/client.ts'
+
+test('record search uses visible columns only and separates missing options from zero matches',()=>{
+  const view=listView()
+  const by:Field={key:'area',label:'Area',required:false,fieldType:{kind:'choice',options:['west','east','north']}}
+  const rows=view.rows.map((r,i)=>({...r,values:{...r.values,...(i<2?{area:i?'east':'west'}:{})}}))
+  const columns:Field[]=[by,...view.columns]
+  const find=(filter:RecordFilter)=>filterRecords(columns,rows,filter)
+  assert.equal(find({text:'hidden'})?.rows.length,0)
+  assert.equal(find({field:'private',text:'hidden'}),null)
+  assert.equal(find({by:'name'}),null)
+  assert.equal(find({by:'area',value:'other'}),null)
+  assert.equal(find({value:null}),null)
+  assert.equal(find({by:'area',value:'north'})?.rows.length,0)
+  assert.deepEqual(find({by:'area',value:null})?.rows.map(r=>r.id),['c'])
+  assert.equal(find({by:'area',value:'east',text:'  NAME B '})?.rows[0].id,'b')
+  const labels=new Map([['area',new Map([['west','西区']])]])
+  assert.equal(filterRecords(columns,rows,{text:'西区'},labels)?.rows[0].id,'a')
+  assert.equal(filterRecords(columns,rows,{text:'west'},labels)?.rows.length,0)
+  assert.equal(find({text:'name b',field:'ref'})?.rows.length,0)
+  assert.deepEqual([...find({by:'area',value:'west'})!.counts], [['west',1],['east',1],[null,1]])
+  rows.reverse()
+  assert.equal(find({by:'area',value:'east'})!.rows[0].id,'b')
+  assert.equal(filterRecords([...columns,by],rows,{by:'area'}),null)
+})
+
+test('count distinct visible identifiers within the selection without discarding repeated observations',()=>{
+  const columns=listView().columns
+  const rows=['abc','abc',null,'','ABC',' abc '].map((ref,i)=>({values:{ref,name:i===4?'omit':'keep'}}))
+  const found=filterRecords(columns,rows,{distinct:'ref',text:'keep'})!
+  assert.deepEqual([found.rows.length,found.distinct,found.missing],[5,2,2])
+  assert.equal(filterRecords(columns,rows,{distinct:'ref'})?.distinct,3)
+  assert.equal(filterRecords(columns,rows,{distinct:'private'}),null)
+})
+
+test('filter one declared UTC clock with an inclusive start, exclusive end and separate gaps',()=>{
+  const columns:Field[]=['issued','read'].map(key=>({key,label:key,required:false,fieldType:{kind:'dateTime'}}))
+  const rows=['2027-01-01T08:00:00+08:00','2027-01-02T00:00:00Z','2027-01-01T23:59:59.999Z','2027-02-30T00:00:00Z',null]
+    .map((issued,i)=>({id:i,values:{issued,read:'2027-01-01T12:00:00Z'}}))
+  const range={at:'issued',from:'2027-01-01',until:'2027-01-02'}
+  const find=(patch:RecordFilter)=>filterRecords(columns,rows,{...range,...patch})
+  assert.deepEqual(find({})?.rows.map(r=>r.id),[0,2])
+  assert.equal(find({})?.undated,2)
+  assert.equal(find({at:'read'})?.rows.length,5)
+  assert.equal(find({until:''})?.rows.length,3)
+  assert.equal(find({from:''})?.rows.length,2)
+  assert.equal(find({from:'',until:''})?.rows.length,5)
+  for(const patch of [{at:'private'},{at:''},{from:'2027-02-30'},{from:'2027-01-02'},{until:'2026-10-01'}])assert.equal(find(patch),null)
+})
 
 test('old links offer the current record only after checking migration and the same view',()=>{
   const data=linkedWorkspace()
