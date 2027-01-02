@@ -333,7 +333,7 @@ echo 'Employee capture passed: scoped fields, exact match, reauthorization, disc
 # The source of a relationship is the private binding, never the selector or returned row.
 rm "$d/receipt"
 jq '.capture.key="snapshot-3" | .capture.links=[{edge:"basis",target:("a"*24),view:"sets",state:"open"}]' "$d/approved" >"$d/linked"
-jq '.versions[0].definition |= (
+jq '.templates={paused:[]} | .versions[0].definition |= (
         .edges=[{key:"basis",from:"entry",to:"set",maxTargets:1}] |
         .objects+=[{key:"set",states:[{key:"open"}]}] |
         .views+=[{key:"sets",object:"set",columns:["label"]}]) |
@@ -345,6 +345,18 @@ for bad in 'null' '[]' '.+.' '.[0].target="not-a-record"' '.[0].extra="field"'; 
     refuse_record invalid capture
 done
 cp "$d/linked" "$d/binding.json"
+for paused in '.templates.paused=[.instances[0].id]' 'del(.templates.paused)' '.templates.paused="unknown"'; do
+    jq "$paused" "$d/with-set" >"$d/workspace"
+    if record linked; then
+        echo "Unexpected capture despite unavailable target: $paused" >&2
+        wc -l "$d/sent" "$d/writes" >&2
+        exit 1
+    fi
+    grep -q '^Read refused at destination' "$d/err" || { cat "$d/err"; exit 1; }
+    test ! -s "$d/out"
+    test "$(wc -l <"$d/sent")" -eq 2
+    test "$(wc -l <"$d/writes")" -eq 2
+done
 for bad in '.instances=[]' '.instances[0].version=7' '.instances[0].state="closed"' '.instances+=.instances' \
            '.views[1].rows=[]' '.views[1].rows[0].state="closed"' '.views[1].rows[0].values.label="B"' \
            '.versions[0].definition.edges[0].from="set"' '.versions[0].definition.edges[0].to="entry"' \
@@ -359,7 +371,7 @@ refuse_record invalid destination
 cp "$d/linked" "$d/binding.json"
 test "$(wc -l <"$d/sent")" -eq 2
 test "$(wc -l <"$d/writes")" -eq 2
-cp "$d/with-set" "$d/workspace"
+jq '.templates.paused=[("f"*24)]' "$d/with-set" >"$d/workspace"
 record linked || { cat "$d/err"; exit 1; }
 record recovered || { cat "$d/err"; exit 1; }
 jq '.capture.links[0].target=("c"*24)' "$d/linked" >"$d/binding.json"

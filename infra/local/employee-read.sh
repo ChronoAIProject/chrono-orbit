@@ -292,6 +292,7 @@ else
             | ([$workspace.views[]|select(.key==$link.view)] | unique_row
                 | [.rows[]|select(.id==$link.target)] | unique_row) as $row
             | $edge.from==$o.key and $edge.to==$view.object and $edge.to==$target.record.object
+              and ($workspace.templates.paused|type=="array" and index($link.target)==null)
               and ($edge.maxTargets|type=="number" and floor==. and .>0 and .<=64)
               and ([$links[]|select(.edge==$link.edge)]|length)<=$edge.maxTargets
               and $target.version==$c.version and $target.state==$link.state and $row.state==$link.state
