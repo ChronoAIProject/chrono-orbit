@@ -2,7 +2,11 @@
 
 [English](catalog.json) · [中文快速入门](../README.zh.md)
 
-## AI 经营者与平台边界
+## AI 公司总经理与平台边界
+
+`orbit/company-mandate/v1` · [总经理委托与同权验收](company-mandate.v1.zh.md) · [跨公司授权 #151](https://github.com/ChronoAIProject/chrono-orbit/issues/151)
+
+「AI 公司总经理」对应冻结版的「AI 经营者」。一个公司可以委托另一家公司调整业务。委托方明确授予权限，受托方由在岗员工实际经办。仅购买咨询不授予修改权限。
 
 `orbit/operating-boundary/v1` · [冻结规范 v1](operating-boundary.v1.zh.md) · [验收与版本登记 #130](https://github.com/ChronoAIProject/chrono-orbit/issues/130)
 

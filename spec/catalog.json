@@ -3,6 +3,15 @@
   "repository": "ChronoAIProject/chrono-orbit",
   "requirements": [
     {
+      "id": "orbit/company-mandate/v1",
+      "title": "Delegate the AI General Manager role through Orbit",
+      "behavior": "The AI General Manager is the operating mandate defined by orbit/operating-boundary/v1. A company may entrust scoped actions to another company's authorized AI employees under spec/company-mandate.v1.zh.md.",
+      "acceptance": [
+        "Enforce the same action and resource policy for the UI and signed Orbit service calls. Verify the acting employee, both organizations, the current mandate and the requested action on every change.",
+        "Separate advice, editing, publishing and external effects. Verify downstream adoption and revocation with independent company identities. No administrator impersonation or platform changes."
+      ]
+    },
+    {
       "id": "orbit/operating-boundary/v1",
       "title": "Operate a company through Orbit on a fixed platform version",
       "behavior": "An AI operator is an AI employee with a scoped, time-limited operating mandate. The frozen contract in spec/operating-boundary.v1.zh.md applies to every company scenario.",
