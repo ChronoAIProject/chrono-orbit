@@ -3,6 +3,17 @@
   "repository": "ChronoAIProject/chrono-orbit",
   "requirements": [
     {
+      "id": "orbit/operating-boundary/v1",
+      "title": "Operate a company through Orbit on a fixed platform version",
+      "behavior": "An AI operator is an AI employee with a scoped, time-limited operating mandate. The frozen contract in spec/operating-boundary.v1.zh.md applies to every company scenario.",
+      "acceptance": [
+        "H25–H28. Operations and consulting run the identical Rust release. Company changes use versioned dynamic data exclusively. Rust contains no hardcoded business logic and changes only to add independently verified general platform capabilities.",
+        "H29–H30. Authorized AI employees make all business judgments. Trace each to the actual model run, evidence, review and downstream use. Missing or invalid decisions never default to success.",
+        "H31. An AI operator works only through authorized platform UI or public API actions within the current mandate. Founding does not confer that role. No code edits, developer access, direct database writes or out-of-band workarounds are allowed.",
+        "H32. Preserve the frozen specification and its pinned digest. Verify unchanged platform artifacts, tenant isolation and historical receipts across business edits and rollbacks."
+      ]
+    },
+    {
       "id": "template/install-new-template-host",
       "title": "Set up a new template host",
       "behavior": "After creating and cloning a repository, its maintainer can install the selected harness tools using mise and the generated host configuration.",

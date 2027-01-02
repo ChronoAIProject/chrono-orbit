@@ -2,6 +2,12 @@
 
 [English](catalog.json) · [中文快速入门](../README.zh.md)
 
+## AI 经营者与平台边界
+
+`orbit/operating-boundary/v1` · [冻结规范 v1](operating-boundary.v1.zh.md) · [验收与版本登记 #130](https://github.com/ChronoAIProject/chrono-orbit/issues/130)
+
+AI 经营者是受委任的 AI 员工，只能通过平台调整本公司业务。所有业务判断由 AI 员工作出。各公司共用固定 Rust 版本，业务差异全部用版本化动态数据表达。此项适用于下列全部公司场景。原场景中的固定数值用于复验，不授予程序替员工判断的权限。
+
 ## 从绿色模板首次安装
 
 `template/install-new-template-host`
