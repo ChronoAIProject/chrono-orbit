@@ -11,7 +11,7 @@ import { department, departmentRoster, mappedRoster, rosterTarget } from '../dep
 import { launch } from '../launch'
 import { readDelivery, submissionCost, submissionTokens } from '../dispatch'
 import type { Delivery, Queue } from '../dispatch'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal, Undo2, ClipboardCheck, CircleX, Play, Timer, Hourglass,
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
 import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord, timelinePoints, displayRate, comparedSource, latestRates } from './client'
@@ -1898,36 +1898,37 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   const [kind,chooseKind] = useState('')
   // A link to another revision on this page may change only the fragment.
   // Never leave an unrelated record's actions under the requested address.
-  useEffect(()=>{
-    if (!library && page!=='view') return
-    const changed = ()=>{
-      if (page==='view') {
-        const hash=location.hash
-        if (hash && !hash.startsWith('#record-')) return
-        const key=new URLSearchParams(location.search).get('view') ?? ''
-        if (content.current?.querySelector('form[data-edited]') &&
-            (key!==selection.key || (hash && view?.rows.filter(r=>'#record-'+view.version+'-'+r.id===hash).length!==1))) {
-          history.replaceState(history.state,'',location.pathname+location.search+selection.hash)
-          return
-        }
-        setStateFilter('')
-        setSelection({key,hash})
-        // A newer publication may have arrived in another tab. Refresh once
-        // for this navigation. Older and missing rows stay on their own URLs.
-        const requested=recordAddress(hash)
-        if (requested && view && key===view.key && requested.version>view.version &&
-            allowed && !locked && !refreshing && company.organizationId===new URLSearchParams(location.search).get('organization')) {
-          refresh?.(true)
-        }
-        return
-      }
+  const onFragment = useEffectEvent(()=>{
+    if (library) {
       chooseKind('')
       search('')
       setSelection({key:'',hash:location.hash})
+      return
     }
+    const hash=location.hash
+    if (page!=='view' || (hash && !hash.startsWith('#record-'))) return
+    const query=new URLSearchParams(location.search)
+    const key=query.get('view') ?? ''
+    if (content.current?.querySelector('form[data-edited]') &&
+        (key!==selection.key || (hash && view?.rows.filter(r=>'#record-'+view.version+'-'+r.id===hash).length!==1))) {
+      history.replaceState(history.state,'',location.pathname+location.search+selection.hash)
+      return
+    }
+    setStateFilter('')
+    setSelection({key,hash})
+    const requested=recordAddress(hash)
+    if (requested && view && key===view.key && requested.version>view.version &&
+        allowed && !locked && !refreshing && company.organizationId===query.get('organization')) {
+      refresh?.(true)
+    }
+  })
+  // The shell also handles this event. Re-subscribing during its render
+  // can remove our listener before the browser dispatches to it.
+  useLayoutEffect(()=>{
+    const changed=()=>onFragment()
     window.addEventListener('hashchange',changed)
     return ()=>window.removeEventListener('hashchange',changed)
-  },[library,page,selection,view,allowed,locked,refreshing,company,refresh])
+  },[])
   // A text field can cite a document by its exact library fragment. Offer a
   // link only after matching the projected value to a verified local output.
   // This identifies a reference, not a verified handoff or a delivery.
