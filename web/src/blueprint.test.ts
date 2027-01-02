@@ -501,6 +501,14 @@ test('compare the latest pair in one unit, independently of sort, missing counts
   }
   const changed={...last,values:{...last.values,unit:'hours'}}
   assert.equal(recentRecords(spec,[prev,changed],undefined,'class')!.entries[0].comparison,null)
+  const blocked=(rows:Parameters<typeof recentRecords>[1])=>recentRecords(spec,rows)!.entries[0].gap
+  const missing={...prev,values:{...prev.values,class:undefined,issued:undefined,unit:undefined}}
+  assert.deepEqual(blocked([first,missing,last]),{id:prev.id,at:Date.parse(prev.values.read),
+    fields:['unit','class','issued'],state:false})
+  assert.deepEqual(blocked([prev,{...prev,id:'same instant'},last]),{fields:['read'],state:false})
+  assert.deepEqual(blocked([{...prev,state:'blocked'},last]),{id:prev.id,at:Date.parse(prev.values.read),fields:[],state:true})
+  assert.deepEqual(blocked([row('empty',1,''),last])?.fields,['ref','name'])
+  assert.equal(blocked([prev,last]),undefined)
 })
 
 test('compare across the full eligible history before limiting, including ties and exact day boundaries',()=>{

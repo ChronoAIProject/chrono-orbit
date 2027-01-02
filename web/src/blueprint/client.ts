@@ -602,8 +602,9 @@ function latestIndex(spec:Latest,rows:Reading[]) {
 
 type HistoryFocus = {metric:string;days?:number}
 type PreviousReading = {id:string;at:number;unit:string;counts:(string|null)[];delta:(string|null)[]}
+type ReadingGap = {id?:string; at?:number; fields:string[]; state:boolean}
 type HistoryEntry = {id:string;key:string;at:number;created:number;body:string;category:string;counts:(string|null)[];samples:number;
-  comparison?:PreviousReading|null}
+  comparison?:PreviousReading|null;gap?:ReadingGap}
 
 function readCounts(history:RecordHistory,row:Reading) {
   return history.metrics.map(m=>{
@@ -614,26 +615,33 @@ function readCounts(history:RecordHistory,row:Reading) {
 
 // Pick the predecessor by time first. A gap, tie or unit change must not
 // silently move the baseline back to an older, more convenient observation.
-function previousReading(spec:Latest,history:RecordHistory,unit:Field,list:Reading[],row:Reading,entry:HistoryEntry):PreviousReading|null {
+function previousReading(spec:Latest,history:RecordHistory,unit:Field,list:Reading[],row:Reading,entry:HistoryEntry):PreviousReading|ReadingGap {
   let at=-Infinity, prior:Reading|undefined
+  const ambiguous={fields:[spec.at.key],state:false}
   for (const sample of list) {
     if (sample.id===row.id) continue
     const stamp=instant(sample.values[spec.at.key])
-    if (stamp===null || stamp>=entry.at) return null
+    if (stamp===null || stamp>=entry.at) return ambiguous
     if (stamp>at) {at=stamp;prior=sample}
     else if (stamp===at) prior=undefined
   }
-  const value=row.values[unit.key]
-  if (!prior || !spec.states.includes(prior.state) ||
-      unit.fieldType.kind!=='choice' || typeof value!=='string' || !unit.fieldType.options.includes(value) ||
-      prior.values[unit.key]!==value || prior.values[history.category.key]!==entry.category ||
-      prior.values[history.body.key]!==entry.body || instant(prior.values[history.created.key])!==entry.created) return null
+  if (!prior) return ambiguous
+  const value=row.values[unit.key],fields=[]
+  const state=!spec.states.includes(prior.state)
+  if (unit.fieldType.kind!=='choice' || typeof value!=='string' || !unit.fieldType.options.includes(value) ||
+      prior.values[unit.key]!==value) fields.push(unit.key)
+  if (prior.values[history.category.key]!==entry.category) fields.push(history.category.key)
+  if (prior.values[history.body.key]!==entry.body) fields.push(history.body.key)
+  if (instant(prior.values[history.created.key])!==entry.created) fields.push(history.created.key)
+  if (fields.length || state || typeof value!=='string') return {id:prior.id,at,fields,state}
   const counts=readCounts(history,prior)
   const delta=entry.counts.map((now,i)=>{
     const before=counts[i]
     return now===null || before===null ? null : String(BigInt(now)-BigInt(before))
   })
-  return {id:prior.id,at,unit:value,counts,delta}
+  return delta.every(d=>d===null)
+    ? {id:prior.id,at,fields:history.metrics.map(f=>f.key),state}
+    : {id:prior.id,at,unit:value,counts,delta}
 }
 
 // Use the last eligible observation as a reproducible cutoff. The list limit
@@ -714,7 +722,13 @@ export function recentRecords(spec:Latest,rows:Reading[],focus?:HistoryFocus,com
     }
     if (!history.include.includes(category)) {outside++;continue}
     const entry:HistoryEntry={key,id:row.id,created,category,body,at:winner.at,counts:readCounts(history,row),samples:list.length}
-    if (unit && list.length>1) entry.comparison=previousReading(spec,history,unit,list,row,entry)
+    if (unit && list.length>1) {
+      const previous=previousReading(spec,history,unit,list,row,entry)
+      if ('fields' in previous) {
+        entry.gap=previous
+        entry.comparison=null
+      } else entry.comparison=previous
+    }
     entries.push(entry)
   }
   entries.sort((a,b)=>b.created-a.created || (a.key<b.key?-1:1))

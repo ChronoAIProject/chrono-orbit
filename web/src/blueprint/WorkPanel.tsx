@@ -844,7 +844,14 @@ function LatestRates({view,t,locate}:RecordSummaryProps) {
           <HistoryIcon size={14}/>{t.readPrior} · <time dateTime={new Date(row.comparison.at).toISOString()}>{time(row.comparison.at)}</time>
           {displayValue(view,unit,row.comparison.unit)}<ArrowUpRight size={14}/>
         </button>}
-        {row.comparison===null && <small className="desk-read-gap">{t.readBlocked}</small>}
+        {row.gap && <div className="desk-read-gap">
+          {row.gap.id && row.gap.at!==undefined && <button type="button" className="desk-read-prior" onClick={()=>locate(row.gap!.id!)}>
+            <HistoryIcon size={14}/>{t.readPrior} · <time dateTime={new Date(row.gap.at).toISOString()}>{time(row.gap.at)}</time>
+            <ArrowUpRight size={14}/>
+          </button>}
+          <small>{t.readBlocked} · {[...(row.gap.state?[t.recordState]:[]),
+            ...row.gap.fields.map(key=>view.columns.find(f=>f.key===key)?.label)].join(' / ')}</small>
+        </div>}
       </div>
       <dl>{history.metrics.map((field,i)=>{
         const delta=row.comparison?.delta[i]

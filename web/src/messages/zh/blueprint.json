@@ -75,7 +75,7 @@
   "readScope": "本次减上次，缺数显示 —。差值不能单独说明原因。",
   "readPrior": "上次",
   "readChange": "差值",
-  "readBlocked": "上次取样无法对照，请核对时刻、状态、内容和计量单位。",
+  "readBlocked": "暂不能对照，请核对",
   "recentLimit": "最多显示",
   "recentShown": "已列出",
   "recentMetric": "按指标比较",
