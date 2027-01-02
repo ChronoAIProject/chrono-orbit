@@ -671,17 +671,3 @@ async fn report_member(app: &App, account: &CompanyAccount, org: &str) -> Result
         company: record.company(),
     })
 }
-
-#[cfg(test)]
-tokio::task_local! {
-    pub(crate) static SUPPLY_CONTENDED: std::sync::Arc<tokio::sync::Notify>;
-    pub(crate) static SUPPLY_STAGED: std::sync::Arc<(tokio::sync::Notify, tokio::sync::Notify)>;
-}
-
-#[cfg(test)]
-async fn supply_staged() {
-    if let Ok(gate) = SUPPLY_STAGED.try_with(std::sync::Arc::clone) {
-        gate.0.notify_one();
-        gate.1.notified().await;
-    }
-}

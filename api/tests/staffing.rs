@@ -88,10 +88,10 @@ pub(super) fn cmd(old: i64, change: Value) -> Value {
 pub(super) fn approve(id: &str, seats: i64) -> Value {
     json!({"kind":"approve","position":{"id":id,"node":"p0","version":2,"title":"Review samples","need":"Second desk","seats":seats,"budgetMinor":500,
  "scope":id,"qualification":"Qualified reviewer","excludes":[],"skills":[{"name":"review","version":"1"}],"services":[],
- "samples":[{"left":19,"right":23},{"left":10,"right":3}],"pass":2}})
+ "samples":[{"prompt":"Identify the source","expected":"original"},{"prompt":"Name the next role","expected":"reviewer"}],"pass":2}})
 }
 pub(super) fn trial(id: &str, agent: &str) -> Value {
-    json!({"kind":"trial","position":id,"agentId":agent,"evidence":"assessment-2027","validUntil":now()+86400,"answers":[42,13]})
+    json!({"kind":"trial","position":id,"agentId":agent,"evidence":"assessment-2027","validUntil":now()+86400,"answers":["original","reviewer"]})
 }
 pub(super) fn hire(trial: i64, share: i64) -> Value {
     json!({"kind":"hire","trial":uuid(trial),"share":share,"costMinor":200})
@@ -120,8 +120,20 @@ async fn staffing_last_place_has_one_receipt_across_replicas_and_no_trial_privil
     write(&app, &delegated, &p, 0, approve("ops", 1), 403).await;
     expect(&app, M::GET, &p, &delegated, Value::Null, 401).await;
     write(&app, &h, &p, 0, approve("ops", 0), 200).await;
+    let mut obsolete = trial("ops", PEER);
+    obsolete["answers"] = json!([42, 13]);
+    write(&app, &h, &p, 1, obsolete, 422).await;
+    write(
+        &app,
+        &h,
+        &p,
+        1,
+        json!({"kind":"performance","order":{"kind":"credit"}}),
+        422,
+    )
+    .await;
     let mut bad = trial("ops", PEER);
-    bad["answers"] = json!([0, 13]);
+    bad["answers"] = json!(["copy", "reviewer"]);
     let score = write(&app, &proxy(FOUNDER, "account:read"), &p, 1, bad, 200).await;
     assert_eq!(score["score"], 1);
     write(&app, &h, &p, 2, hire(2, 50), 409).await;

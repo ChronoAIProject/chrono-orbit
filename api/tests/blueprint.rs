@@ -522,8 +522,7 @@ fn published_snapshot_survives_rejected_edits_and_old_instances_finish_on_the_ol
 
 pub(crate) fn scenario() -> Value {
     json!({"definition":graph(),"sample":{"object":"brief","values":{"title":"synthetic"}},
-        "budgetMinor":500,"estimatedMinor":500,"reviewer":"independent","qualification":true,
-        "requestedPermissions":["read"],"allowedPermissions":["read"],"stepLimit":3})
+        "budgetMinor":500,"estimatedMinor":500,"stepLimit":3})
 }
 
 #[test]
@@ -559,9 +558,6 @@ fn simulation_replays_without_writes_and_reports_resource_or_step_boundaries() {
     for (field, value, code) in [
         ("estimatedMinor", json!(501), "over_budget"),
         ("estimatedMinor", Value::Null, "cost_unknown"),
-        ("reviewer", Value::Null, "reviewer_missing"),
-        ("qualification", json!(false), "qualification_missing"),
-        ("requestedPermissions", json!(["send"]), "scope_too_broad"),
     ] {
         let mut input = scenario();
         input[field] = value;
@@ -570,6 +566,19 @@ fn simulation_replays_without_writes_and_reports_resource_or_step_boundaries() {
         assert_eq!(rejected["status"], "rejected");
         assert_eq!(rejected["problems"][0]["code"], code);
         assert_eq!(rejected["problems"][0]["path"], format!("/{field}"));
+    }
+    for field in [
+        "qualification",
+        "reviewer",
+        "requestedPermissions",
+        "allowedPermissions",
+    ] {
+        let mut input = scenario();
+        input[field] = json!(true);
+        assert!(
+            serde_json::from_value::<Scenario>(input).is_err(),
+            "{field}"
+        );
     }
     let mut input = scenario();
     input["definition"]["objects"][0]["transitions"]
@@ -614,53 +623,80 @@ async fn nyxid_catalog_and_router_expose_the_same_protected_blueprint_operations
     assert!(
         spec["components"]["schemas"]["BlueprintSnapshot"]["properties"]["operations"].is_null()
     );
-    // The subscription and regulated-service steps must never share an OpenAPI definition.
-    let schemas = &spec["components"]["schemas"];
-    assert!(schemas["ServiceStep"]["oneOf"].is_array());
-    assert!(schemas["RegulatedStep"]["enum"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("withdraw")));
-    assert!(schemas["ServiceEvent"]["properties"]["step"].is_object());
-    assert!(schemas["RegulatedEvent"]["properties"]["operation"].is_object());
+    for schema in [
+        "ServiceStep",
+        "RegulatedStep",
+        "ServiceEvent",
+        "RegulatedEvent",
+    ] {
+        assert!(
+            spec["components"]["schemas"].get(schema).is_none(),
+            "{schema}"
+        );
+    }
+    for (tail, method) in [
+        ("/desk", "get"),
+        ("/software", "post"),
+        ("/software/{order}", "get"),
+        ("/support", "post"),
+        ("/support/{order}", "get"),
+        ("/sales", "post"),
+        ("/editorial", "get"),
+        ("/editorial", "post"),
+        ("/consulting", "get"),
+        ("/consulting", "post"),
+        ("/regulated", "get"),
+        ("/regulated", "post"),
+        ("/incident", "get"),
+        ("/incident", "post"),
+        ("/quality", "get"),
+        ("/quality", "post"),
+        ("/privacy", "get"),
+        ("/privacy", "post"),
+        ("/integrity", "get"),
+        ("/integrity", "post"),
+        ("/improvement", "get"),
+        ("/improvement", "post"),
+        ("/improvement/preview", "post"),
+        ("/settlements", "get"),
+        ("/settlements", "post"),
+        ("/accounting", "get"),
+        ("/accounting", "post"),
+        ("/strategy", "get"),
+        ("/strategy", "post"),
+        ("/strategy/preview", "post"),
+        ("/reporting", "get"),
+        ("/reporting", "post"),
+        ("/reporting/preview", "post"),
+        ("/reporting/consolidation", "get"),
+    ] {
+        let template = format!("{root}{tail}");
+        assert!(
+            spec["paths"].get(&template).is_none(),
+            "{method} {template}"
+        );
+        let uri = template
+            .replace("{organization}", "10000000-0000-4000-8000-000000000001")
+            .replace("{order}", "1");
+        let request = Request::builder()
+            .method(method.to_ascii_uppercase().as_str())
+            .uri(uri)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            routes.clone().oneshot(request).await.unwrap().status(),
+            StatusCode::NOT_FOUND,
+            "{method} {template}"
+        );
+    }
     for (tail, method, operation) in [
         ("", "get", "getOrbitBlueprint"),
         ("", "post", "commitOrbitBlueprint"),
         ("/preview", "post", "previewOrbitBlueprint"),
         ("/flows/preview", "post", "previewOrbitFlow"),
-        ("/desk", "get", "getOrbitDesk"),
-        ("/software", "post", "commitOrbitSoftware"),
-        ("/software/{order}", "get", "getOrbitSoftware"),
-        ("/support", "post", "commitOrbitSupport"),
-        ("/support/{order}", "get", "getOrbitSupport"),
-        ("/sales", "post", "commitOrbitSales"),
-        ("/editorial", "get", "getOrbitEditorial"),
-        ("/editorial", "post", "commitOrbitEditorial"),
-        ("/consulting", "get", "getOrbitConsulting"),
-        ("/consulting", "post", "commitOrbitConsulting"),
-        ("/regulated", "get", "getOrbitRegulated"),
-        ("/regulated", "post", "commitOrbitRegulated"),
         ("/lifecycle", "get", "getOrbitLifecycle"),
         ("/lifecycle/relationship", "get", "getOrbitRelationship"),
         ("/lifecycle", "post", "commitOrbitLifecycle"),
-        ("/incident", "get", "getOrbitIncident"),
-        ("/incident", "post", "commitOrbitIncident"),
-        ("/quality", "get", "getOrbitQuality"),
-        ("/quality", "post", "commitOrbitQuality"),
-        ("/privacy", "get", "getOrbitPrivacy"),
-        ("/privacy", "post", "commitOrbitPrivacy"),
-        ("/integrity", "get", "getOrbitIntegrity"),
-        ("/integrity", "post", "commitOrbitIntegrity"),
-        ("/improvement", "get", "getOrbitImprovement"),
-        ("/improvement", "post", "commitOrbitImprovement"),
-        ("/improvement/preview", "post", "previewOrbitImprovement"),
-        ("/settlements", "get", "getOrbitSettlements"),
-        ("/settlements", "post", "commitOrbitSettlements"),
-        ("/accounting", "get", "getOrbitAccounting"),
-        ("/accounting", "post", "commitOrbitAccounting"),
-        ("/strategy", "get", "getOrbitStrategy"),
-        ("/strategy", "post", "commitOrbitStrategy"),
-        ("/strategy/preview", "post", "previewOrbitStrategy"),
         ("/controls", "get", "getOrbitControls"),
         ("/controls", "post", "commitOrbitControls"),
         ("/governance", "get", "getOrbitGovernance"),
@@ -673,7 +709,6 @@ async fn nyxid_catalog_and_router_expose_the_same_protected_blueprint_operations
         assert_eq!(spec["paths"][&path][method]["operationId"], operation);
         let uri = path
             .replace("{organization}", "10000000-0000-4000-8000-000000000001")
-            .replace("{order}", "1")
             .replace("{id}", "1")
             .replace("{key}", "test-key");
         let req = Request::builder()

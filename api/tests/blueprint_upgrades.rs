@@ -394,18 +394,39 @@ fn field_rename_preserves_values_and_latest_template_is_the_next_ancestor() {
 }
 
 #[test]
-fn market_withdrawal_is_allowed_during_a_template_rollout() {
+fn retired_commands_cannot_bypass_staged_migration() {
     let mut w = setup(1);
-    let id = w.instances[0].id.clone();
-    change(&mut w,json!({"kind":"market","action":{"kind":"capture","instance":id,"customer":"alpha","segment":"trial","owner":"sales","due":crate::identity::now()+3600,"evidence":"interview"}})).unwrap();
-    let mut consent = json!({"kind":"market","action":{"kind":"consent","customer":"alpha","channel":"mail","purpose":"marketing","evidence":"optin","until":crate::identity::now()+3600}});
-    change(&mut w, consent.clone()).unwrap();
     let plan = candidate(&mut w, incoming(), &["map"]);
     stage(&mut w, &plan);
-    assert!(change(&mut w, consent.clone()).is_err());
-    consent["action"]["until"] = Value::Null;
-    consent["action"]["evidence"] = json!("optout");
-    change(&mut w, consent).unwrap();
+    let before = serde_json::to_value(&w).unwrap();
+    for kind in [
+        "market",
+        "editorial",
+        "software",
+        "support",
+        "sales",
+        "desk",
+        "consulting",
+        "regulated",
+        "journal",
+        "settlement",
+        "improvement",
+        "strategy",
+        "incident",
+        "privacy",
+        "quality",
+        "integrity",
+        "reporting",
+    ] {
+        for action in [
+            json!({"kind":"capture","instance":w.instances[0].id}),
+            json!({"kind":"consent","customer":"alpha","channel":"mail","purpose":"marketing","evidence":"optout","until":null}),
+        ] {
+            let cmd = json!({"expectedRevision":w.revision,"change":{"kind":kind,"action":action}});
+            assert!(serde_json::from_value::<Command>(cmd).is_err(), "{kind}");
+        }
+    }
+    assert_eq!(before, serde_json::to_value(w).unwrap());
 }
 
 #[tokio::test]

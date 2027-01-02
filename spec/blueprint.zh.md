@@ -28,8 +28,8 @@ Summer 提供已有 App 和 Store。Axum 路由和两份 OpenAPI 文档共用同
 | GET 根路径 | 选定的组织 | 单次读取持久文档，返回 revision、published、versions、instances 和即时生成的 views。只返回业务数据，省略操作指纹 |
 | POST 根路径 | Idempotency-Key、expectedRevision 和 change | draft 或 import 新建草稿，publish 发布最新草稿，installWork 整包发布定义和引用的流程，create 录入当前发布版，advance 让实例按原版转移。回执给出 revision、version 和可选 instance |
 | GET /operations/{key} | 原作者、原组织和原键 | 返回已确认的原回执。404 表示未能读到回执，不能据此认定未提交 |
-| GET /plans/{id} | 发起管理员、原组织和请求修订号 | 返回需求、模板摘要、领取状态和草稿版本。代理用新断言直接读，浏览器可加 `?wait=true` 等待一次 |
-| POST /preview | definition、sample、模拟资源和 stepLimit | completed、rejected 或 timeout，带确定的状态序列及问题位置。不生成正式命令 |
+| GET /plans/{id} | 发起管理员、原组织和请求修订号 | 返回需求、所选版本的完整定义、对象标签、领取状态和草稿版本。代理用新断言直接读，浏览器可加 `?wait=true` 等待一次 |
+| POST /preview | definition、sample、budgetMinor、estimatedMinor 和 stepLimit | completed、rejected 或 timeout，带确定的状态序列及问题位置。不生成正式命令 |
 
 同一公司的一份 BSON 文档以签发方与组织 UUID 为联合主键。首次写入创建文档，之后按 revision 比较并替换。写入要求多数确认及日志落盘，读取要求多数确认。相同作者、键、规范化命令可重复取得原回执。复用原键更改命令或基于过期修订写入返回 409。竞争失败后按原键复查，传输中断又查不到回执时保留未知，返回 503。网页只在会话存储中保留未决键，原请求留在内存。刷新后若未查到回执，须以原键和原命令核对，不能换键盲发。
 
@@ -163,7 +163,7 @@ sh infra/local/blueprint-plan.sh --job "$organization" "$request_id"
 
 ## 预演的范围
 
-预演沿定义顺序取第一条满足条件的转移，抵达终态即完成，步数上限在 1 至 64 之间。没有可用转移时返回拒绝。预估支出和预算共用样例约定的最小单位，范围为 0 到 9007199254740991。未知成本保留 null 并提示，拒绝预算不足、无人验收、资质缺失或请求权限超过模拟授权的方案。解释器只接收定义和单个样例，没有正式实例、凭据、存储或外部服务句柄。含外部引用的样例报告缺失模拟目标。外层真实验权仍要读取身份和公司绑定。预演结果不产生发布授权。
+预演沿定义顺序取第一条满足条件的转移，抵达终态即完成，步数上限在 1 至 64 之间。没有可用转移时返回拒绝。预估支出和预算共用样例约定的最小单位，范围为 0 到 9007199254740991。未知成本保留 null 并提示，预算不足或成本未知时预演返回拒绝。提交者无法用 reviewer、qualification 或权限列表证明已获授权，夹带这些字段返回 HTTP 422。实际派工和复核分别检查当前权限与工作凭据。解释器只接收定义和单个样例，没有正式实例、凭据、存储或外部服务句柄。含外部引用的样例报告缺失模拟目标。外层真实验权仍要读取身份和公司绑定。预演结果不产生发布授权。
 
 ## 对照验收
 
@@ -174,13 +174,13 @@ sh infra/local/blueprint-plan.sh --job "$organization" "$request_id"
 | #16 第 3 项 | openchrono:interrogate、openchrono:verify | 目标命名空间改变，定义相等，目标零实例，仅保留目标作者与新操作。还检查夹带身份、历史及额外字段的导入拒绝 |
 | #16 第 4 项 | openchrono:interrogate、openchrono:implement | 非法图和脚本的精确路径，拒绝后版本不变。覆盖未知参数及无参数变体 |
 | #16 第 5 项 | openchrono:verify、openchrono:ship-change | `api/tests/blueprint_channels.rs` 用模拟身份服务、真实路由、真实 MongoDB 验证双通道。一台 MongoDB 的两个连接不覆盖三副本、真实 NyxID、浏览器全程和生产回执 |
-| #17 第 1 项 | prd-development、openchrono:architect、frontend-design | `blueprint_plans.json` 保存同一目标的空白、模板及对话三份合成输入、真实提案和用量。Rust 同名测试核对再编辑、父版本、生成者和修改人。Web 测试核对假设沿原分支溯源 |
-| #17 第 2 项 | app-frameworks、openchrono:interrogate | `blueprint_channels.rs` 捕获身份服务请求与 MongoDB 驱动写命令，逐一拒绝预算不足、无人验收、缺资质、越权。每版 14 次预演，28 次身份读取，观测范围内其他请求和业务写命令均为 0 |
+| #17 第 1 项 | prd-development、openchrono:architect、frontend-design | `blueprint_plans.json` 保存同一目标的空白、模板及对话三份合成输入与可编辑的定义和样例。模型和用量为测试数据。Rust 同名测试核对再编辑、父版本、生成者和修改人。Web 测试核对假设沿原分支溯源 |
+| #17 第 2 项 | app-frameworks、openchrono:interrogate | `blueprint_channels.rs` 捕获身份服务请求与 MongoDB 驱动写命令，核对超预算和成本未知时的拒绝，以及携带旧复核人、资质或权限字段时两端的 422。预演不能产生业务写入和外部工作 |
 | #17 第 3 项 | openchrono:implement、openchrono:verify | 同一测试从输入重建 v3、v6、v9，按成本上限 3000、预算 5000 预演 6、6、8 步。两端逐项比对完成、拒绝、一步超时与未知成本。日志输出 generation、trace 和 counts |
 | #17 第 4 项 | openchrono:interrogate、openchrono:verify | 两端核对已有实例的非法修改、过期回写、同键异参、他人领取和步骤不符，检查原发布版、实例与原回执。等待期间撤掉模拟管理员角色后返回 403 |
-| #17 第 5 项 | openchrono:deploy-local、openchrono:ship-change | 三份本机 Codex 结果分别记录 1 次完成、0 次工具调用，输出词元 354、389、450。热修复候选的真实 NyxID 与 Chrome 只验到 #16 和原预演。新生成操作仍须集成环境及 #1 发布回执 |
+| #17 第 5 项 | openchrono:deploy-local、openchrono:ship-change | 原固定格式的执行记录保留在版本历史。当前样例只验证输入和回执合同。真实生成、集成环境及 #1 发布回执须独立验收 |
 
-`verify.blueprint` 严格检查 `api/src/blueprint/policy.rs` 的生产判断。生成来源与约束由 `origin`、`plan_source`、`plan_items`、`cost_range`、`suggestion`、`generation` 约束。领取、完成、查询、公开范围与修改分别由 `claim_plan`、`complete_plan`、`readable_job`、`open_plan`、`graph_edit` 检查。去掉完成时的领取号匹配会使后置条件失败。输入解析、图索引构造、BSON 转换、HTTP 和存储由行为测试补证。Web 端的 `web/src/blueprint.test.ts` 核对公司路径、回执、表单、定义导出、版本差异和拒绝响应。数据库测试使用独立的 TEST_MONGODB_URI，显式启用受环境限制的用例，等待用例需副本集。CI 另起同版单节点副本集并通过 TEST_MONGODB_STREAM_URI 传给等待用例，其他用例保留原单机输入。本机若 TEST_MONGODB_URI 已指向副本集，可直接复用。登记的 `test.blueprint-executor` 使用模拟的 Codex 和 HTTP 边界核对调用参数、重复领取、响应丢失及中断。CLI 轮次不等于供应商内部传输次数，测试连接计数不代表生产全网观测。
+`verify.blueprint` 严格检查 `api/src/blueprint/policy.rs` 的生产判断。生成来源与约束由 `origin`、`plan_source`、`plan_items`、`text_value`、`generation` 约束。领取、完成、查询、公开范围与修改分别由 `claim_plan`、`complete_plan`、`readable_job`、`open_plan`、`graph_edit` 检查。去掉完成时的领取号匹配会使后置条件失败。输入解析、图索引构造、BSON 转换、HTTP 和存储由行为测试补证。Web 端的 `web/src/blueprint.test.ts` 核对公司路径、回执、表单、定义导出、版本差异和拒绝响应。数据库测试使用独立的 TEST_MONGODB_URI，显式启用受环境限制的用例，等待用例需副本集。CI 另起同版单节点副本集并通过 TEST_MONGODB_STREAM_URI 传给等待用例，其他用例保留原单机输入。本机若 TEST_MONGODB_URI 已指向副本集，可直接复用。登记的 `test.blueprint-executor` 使用模拟的 Codex 和 HTTP 边界核对调用参数、重复领取、响应丢失及中断。CLI 轮次不等于供应商内部传输次数，测试连接计数不代表生产全网观测。
 
 ## 版本化流程与在途单（#34、#35）
 

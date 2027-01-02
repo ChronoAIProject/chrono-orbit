@@ -12,27 +12,11 @@ pub(crate) use controls::{DutyFacts, DutyNeed};
 pub(crate) mod controls_tests;
 mod governance;
 use governance::*;
-#[cfg(test)]
-#[path = "../../tests/blueprint_consulting.rs"]
-pub(crate) mod consulting_tests;
-#[cfg(test)]
-#[path = "../../tests/blueprint_desk.rs"]
-mod desk_tests;
 mod dispatch;
+mod effect;
 #[cfg(test)]
 #[path = "../../tests/blueprint_governance.rs"]
 pub(crate) mod governance_tests;
-#[cfg(test)]
-tokio::task_local! {
-    pub(crate) static ENGAGEMENT_AT:u64;
-}
-mod effect;
-#[cfg(test)]
-#[path = "../../tests/blueprint_market.rs"]
-mod market_tests;
-#[cfg(test)]
-#[path = "../../tests/blueprint_sales.rs"]
-mod sales_tests;
 use crate::budget::EffectFunding;
 use effect::*;
 #[cfg(test)]
@@ -43,27 +27,12 @@ mod flow;
 #[cfg(test)]
 #[path = "../../tests/blueprint_flows.rs"]
 mod flow_tests;
-#[cfg(test)]
-#[path = "../../tests/blueprint_improvement.rs"]
-pub(crate) mod improvement_tests;
 mod model;
 mod planning;
 mod policy;
 pub(crate) use policy::journal_round;
-#[cfg(test)]
-#[path = "../../tests/blueprint_accounting.rs"]
-pub(crate) mod accounting_tests;
 mod preview;
-#[cfg(test)]
-#[path = "../../tests/blueprint_reporting.rs"]
-pub(crate) mod reporting_tests;
-#[cfg(test)]
-#[path = "../../tests/blueprint_settlement.rs"]
-pub(crate) mod settlement_tests;
 mod storage;
-#[cfg(test)]
-#[path = "../../tests/blueprint_strategy.rs"]
-pub(crate) mod strategy_tests;
 mod timers;
 mod upgrade;
 mod work;
@@ -101,27 +70,12 @@ pub(crate) use storage::guard_revision;
 use storage::Ledger;
 mod lifecycle;
 mod private;
-#[cfg(test)]
-#[path = "../../tests/blueprint_regulated.rs"]
-pub(crate) mod regulated_tests;
 use lifecycle::*;
 pub(crate) use lifecycle::{admit_new, guard_operating};
 pub(crate) use policy::revision_guard;
 #[cfg(test)]
-#[path = "../../tests/blueprint_incident.rs"]
-pub(crate) mod incident_tests;
-#[cfg(test)]
-#[path = "../../tests/blueprint_integrity.rs"]
-pub(crate) mod integrity_tests;
-#[cfg(test)]
 #[path = "../../tests/blueprint_lifecycle.rs"]
 pub(crate) mod lifecycle_tests;
-#[cfg(test)]
-#[path = "../../tests/blueprint_privacy.rs"]
-pub(crate) mod privacy_tests;
-#[cfg(test)]
-#[path = "../../tests/blueprint_quality.rs"]
-pub(crate) mod quality_tests;
 pub(crate) use timers::with_clock;
 use timers::*;
 use utoipa::OpenApi;
@@ -490,16 +444,3 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "../../tests/blueprint_plans.rs"]
 pub(crate) mod plan_tests;
-
-#[cfg(test)]
-#[path = "../../tests/blueprint_editorial.rs"]
-mod editorial_tests;
-#[cfg(test)]
-#[path = "../../tests/blueprint_software.rs"]
-mod software_tests;
-#[cfg(test)]
-#[path = "../../tests/blueprint_subscription.rs"]
-mod subscription_tests;
-#[cfg(test)]
-#[path = "../../tests/blueprint_support.rs"]
-mod support_tests;

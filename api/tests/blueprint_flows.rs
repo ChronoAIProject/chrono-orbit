@@ -1344,3 +1344,142 @@ fn work_uses_only_selected_source_and_requires_the_matching_approved_artifact() 
         println!("work {field} second recipient packet={packet}");
     }
 }
+
+#[test]
+fn retired_service_inputs_cannot_start_or_wake_and_disappear_from_snapshots() {
+    let mut workspace = Workspace::default();
+    let mut schema = graph(9);
+    schema["fields"] = json!(["service_case"]);
+    assert!(apply(
+        &mut workspace,
+        "designer",
+        json!({"kind":"save","graph":schema})
+    )
+    .is_err());
+    let version = publish(&mut workspace, graph(9), None);
+    for field in ["values", "facts"] {
+        let mut data = input(20);
+        data[field]["service_case"] = json!("retired");
+        let before = serde_json::to_value(&workspace).unwrap();
+        let command =
+            json!({"kind":"start","trigger":"manual","version":version,"key":"new","input":data});
+        assert!(apply(&mut workspace, "designer", command).is_err());
+        assert_eq!(before, serde_json::to_value(&workspace).unwrap());
+    }
+    start(&mut workspace, version, "permitted");
+    let book = &mut workspace.workflows;
+    assert!(book.runs[0]
+        .dispatch(&book.versions, crate::identity::now())
+        .unwrap()
+        .is_some());
+    book.runs[0].input.facts.insert("service_case".into(), None);
+    assert!(book.runs[0]
+        .dispatch(&book.versions, crate::identity::now())
+        .unwrap()
+        .is_none());
+    book.schedules.push(serde_json::from_value(json!({"version":version,"flow":"article","author":"designer",
+        "calendar":{"zone":"UTC","first":"2027-01-01","days":1,"hour":0,"minute":0},
+        "slots":[200],"consumed":0,"paused":false,"input":{"amountMinor":10,"values":{"service_case":"hidden"}}})).unwrap());
+    // A separate in-flight deadline remains visible until storage archives the run.
+    assert_eq!(book.next_due(), book.runs[0].deadline);
+    assert!(book.next_due().is_some_and(|due| due > 200));
+    book.runs[0].archived = true;
+    assert_eq!(book.next_due(), None);
+    assert!(workspace.fire_once(workspace.revision, 200, 201).is_err());
+    assert_eq!(workspace.workflows.schedules[0].consumed, 0);
+    assert_eq!(
+        serde_json::to_value(workspace.snapshot("designer")).unwrap()["workflows"]["schedules"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI"]
+async fn archived_links_block_old_work_and_survive_unrelated_commits_without_reinterpretation() {
+    use mongodb::bson::{self, doc, oid::ObjectId};
+    let db = crate::store::Store::new(&crate::Settings::from([
+        (
+            "MONGODB_URI".into(),
+            std::env::var("TEST_MONGODB_URI").unwrap(),
+        ),
+        (
+            "MONGODB_DATABASE".into(),
+            format!("archive_{}", instance_id()),
+        ),
+    ]))
+    .await
+    .unwrap();
+    let ledger = Ledger {
+        store: &db,
+        issuer: "https://issuer.example",
+        organization: "one",
+        author: "designer",
+    };
+    let store = db.durable_collection("orbitBlueprints");
+    let mut w = Workspace::default();
+    let version = publish(&mut w, graph(9), None);
+    let mut runs = Vec::new();
+    for n in 0..5 {
+        runs.push(start(&mut w, version, &format!("job-{n}")));
+    }
+    let mut row = bson::serialize_to_document(&w).unwrap();
+    row.insert("_id", ledger.tenant());
+    let mut old = doc! {"sales":[{"run":&runs[0]}],"delivery":{"runs":[&runs[1]]},
+    "support":{"work":{(runs[2].as_str()):"protected"}},
+    "plans":[{"id":1_i64,"author":"designer","result":null}]};
+    for root in [
+        "market",
+        "editorial",
+        "releases",
+        "services",
+        "strategy",
+        "improvements",
+        "journals",
+        "settlements",
+        "reports",
+    ] {
+        old.insert(root, vec![doc! {"marker":ObjectId::new(),"legacy":42_i32}]);
+    }
+    let desk = doc! {"run":&runs[3],"marker":ObjectId::new()};
+    row.get_document_mut("workflows")
+        .unwrap()
+        .insert("desk", desk.clone());
+    row.extend(old.clone());
+    store.insert_one(row).await.unwrap();
+    let saved = ledger.load().await.unwrap();
+    assert!(saved.archive.pending());
+    assert!(saved.work("designer", 1).is_err());
+    for (i, run) in saved.workflows.runs.iter().enumerate() {
+        assert_eq!(run.archived, i < 4);
+        assert_eq!(
+            run.dispatch(&saved.workflows.versions, crate::identity::now())
+                .unwrap()
+                .is_some(),
+            i == 4
+        );
+    }
+    let view = serde_json::to_value(saved.snapshot("designer")).unwrap();
+    assert_eq!(view["workflows"]["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(view["workflows"]["runs"][0]["id"], runs[4]);
+    assert!(view["workflows"].get("desk").is_none());
+    let command=serde_json::from_value(json!({"expectedRevision":w.revision,"change":{"kind":"draft","definition":tests::graph()}})).unwrap();
+    ledger.commit("independent", command).await.unwrap();
+    let after = store
+        .find_one(doc! {"_id":ledger.tenant()})
+        .await
+        .unwrap()
+        .unwrap();
+    for (key, value) in old {
+        assert_eq!(after.get(&key), Some(&value), "{key}");
+        assert!(view.get(&key).is_none());
+    }
+    assert_eq!(
+        after
+            .get_document("workflows")
+            .unwrap()
+            .get_document("desk")
+            .unwrap(),
+        &desk
+    );
+    db.db.drop().await.unwrap();
+}

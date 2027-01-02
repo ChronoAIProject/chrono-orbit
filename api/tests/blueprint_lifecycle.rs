@@ -1,8 +1,18 @@
 use super::*;
 use controls_tests::OWNER;
 use governance_tests::R;
+pub(crate) const CHECK: &str = "80000000-0000-4000-8000-000000000006";
+pub(crate) const TWO: &str = "80000000-0000-4000-8000-000000000010";
 pub(crate) fn mandates(peer: &str) -> Value {
-    let mut draft = reporting_tests::rules(peer);
+    let mut draft = controls_tests::matrix();
+    for field in ["key", "action"] {
+        draft["articles"][5][field] = json!("consolidate");
+    }
+    let rule = &mut draft["controls"]["rules"][0];
+    rule["action"] = json!("consolidate");
+    rule["perItem"] = json!(2000);
+    rule["total"] = json!(2000);
+    rule["grants"] = json!([{"key":"group","subject":OWNER,"role":"consult","objects":["2027",format!("2027:{peer}")],"amountMinor":0,"from":100,"until":4102444800u64,"delegate":false,"need":{"scope":"consolidate"}}]);
     draft["assemblies"][0]["procedure"]["noticeSeconds"] = json!(0);
     {
         let name = "lifecycle";
@@ -13,7 +23,7 @@ pub(crate) fn mandates(peer: &str) -> Value {
         rule["grants"] = json!([
             grant("maker", OWNER, "handle"),
             grant("check", R, "review"),
-            grant("executor", settlement_tests::CHECK, "approve")
+            grant("executor", CHECK, "approve")
         ]);
         draft["controls"]["rules"]
             .as_array_mut()
