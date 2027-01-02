@@ -131,7 +131,8 @@ if command -v docker-buildx >/dev/null 2>&1; then
 else
     set -- docker buildx
 fi
-"$@" build --load -f "$PWD/infra/local/api.Dockerfile" -t "${COMPOSE_PROJECT_NAME}-api:dev" "$APP_DEV_SOURCE"
+. infra/local/build-api.sh
+build_local_api "$@"
 compose up -d --wait --wait-timeout 180 web
 echo "Chrono App http://localhost:$SITE_PORT/zh/"
 if [ "$action" = check ]; then

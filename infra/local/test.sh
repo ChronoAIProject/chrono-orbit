@@ -141,6 +141,76 @@ check_compose_target up 2>/dev/null || result=$?
 [ "$result" = 124 ]
 echo 'Port, foreign project and Docker failure checks passed.'
 
+# Exercise the production path without a daemon or a compiler.
+(
+    . infra/local/build-api.sh
+    APP_DEV_STATE=$(mktemp -d)
+    trap 'rm -rf -- "$APP_DEV_STATE"' EXIT
+    APP_DEV_SOURCE=/input
+    COMPOSE_PROJECT_NAME=owned
+    APP_DEV_BUILD_CONTEXT=
+    compose() {
+        [ "$*" = 'exec -T mongo df -Pk /data/db' ] || return 99
+        printf 'header\ndev 5000000 300000 %s 10%% /data/db\n' "$space"
+        return "$probe"
+    }
+    docker() {
+        case "$*" in
+            'context inspect compile --format {{.Endpoints.docker.Host}}') echo "$socket" ;;
+            'info --format {{.ID}} {{.Architecture}}') echo 'live aarch64' ;;
+            '--context compile info --format {{.ID}} {{.Architecture}}') echo "$engine" ;;
+            'image load')
+                [ "$(cat)" = image ] || return 98
+                echo loaded
+                return "$import_rc" ;;
+            *) return 99 ;;
+        esac
+    }
+    # Passed by name to build_local_api.
+    # shellcheck disable=SC2329
+    compiler() {
+        case "$*" in
+            "build --load -f $PWD/infra/local/api.Dockerfile -t owned-api:dev /input") echo local ;;
+            "build --builder compile --output type=docker,dest=-,compression=uncompressed,force-compression=true -f $PWD/infra/local/api.Dockerfile -t owned-api:dev /input")
+                [ "$DOCKER_CONTEXT" = compile ] || return 99
+                echo image ;;
+            *) return 99 ;;
+        esac
+        return "$build_rc"
+    }
+    check_build() {
+        rc=0
+        result=$(build_local_api compiler 2>"$APP_DEV_STATE/log") || rc=$?
+        [ "$rc:$result" = "$1" ] || { cat "$APP_DEV_STATE/log" >&2; echo "unexpected build $rc:$result" >&2; exit 1; }
+        set -- "$APP_DEV_STATE"/image.*
+        [ ! -e "$1" ]
+    }
+    probe=0 build_rc=0 import_rc=0 space=4194304
+    check_build 0:local
+    space=4194303
+    check_build 2:
+    space=unknown
+    check_build 2:
+    space=4194304 probe=124
+    check_build 124:
+    probe=0 space=2800000 APP_DEV_BUILD_CONTEXT=compile
+    socket=tcp://example.invalid engine='build aarch64'
+    check_build 2:
+    socket=unix:///compile engine='live aarch64'
+    check_build 2:
+    engine='build x86_64'
+    check_build 2:
+    engine='build aarch64' build_rc=17
+    check_build 17:
+    build_rc=0 space=2
+    check_build 2:
+    space=2800000 import_rc=15
+    check_build 15:loaded
+    import_rc=0
+    check_build 0:loaded
+    echo 'Local build space, separate engine, failed build, import and cleanup checks passed.'
+)
+
 guild=/mock
 board_url=http://localhost:65535
 work=/mock

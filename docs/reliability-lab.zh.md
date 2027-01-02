@@ -108,6 +108,10 @@ mise run app-dev guild-recovery
 
 仅改网页且已核对后端兼容时，设置新的完整 `APP_DEV_REVISION` 后执行 `mise run app-dev web-only`。它只复建 Web，保留运行中的 API、身份服务和卷。记录两端实际版本，不能把混合版本计作同版验收。
 
+**保护运行中的数据库**　`up` 和 `check` 在构建前读取当前 MongoDB 数据卷的可用空间。曾有一次冷构建在共享引擎上耗尽空间，退出后只余约 3.1 GiB。同盘编译至少留 4 GiB。这是启动前估算，其他写入仍会影响结果。
+
+空间紧张时，给同一条命令设置 `APP_DEV_BUILD_CONTEXT`，值为另一台同架构、独立磁盘的本机 Docker 引擎的上下文名。仅接受可信本地 Unix 套接字。原引擎继续运行公司。编译结束后，运行端按未压缩成品包大小的三倍预检导入空间，再装载镜像。临时包退出时删除。构建失败不会回落到原引擎。若已有磁盘写满错误，先停止产生占用的操作，核对原引擎、项目和卷，在有空间后用原入口恢复并比对公司快照。不要清卷或清理其他工作区的镜像。
+
 默认只有 Board 能向 Guild 证明本人在场。联调开办时只在新建的专属实例按[官方条件](https://github.com/ChronoAIProject/chrono-guild/blob/v1.0.0/spec/security.md#what-proves-that-a-person-is-there)追加 Orbit。先核对候选仅在用户当前请求中使用本人授权码登录，独立回调、PKCE S256、无自动续签、离线使用、代理代办或后台用令牌。即使提供方返回刷新凭据，应用也不得保存或使用它。未证实这些条件时保持默认。
 
 只在该项目受控的 `api.env` 中配置 `ORBIT_GUILD_ORIGIN=http://localhost:8080`，这个地址位于项目网络命名空间内。执行 `APP_DEV_GUILD_PEOPLE=orbit mise run app-dev guild-up` 和 `mise run app-dev up`。首次创建私有服务时入口会登记 Board、Runner 和通过检查的 Orbit 网页客户端。已有服务不会自动追加客户端，需该实例合成管理员在 NyxID 核对并补齐 `developer_app_ids`。入口比对实时客户端、独立回调、授权范围、服务地址与登记，仅将 Board、Orbit 列作人员客户端。再次部署 Guild 时也要明确选择该模式。用网页独立登录，让 Orbit 核对 Guild 返回的主体、`person_present` 和组织归属。代理确认应被拒绝。不得复制 Board 会话。完成后按上文回收整个测试项目。
