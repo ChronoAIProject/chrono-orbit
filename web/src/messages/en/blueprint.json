@@ -3,6 +3,8 @@
   "totalLatest": "Latest entry by",
   "totalEvidence": "Scope and reasons for each record",
   "totalUsed": "Included",
+  "matrixUnmatched": "Unmatched",
+  "matrixConflict": "Duplicate entry or invalid time",
   "totalUnclear": "Ambiguous key or time",
   "totalOutside": "Out of scope",
   "totalOlder": "Superseded",

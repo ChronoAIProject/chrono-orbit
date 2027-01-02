@@ -16,7 +16,7 @@ import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, A
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
 import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord, timelinePoints, displayRate, comparedSource, latestRates } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field, ListRow } from './client'
-import { sameHandoff } from './client'
+import { sameHandoff, matrixRows } from './client'
 
 type Props = {
   data: Workspace; subject: string; published?: Version; companyHref: string
@@ -502,7 +502,41 @@ function RecordRates({view,values,t}:{view:StudioView;values:Record<string,unkno
   })}</dl>
 }
 
-function LatestRates({view,t,locate}:{view:StudioView; t:Labels; locate:(id:string)=>void}) {
+type RecordSummaryProps={view:StudioView; t:Labels; locate:(id:string)=>void}
+
+function RecordMatrix({view,t,locate}:RecordSummaryProps) {
+  const spec=view.matrix
+  if (!spec || !view.rows.length) return null
+  const readings=view.rows.flatMap(r=>r.values && !r.origin ? [{id:r.id,state:r.state,values:r.values}] : [])
+  const grid=readings.length===view.rows.length && matrixRows(spec,readings)
+  if (!grid) return null
+  const matches=grid.lines.flatMap(line=>line.cells.filter(cell=>cell!=null))
+  return <section className="desk-matrix" aria-label={spec.label}>
+    <h3><Network size={17}/>{spec.label}</h3>
+    <small>{spec.row.label} · {grid.lines.length}　{t.workRecord} · {matches.length}
+      {spec.observed && <>　{spec.observed.label} · {matches.filter(c=>c.observed).length}</>}
+      {!!grid.outside && <>　{t.totalOutside} · {grid.outside}</>}
+      {!!grid.unmatched && <>　{t.matrixUnmatched} · {grid.unmatched}</>}
+    </small>
+    {grid.lines.map(({group,name,cells})=><div className="desk-matrix-line" key={JSON.stringify([group,name])}>
+      <div><small>{group}</small><b>{name}</b></div>
+      <div>{cells.map((cell,index)=>{
+        const level=spec.levels[index]
+        if (!cell) return <span key={level}>{level} · {cell===null?t.matrixConflict:t.deskMissingValue}</span>
+        return <button key={level} type="button" onClick={()=>locate(cell.id)}>
+          <b>{level}<ArrowUpRight size={14}/></b>
+          <time dateTime={cell.at}>{cell.at.replace('T',' ').replace(/:00(?=Z|[+-])/,'')}</time>
+          <small>{view.captions?.states.get(cell.state) ?? cell.state}
+            {spec.observed && <> · {spec.observed.label} {cell.observed ?? '—'}</>}
+          </small>
+          {cell.note && <em>{cell.note}</em>}
+        </button>
+      })}</div>
+    </div>)}
+  </section>
+}
+
+function LatestRates({view,t,locate}:RecordSummaryProps) {
   const spec=view.latest
   if (!spec || !view.rates || !view.rows.length) return null
   const readings=view.rows.flatMap(r=>r.values && !r.origin ? [{id:r.id,state:r.state,values:r.values}] : [])
@@ -1976,6 +2010,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         <button className="primary-button" disabled={locked} onClick={() => navigate('model')}>{t.model} <ArrowRight size={16}/></button></section>
       : <details key={page + ':' + view.key} className="desk-data" open={!home || !view.rows.length}>
         <summary className="desk-caption"><Layers3 size={16}/>{home ? view.object.label : t.workRecord} · {view.rows.length}<ChevronDown size={16}/></summary>
+        {!home && !refreshing && !selectedState && view.matrix && layout && contexts?.get(view)?.size===view.rows.length &&
+          <RecordMatrix view={view} t={t} locate={id=>select(view.key,'#'+recordId(view,id))}/>}
         {!home && !refreshing && !selectedState && view.latest && layout && contexts?.get(view)?.size===view.rows.length &&
           <LatestRates key={view.version+':'+view.key} view={view} t={t} locate={id=>select(view.key,'#'+recordId(view,id))}/>}
         {processing && <div className="desk-filters" role="group" aria-label={t.recordState}>

@@ -3,6 +3,8 @@
   "totalLatest": "按此列取最新值",
   "totalEvidence": "查看统计范围和每条取舍",
   "totalUsed": "计入",
+  "matrixUnmatched": "未能分组",
+  "matrixConflict": "记录重复或时间无效",
   "totalUnclear": "编号或时间无法唯一确定",
   "totalOutside": "不在统计范围",
   "totalOlder": "已有较新记录",

@@ -5,7 +5,48 @@ import { workInputs, workRequest, workFlows, softwareStep, supportAction, regula
 import type { Field, Pending, Version, Workspace } from './blueprint/client.ts'
 import { sameHandoff } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
-import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers, transitionTargets, deliveryViews, unchangedRecord, viewPresentation, timelinePoints, displayRate, comparedSource, latestRates } from './blueprint/client.ts'
+import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers, transitionTargets, deliveryViews, unchangedRecord, viewPresentation, timelinePoints, displayRate, comparedSource, latestRates, matrixRows } from './blueprint/client.ts'
+
+function matrixFixture(changes:Record<string,unknown>={}) {
+  const base=listView().object
+  const fields:Field[]=[...base.fields,
+    ...['batch','comment'].map(key=>({key,label:key,required:false,fieldType:{kind:'text' as const}})),
+    ...['due','actual'].map(key=>({key,label:key,required:false,fieldType:{kind:'dateTime' as const}})),
+    {key:'kind',label:'Scope',required:true,fieldType:{kind:'choice',options:['group','other']}}]
+  const columns=fields.map(f=>f.key).filter(k=>k!=='private')
+  const layout='root=Card(['+columns.map(k=>'Paragraph("'+k+'")').join(',')+'])'
+  const matrix={label:'Two visits',group:'batch',row:'ref',column:'name',levels:['b','a'],at:'due',
+    note:'comment',observed:'actual',where:{kind:['group']},...changes}
+  return viewPresentation({key:'visits',object:base.key,columns,countByState:false,
+    openUi:JSON.stringify({layout,captions:{},matrix})},{...base,fields},[])
+}
+
+test('matrix roles require distinct visible typed columns and unique levels',()=>{
+  assert.deepEqual(matrixFixture().matrix?.levels,['b','a'])
+  for(const patch of [{at:'name'},{at:'private'},{note:'due'},{row:'name'},{column:'batch'},
+    {note:'private'},{observed:'due'},{levels:[]},{levels:['one']},{levels:['a',' a ']},
+    {levels:['a','<b>']},{levels:['a','b',7]},{levels:Array.from({length:9},(_,i)=>String(i))},
+    {where:{kind:['unknown']}},{target:'url'}])assert.deepEqual(matrixFixture(patch),{openUi:''})
+})
+
+test('matrix separates groups, excludes other rows, and never picks a duplicate cell',()=>{
+  const spec=matrixFixture().matrix!
+  const line=(id:string,name:string,batch='x',kind='group')=>({id,state:'new',values:{batch,name,kind,
+    ref:'r',due:'2027-01-03T06:00:00Z',comment:'note',private:'hidden'}})
+  const rows=[line('1','a'),line('2','b'),line('3','b','y'),line('4','a','x','other')]
+  const result=matrixRows(spec,rows)!
+  assert.equal(result.outside,1)
+  assert.equal(result.unmatched,0)
+  const cells=result.lines.map(l=>l.cells.map(c=>c?.id))
+  assert.deepEqual(cells,[['2','1'],['3',undefined]])
+  assert.ok(!JSON.stringify(result).includes('hidden'))
+  const conflicts=matrixRows(spec,[...rows,line('5','a'),line('6','a'),line('7','unknown')])!
+  assert.equal(conflicts.unmatched,1)
+  assert.equal(conflicts.lines[0].cells[1],null)
+  assert.equal(matrixRows(spec,[...rows,rows[0]]),null)
+  const swapped=matrixFixture({levels:['a','b','c']}).matrix!
+  assert.deepEqual(matrixRows(swapped,rows)!.lines[0].cells.map(c=>c?.id),['1','2',undefined])
+})
 
 function timelineFixture(timeline: unknown) {
   const object = listView().object

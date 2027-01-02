@@ -501,6 +501,8 @@ type Captions = {
 type TimelinePoint = {at:Field; item?:Field; note?:Field}
 type DisplayRate = {label:string; numerator:Field; denominator:Field; scale:number; digits:number}
 type Latest = {label:string; by:Field; at:Field; states:string[]; where:Map<string,string[]>}
+type Matrix = {label:string; group:Field; row:Field; column:Field; levels:string[]; at:Field;
+  observed?:Field; note?:Field; where:Map<string,string[]>}
 
 function countsFor(rate:DisplayRate, values:Record<string,unknown>) {
   const a=values[rate.numerator.key], b=values[rate.denominator.key]
@@ -540,19 +542,49 @@ export function timelinePoints(points: TimelinePoint[], values: Record<string,un
   return ordered.map(p=>({...p,phase:p.time===null?'unknown':p.time<=now?'past':p.time===next?'next':'future'}))
 }
 
+type Reading = {id:string; state:string; values:Record<string,unknown>}
+function inScope(row:Reading,where:Map<string,string[]>) {
+  for(const [key,options] of where){
+    const value=row.values[key]
+    if(typeof value!=='string' || !options.includes(value)) return false
+  }
+  return true
+}
+
+type Cell = {id:string; state:string; at:string; observed?:string; note?:string}
+export function matrixRows(spec:Matrix,rows:Reading[]) {
+  if (new Set(rows.map(r=>r.id)).size!==rows.length) return null
+  const index=new Map<string,{group:string; name:string; cells:(Cell|null|undefined)[]}>()
+  let unmatched=0,outside=0
+  for (const row of rows) {
+    if (!inScope(row,spec.where)) {outside++; continue}
+    const read=(field?:Field)=>{
+      const raw=field && row.values[field.key]
+      return typeof raw==='string' && raw.trim() ? raw : undefined
+    }
+    const group=read(spec.group),name=read(spec.row),column=read(spec.column)
+    const slot=column ? spec.levels.indexOf(column) : -1
+    if (!group || !name || slot<0) {unmatched++; continue}
+    const key=JSON.stringify([group,name])
+    const line=index.get(key) ?? {group,name,cells:spec.levels.map(()=>undefined)}
+    const at=read(spec.at),observed=read(spec.observed)
+    // A missing slot stays empty. Any ambiguous or invalid slot stays unavailable.
+    line.cells[slot]=line.cells[slot]!==undefined || !at || instant(at)===null || (observed && instant(observed)===null)
+      ? null : {id:row.id,state:row.state,at,observed,note:read(spec.note)}
+    index.set(key,line)
+  }
+  return {lines:[...index.values()],outside,unmatched}
+}
+
 // Select the last observation of each key before inspecting the numbers or the state.
 // Invalid times prevent ordering that key. A tie at the latest instant has no winner.
-type Reading = {id:string; state:string; values:Record<string,unknown>}
 type Omission = 'ambiguous'|'excluded'|'older'|'missing'|'zero'|'invalid'
 export function latestRates(spec:Latest,rates:DisplayRate[],rows:Reading[]) {
   if (new Set(rows.map(r=>r.id)).size!==rows.length) return null
   const winners=new Map<string,{at:number; id:string|null}>()
   const classified=rows.map(row=>{
     const key=row.values[spec.by.key]
-    if ([...spec.where].some(([k,options])=>{
-      const value=row.values[k]
-      return typeof value!=='string' || !options.includes(value)
-    })) return {row,reason:'excluded' as const}
+    if (!inScope(row,spec.where)) return {row,reason:'excluded' as const}
     if (typeof key!=='string' || !key.trim()) return {row,reason:'ambiguous' as const}
     const at=instant(row.values[spec.at.key]) ?? Infinity
     const winner=winners.get(key)
@@ -584,7 +616,7 @@ export function latestRates(spec:Latest,rates:DisplayRate[],rows:Reading[]) {
 }
 
 export function viewPresentation(view: Definition['views'][number], object: ObjectType, edges: Definition['edges']):
-  {openUi?: string | null; captions?: Captions; timeline?:TimelinePoint[]; rates?:DisplayRate[]; latest?:Latest} {
+  {openUi?: string | null; captions?: Captions; timeline?:TimelinePoint[]; rates?:DisplayRate[]; latest?:Latest; matrix?:Matrix} {
   const source = view.openUi
   if (!source?.trimStart().startsWith('{')) return {openUi:source}
   function entries(value: unknown, keys: string[]): [string,unknown][] {
@@ -606,9 +638,9 @@ export function viewPresentation(view: Definition['views'][number], object: Obje
   try {
     if (source.length > 4096 || view.object !== object.key) throw Error()
     const envelope = JSON.parse(source)
-    entries(envelope,['layout','captions','timeline','rates','latest'])
+    entries(envelope,['layout','captions','timeline','rates','latest','matrix'])
     if (typeof envelope.layout !== 'string' || !envelope.layout) throw Error()
-    if ((envelope.timeline!==undefined || envelope.rates!==undefined) &&
+    if ((envelope.timeline!==undefined || envelope.rates!==undefined || envelope.matrix!==undefined) &&
         !/^root=Card\(/.test(envelope.layout.replace(/\s/g,''))) throw Error()
     function visible(key:unknown, kind:FieldType['kind']) {
       if (typeof key!=='string' || !view.columns.includes(key)) throw Error()
@@ -631,24 +663,41 @@ export function viewPresentation(view: Definition['views'][number], object: Obje
         return {label:name,scale,digits,numerator:visible(r.numerator,'text'),denominator:visible(r.denominator,'text')}
       })
     }
+    function subset(list:unknown,known:string[]) {
+      if (!Array.isArray(list) || !list.length || list.length>32 || new Set(list).size!==list.length ||
+        !list.every(k=>known.includes(k))) throw Error()
+      return list as string[]
+    }
+    function choices(source:unknown) {
+      const where=new Map<string,string[]>()
+      for (const [k,allowed] of entries(source,view.columns)) {
+        const type=visible(k,'choice').fieldType
+        if (type.kind!=='choice') throw Error()
+        where.set(k,subset(allowed,type.options))
+      }
+      return where
+    }
     let latest:Latest|undefined
     if (envelope.latest!==undefined) {
       const l=envelope.latest
       entries(l,['label','by','at','states','where'])
       if (!rates || rates.some(r=>r.numerator.key===l.by || r.denominator.key===l.by)) throw Error()
-      function subset(list:unknown,known:string[]) {
-        if (!Array.isArray(list) || !list.length || list.length>32 || new Set(list).size!==list.length ||
-          !list.every(k=>known.includes(k))) throw Error()
-        return list as string[]
-      }
-      const where=new Map<string,string[]>()
-      for (const [k,allowed] of entries(l.where,view.columns)) {
-        const type=visible(k,'choice').fieldType
-        if (type.kind!=='choice') throw Error()
-        where.set(k,subset(allowed,type.options))
-      }
       latest={label:label(l.label),by:visible(l.by,'text'),at:visible(l.at,'dateTime'),
-        states:subset(l.states,object.states.map(s=>s.key)),where}
+        states:subset(l.states,object.states.map(s=>s.key)),where:choices(l.where)}
+    }
+    let matrix:Matrix|undefined
+    if (envelope.matrix!==undefined) {
+      const m=envelope.matrix
+      entries(m,['label','group','row','column','at','observed','note','levels','where'])
+      const fields=[m.group,m.row,m.column,m.at,m.observed,m.note].filter(k=>k!==undefined)
+      if (new Set(fields).size!==fields.length || !Array.isArray(m.levels) ||
+          m.levels.length<2 || m.levels.length>8) throw Error()
+      const levels=m.levels.map((v:unknown)=>label(v).trim())
+      if(new Set(levels).size!==levels.length) throw Error()
+      matrix={label:label(m.label),group:visible(m.group,'text'),row:visible(m.row,'text'),
+        column:visible(m.column,'text'),at:visible(m.at,'dateTime'),levels,where:choices(m.where),
+        observed:m.observed===undefined?undefined:visible(m.observed,'dateTime'),
+        note:m.note===undefined?undefined:visible(m.note,'text')}
     }
     let timeline: TimelinePoint[] | undefined
     if (envelope.timeline!==undefined) {
@@ -673,7 +722,7 @@ export function viewPresentation(view: Definition['views'][number], object: Obje
       if (type?.kind !== 'choice') throw Error()
       options.set(key,labels(choices,type.options))
     }
-    return {openUi:envelope.layout,timeline,rates,latest,captions:{
+    return {openUi:envelope.layout,timeline,rates,latest,matrix,captions:{
       states:labels(c.states,object.states.map(s=>s.key)),
       transitions:labels(c.transitions,object.transitions.map(s=>s.key)),
       edges:labels(c.edges,edges.filter(e=>e.from===object.key).map(e=>e.key)), options,

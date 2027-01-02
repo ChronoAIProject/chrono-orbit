@@ -499,6 +499,20 @@
 .desk-total summary { cursor:pointer; font-size:14px; font-weight:550; }
 .desk-total-row { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); align-items:center; gap:8px; font-size:13px; padding:10px 0; border-top:1px solid var(--line); margin-top:10px; }
 .desk-total-row button { text-align:start; white-space:normal; min-width:0; }
+.desk-matrix { container-type:inline-size; overflow-wrap:anywhere; margin-bottom:16px; }
+.desk-matrix h3,.desk-matrix b { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px; }
+.desk-matrix small { color:var(--muted); font-size:12px; }
+.desk-matrix-line { display:grid; grid-template-columns:minmax(90px,18%) 1fr; gap:10px; border-bottom:1px solid var(--line); padding:10px 0; }
+.desk-matrix-line>div:last-child { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr)); gap:10px; min-width:0; }
+.bp-studio .desk-matrix-line :is(button,span) { display:grid; align-content:start; align-items:start; justify-content:stretch; text-align:start; border:1px solid var(--line); border-radius:9px; background:var(--wash); padding:10px 14px; font-size:13px; white-space:normal; min-width:0; gap:5px; }
+.bp-studio .desk-matrix-line button:hover { border-color:var(--accent); }
+.desk-matrix-line button b { justify-content:space-between; color:var(--text-accent); font-size:16px; margin:0; }
+.desk-matrix-line button em { font-style:normal; color:#92400e; background:#fff4d8; padding:2px 7px; border-radius:5px; }
+.desk-matrix-line button time { font-variant-numeric:tabular-nums; }
+@container (width < 570px) {
+  .desk-matrix-line { grid-template-columns:1fr; }
+  .desk-matrix-line>div:first-child { display:flex; gap:8px; align-items:baseline; flex-wrap:wrap; }
+}
 .desk-timeline li {
   position:relative; padding:14px; border-radius:10px; background:#f5f6fa;
   border:1px solid var(--line); border-top:3px solid #b1b7c9; min-width:0;
