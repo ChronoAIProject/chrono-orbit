@@ -643,7 +643,12 @@ function MemberPicker({options,name,label,limit,t,locked}:{
             choose(ids)
             if (!ids.size) showSelected(false)
           }}/>
-        <span><b>{row.title}</b><small>{row.state} · {row.at ?? t.unknown}</small><code>{row.id}</code></span>
+        <span>
+          <b>{row.tag && <em>{row.tag}</em>}{row.title}</b>
+          {row.excerpt && <span className="desk-members-preview">{row.excerpt}</span>}
+          <small>{row.state} · {review || !group ? row.at ?? t.unknown : '#'+row.id.slice(-6)}</small>
+          {(review || !row.excerpt) && <code>{row.id}</code>}
+        </span>
       </label>)}
     </div>
     {[...selected].map(id=><input type="hidden" name={name} value={id} key={id}/>)}

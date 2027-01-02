@@ -813,6 +813,7 @@ test('a declared time groups ordinary links without merging repeated sources or 
   const data=memberFixture()
   const result=memberChoices(data)!
   assert.equal(result.clock,'Collected')
+  assert.ok(result.rows.every(row=>!row.excerpt && !row.tag))
   assert.deepEqual(result.groups.map(g=>[g.at,g.ids]),[
     ['2027-01-01T02:00:00Z',['b','c']],['2027-01-01T01:00:00Z',['a']]])
   assert.ok(!JSON.stringify(result).includes('never show'))
@@ -830,6 +831,27 @@ test('a declared time groups ordinary links without merging repeated sources or 
   assert.deepEqual(reopen(data).groups[0].ids,['b','c'])
   data.instances[2].record.values.when=data.views[0].rows[2].values.when='2027-01-01T02:00:00.0001Z'
   assert.equal(memberChoices(data)!.groups.length,3)
+})
+
+test('relationship cards take previews from the published history and choice labels only',()=>{
+  const data=memberFixture(), def=data.versions[0].definition, view=def.views[0]
+  def.objects[0].fields.push({key:'type',label:'Group',required:false,fieldType:{kind:'choice',options:['paid','free']}},
+    {key:'created',label:'Start',required:false,fieldType:{kind:'dateTime'}},
+    {key:'body',label:'Text',required:false,fieldType:{kind:'text'}})
+  view.columns.push('type','created','body')
+  const spec=JSON.parse(view.openUi!)
+  spec.latest.history={label:'Samples',created:'created',category:'type',include:['paid'],body:'body',metrics:['ref'],limit:5,offsetMinutes:0}
+  spec.captions.options={type:{paid:'Invoice',free:'Gift'}}
+  view.openUi=JSON.stringify(spec)
+  for (const values of [data.instances[0].record.values,data.views[0].rows[0].values]) {
+    values.type='free'
+    values.body='Delivery'
+  }
+  const result=memberChoices(data)!
+  assert.deepEqual([result.rows[0].tag,result.rows[0].excerpt],['Gift','Delivery'])
+  spec.latest.history.body='private'
+  view.openUi=JSON.stringify(spec)
+  assert.equal(memberChoices(data),null)
 })
 
 test('missing projections and invalid or hidden times cannot silently shorten a time group',()=>{

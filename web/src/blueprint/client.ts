@@ -1070,6 +1070,8 @@ export function memberOptions(data:Workspace, records:ReturnType<typeof studioRe
   if (!view || !clock) return null
   const paused=new Set(data.templates.paused)
   const byTime=new Map<string,string[]>()
+  const history=view.latest?.history
+  const category=view.columns.find(f=>f.fieldType.kind==='choice')
   const rows=[...records.get(view)!].flatMap(([id,{instance,title}])=>{
     if (!id || paused.has(id)) return []
     const raw=instance.record.values[clock.key]
@@ -1079,7 +1081,15 @@ export function memberOptions(data:Workspace, records:ReturnType<typeof studioRe
       group.push(id)
       byTime.set(at,group)
     }
-    return [{id,title,at,state:view.captions?.states.get(instance.state) ?? instance.state}]
+    const body=history && instance.record.values[history.body.key]
+    const excerpt=typeof body==='string' ? body.trim().slice(0,160) : undefined
+    const tag=[history?.category,category].flatMap(field=>{
+      if (!field || field.fieldType.kind!=='choice') return []
+      const value=instance.record.values[field.key]
+      return typeof value==='string' && field.fieldType.options.includes(value)
+        ? [view.captions?.options.get(field.key)?.get(value) ?? value] : []
+    })[0]
+    return [{id,title,at,tag,excerpt,state:view.captions?.states.get(instance.state) ?? instance.state}]
   })
   // Never offer a smaller group as though a missing member did not exist.
   const complete=rows.every(r=>r.at) && rows.length===view.rows.filter(r=>!r.origin).length &&

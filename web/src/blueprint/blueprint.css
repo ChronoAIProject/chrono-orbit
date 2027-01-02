@@ -508,7 +508,9 @@
 .desk-members-rows label:hover { background:var(--wash); }
 .bp-grid .desk-members-rows label:has(:checked):not(.bp-file) { background:#f6f5fe; border-color:#b1a4ee; }
 .desk-members-rows input[type=checkbox] { flex:none; width:16px; height:16px; margin:2px 0 0; accent-color:var(--accent); }
-.desk-members-rows span { display:grid; align-content:start; gap:3px; min-width:0; overflow-wrap:anywhere; font-size:13px; }
+.desk-members-rows label > span { display:grid; align-content:start; gap:5px; min-width:0; overflow-wrap:anywhere; font-size:13px; }
+.desk-members-rows em { display:inline-block; margin-inline-end:6px; padding:1px 5px; border-radius:5px; background:#eeebff; font-size:12px; font-style:normal; color:var(--text-accent); }
+.desk-members-preview { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; line-height:1.5; }
 .desk-members-rows :is(code,small) { color:var(--muted); font-size:12px; }
 .desk-rates,.desk-timeline {
   display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr)); gap:10px;
