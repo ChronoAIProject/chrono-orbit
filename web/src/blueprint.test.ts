@@ -2067,3 +2067,37 @@ test('handoffs use only the initiating account’s completed artifacts and curre
   assert.deepEqual(workFlows([published,{...published,revision:6,published:false}]).map(x=>x.revision),[3])
   assert.deepEqual(workFlows([{...published, graph: reviewGraph()}]),[])
 })
+
+test('controlled work keeps the role on the permitted step and never exports local approvals',()=>{
+  const data=packageSource()
+  const graph=data.workflows.versions[0].graph
+  const rule=stepRule('decision')
+  rule.allow=graph.entry
+  rule.table!.action='evaluate'
+  rule.table!.rows[0].verdict={kind:'permit'}
+  graph.nodes.push({key:'access',costMinor:2,action:rule})
+  graph.entry='access'
+  graph.limits.budgetMinor=5
+  graph.nodes[0].costMinor=3
+  const pack=portableWork(data)
+  assert.ok(pack)
+  assert.deepEqual(previewWork(JSON.stringify(pack)),pack)
+  const visible=studioViews({...data,views:[{key:'entry',rows:[]}]} as unknown as Workspace,'author')[0].actions[0]
+  assert.equal(visible.task?.role,'team')
+  assert.equal(visible.workflow,5)
+  for(const edge of ['deny','expired','escalate','evidence','timeout']) {
+    const bad=structuredClone(pack)
+    bad.workflows[0].nodes.at(-1)!.action[edge]='begin'
+    assert.equal(previewWork(JSON.stringify(bad)),null)
+    assert.equal(workFlows([{...data.workflows.versions[0],graph:bad.workflows[0]}]).length,0)
+  }
+  graph.nodes[1].costMinor=1
+  assert.equal(portableWork(data),null)
+  graph.nodes[1].costMinor=0
+  rule.table!.simulation='local'
+  assert.equal(portableWork(data),null)
+  delete rule.table!.simulation
+  rule.table!.rows[0].verdict={kind:'review',serial:true,veto:true,quorum:1,seats:[{role:'review',principal:'local-only'}]}
+  assert.equal(workFlows(data.workflows.versions).length,1)
+  assert.equal(portableWork(data),null)
+})

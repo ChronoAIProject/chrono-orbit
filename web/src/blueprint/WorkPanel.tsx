@@ -14,7 +14,7 @@ import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal, Undo2, ClipboardCheck, CircleX, Play, Timer, Hourglass,
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
-import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord, timelinePoints, displayRate, comparedSource, latestRates } from './client'
+import { workNode, workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord, timelinePoints, displayRate, comparedSource, latestRates } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field, ListRow } from './client'
 import { sameHandoff, matrixRows, referenceGroups, recentRecords, listAtReceipt, changedColumns, recordAddress, migratedRecord, type Receipt } from './client'
 import { pairedResults } from './pairing'
@@ -42,7 +42,8 @@ export function WorkPanel({ data, subject, published, companyHref, t, locked, wr
   const choice = (id: string, view: string) => id + '/' + view
   const input = inputs.find(s => choice(s.id, s.view) === selection)
   const flow = flows.find(v => v.revision === Number(workflow))
-  const task = flow?.graph.nodes.find(n => n.key === flow.graph.entry)?.action
+  const task = workNode(flow?.graph)?.action
+  const permission = flow?.graph.nodes.find(n => n.key === flow.graph.entry && n.action.kind==='decision')?.action.table
   const target = outputs.find(o => o.key === output)
   const history = runs.filter(r => r.author === subject && r.work).reverse()
   const missing = !published?.definition.views.length || !outputs.length ? 'model' : !inputs.length ? 'records' : !flows.length ? 'workflow' : null
@@ -95,6 +96,7 @@ export function WorkPanel({ data, subject, published, companyHref, t, locked, wr
             <div><dt>{t.flow_role}</dt><dd>{String(task.role)}</dd></div>
             <div><dt>{t.flow_goal}</dt><dd>{String(task.goal)}</dd></div>
             <div><dt>{t.flow_acceptance}</dt><dd>{String(task.acceptance)}</dd></div>
+            {permission && <div><dt>{t.workPermission}</dt><dd>{permission.action}</dd></div>}
             <div><dt>{t.workLimit}</dt><dd>{flow.graph.limits.budgetMinor}</dd></div>
           </dl>}
           {target && <p>{target.fields.map(f => f.label + (f.required ? ' *' : '')).join(' · ')}</p>}
@@ -102,7 +104,7 @@ export function WorkPanel({ data, subject, published, companyHref, t, locked, wr
             <label>{t.workSkill}<input required name="skill" /></label>
             <label>{t.workSkillVersion}<input required name="skillVersion" /></label>
           </div>
-          <label>{t.workKey}<input required name="key" autoComplete="off" /></label>
+          <label>{permission ? t.workAuthorizedKey : t.workKey}<input required name="key" autoComplete="off" /></label>
           <p>{t.workScope}</p>
           {invalid && <p role="alert">{t.workInvalid}</p>}
           <button disabled={!flow || !input || !target} className="primary-button">{t.workCreate}</button>
@@ -122,6 +124,9 @@ export function WorkPanel({ data, subject, published, companyHref, t, locked, wr
           <p>{r.flow} · v{r.version} · {request.skill} / {request.skillVersion}</p>
           <code>{r.id}</code>
           <dl>
+            {r.decisions?.map(({binding:b})=><div key={b.activation}>
+              <dt>{t.workPermission}</dt><dd>{b.action} · {t.workLimit} {b.amountMinor}</dd>
+            </div>)}
             <div><dt>{t.workInput}</dt><dd>{request.source} · {request.view} · v{request.version}</dd></div>
             <div><dt>{t.workFields}</dt><dd>{request.fields.join(', ')}</dd></div>
             <div><dt>{t.workOutput}</dt><dd>{request.output}</dd></div>
@@ -1527,7 +1532,7 @@ function useRoster(chart: ChartView | null | undefined, company: CompanyDetail |
       if (ticket.workspaceId) spaces.add(ticket.workspaceId)
       if (ticket.chartVersion!==chart.version) continue
       const graph = data.workflows.versions.find(v=>v.revision===run.work?.request.workflow)?.graph
-      const role = graph?.nodes.find(n=>n.key===graph.entry)?.action.role
+      const role = workNode(graph)?.action.role
       if (typeof role!=='string' || !chart.active.nodes.some(n=>n.id===role)) continue
       const entries = candidates.get(role) ?? []
       entries.push(ticket)
@@ -1830,6 +1835,13 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     if (workState(run)==='completed') return t.deskCompleted
     if (run.result!=null) return t.workStopped
     if (ticket?.status==='completed') return t.deskPendingDelivery
+    if (!ticket && run.decisions?.length) {
+      const permit = run.decisions[0]
+      if (permit.revokedBy || permit.binding.deadline*1000<=Date.now()) return t.workStopped
+      if (permit.status==='waiting') return t.workAwaitPermission
+      if (permit.status!=='allowed') return t.workStopped
+      return t.workCheckAuthority
+    }
     return ticket ? movement(ticket.status) : t.workPending
   }
   type Side = keyof Participants
@@ -1875,7 +1887,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     if (team && active) return involved(r)
     if (team && node) {
       const graph = data.workflows.versions.find(v => v.revision === r.work?.request.workflow)?.graph
-      if (graph?.nodes.find(n => n.key === graph.entry)?.action.role !== node) return false
+      if (workNode(graph)?.action.role !== node) return false
     }
     if (!jobs) return true
     return (filter === 'all' || filter === workState(r)) &&
@@ -2624,15 +2636,20 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
             {row.values && layout?.kind !== 'Table' && <Values view={view} values={row.values}
               layout={card ? {...card,slots:card.slots.filter(s=>s.kind!=='Heading' && !timelineFields.has(s.field))} : layout}
               fieldLink={field=>fieldLink(view,row,field)}/>}
-            {view.actions.filter(({spec:a}) => (a.fromWorkflow ?? undefined) === row.origin?.flow).map(({spec:a,workflow}) =>
+            {view.actions.filter(({spec:a}) => (a.fromWorkflow ?? undefined) === row.origin?.flow).map(({spec:a,workflow,permission}) =>
               <details key={a.label}>
                 <summary>{a.label} → {current?.nodes.find(n=>n.id===a.role)?.label ?? a.role}</summary>
                 {!workflow ? <p>{t.studioUnbound}</p> :
                   <form onSubmit={e => {
                     e.preventDefault()
-                    const change = studioRequest(view, row.id, a.label, crypto.randomUUID())
+                    const key = permission ? String(new FormData(e.currentTarget).get('key') ?? '').trim() : crypto.randomUUID()
+                    const change = studioRequest(view, row.id, a.label, key)
                     if (!locked && change) write(change)
                   }}>
+                    {permission && <>
+                      <p>{t.workPermission} · {permission.action} · {t.workLimit} {permission.amount}</p>
+                      <label>{t.workAuthorizedKey}<input required pattern=".*\S.*" disabled={locked} name="key" autoComplete="off"/></label>
+                    </>}
                     <p>{t.workFields} · {a.fields.map(k => view.columns.find(f => f.key === k)?.label ?? k).join(' · ')}</p>
                     {row.origin && <p>{t.workOptional}</p>}
                     <p>{t.workScope}</p>
@@ -2658,7 +2675,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       {visible.map((run,index) => {
         const { request, artifact } = run.work!
         const flow = data.workflows.versions.find(v => v.revision === request.workflow)
-        const step = flow?.graph.nodes.find(n => n.key === flow.graph.entry)
+        const step = workNode(flow?.graph)
         const source = parents.get(run)
         const title = data.versions.find(v => v.revision === request.version)?.definition.objects.find(o => o.key === request.output)?.label
         const input = inputRow(run,views)?.view
@@ -2678,6 +2695,10 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
             {input && recordLink(input, request.source, t.deskSource)}
             {artifact && targets.map(v => <div key={v.key}>{recordLink(v, artifact.id, t.deskRead)}</div>)}
           </div>
+          {run.decisions?.map(({binding:b})=><div key={b.activation}>
+            <p>{t.workPermission} · {b.action} · {t.workLimit} {b.amountMinor}</p>
+            <p>{t.workKey} · {b.object} · {t.workRun} <code>{run.id}</code></p>
+          </div>)}
           <p>{t.studioRole} · {roleLink(String(step?.action.role ?? '—'))}</p>
           {run.result == null && run.deadline != null &&
             <p>{t.deadline} · <time dateTime={new Date(run.deadline * 1000).toISOString()}>{new Date(run.deadline * 1000).toLocaleString()}</time></p>}

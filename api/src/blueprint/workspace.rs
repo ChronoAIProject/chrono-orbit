@@ -531,7 +531,7 @@ impl Workspace {
         Ok(receipt)
     }
 
-    // verus-boundary 5de5f652c34d9c75bfb49d553793962340b2393d0714460a9917fad986f66498 Resolve package-local graph references and extract entry facts for policy::package_format, policy::package_size, policy::empty_work_target and policy::portable_handoff. Stage existing commands privately before replacing the caller's workspace.
+    // verus-boundary 09cbbfbf2b2e1b54a7a96d1506cfafb2cb13708f3f834e1d8bfae181758b0ca3 Resolve package-local graph references and extract entry facts for policy::package_format, policy::package_size, policy::empty_work_target and policy::portable_handoff. Stage existing commands privately before replacing the caller's workspace.
     fn install_work(&mut self, author: &str, package: WorkPackage) -> Outcome<Receipt> {
         if !policy::empty_work_target(
             self.versions.len(),
@@ -600,7 +600,8 @@ impl Workspace {
                 }
                 cursor = *upstream.get(name).ok_or_else(|| invalid(path()))?;
             }
-            let entry = graph.node(&graph.entry).map_err(|_| invalid(path()))?;
+            let entry = Self::reviewed_entry(graph, &step.skill, &step.skill_version, true)
+                .map_err(|_| invalid(path()))?;
             let Action::Guild {
                 role,
                 parent,
@@ -613,14 +614,13 @@ impl Workspace {
             if !policy::portable_handoff(
                 used.insert(&step.workflow),
                 role == &step.role,
-                parent.is_none()
-                    && blockers.is_empty()
-                    && graph
-                        .nodes
-                        .iter()
-                        .all(|n| n.key == graph.entry || matches!(n.action, Action::Exit { .. })),
+                parent.is_none() && blockers.is_empty(),
                 graph.triggers == [Trigger::Manual],
-                Self::reviewed_entry(graph, &step.skill, &step.skill_version).is_ok(),
+                graph.nodes.iter().all(|n| {
+                    n.key == graph.entry
+                        || n.key == entry.key
+                        || matches!(n.action, Action::Exit { .. })
+                }),
                 cursor.is_none(),
             ) {
                 return Err(invalid(path()));

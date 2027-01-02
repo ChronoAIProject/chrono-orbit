@@ -213,8 +213,8 @@ impl Workspace {
         Ok((record, revision, producer))
     }
 
-    // verus-boundary 01452ffb31a04e9410f91ef7dfd5de85474a11578787f9290f93c93264478263 Project only explicitly named fields in this published view through work_field, handoff_source and handoff_matches. Resolve the output schema and source history without exposing other records.
-    fn work_packet(&self, author: &str, binding: &WorkBinding, job: &Dispatch) -> Outcome<String> {
+    // verus-boundary 6e54ba2b5148217552dee3cb305189e309c80d15cecacf9e39da27eff1147dbe Project only explicitly named fields in this published view through work_field, handoff_source and handoff_matches. Resolve the output schema and source history without exposing other records.
+    fn work_packet(&self, author: &str, binding: &WorkBinding, run: &FlowRun) -> Outcome<String> {
         let q = &binding.request;
         let (record, revision, producer) = self.work_source(author, q)?;
         if revision != binding.source_revision || self.templates.open_job().is_some() {
@@ -255,7 +255,17 @@ impl Workspace {
             }
             values.insert(key, value.ok_or(Failure::Missing)?);
         }
-        let graph = &publication(&self.workflows.versions, job.version)?.graph;
+        let graph = &publication(&self.workflows.versions, run.version)?.graph;
+        let step = Self::reviewed_entry(graph, &q.skill, &q.skill_version, false)?;
+        let Action::Guild {
+            role,
+            goal,
+            acceptance,
+            ..
+        } = &step.action
+        else {
+            return Err(invalid_work("work_entry_required"));
+        };
         if let Some(actions) = &definition.handoffs {
             let matched = actions.iter().any(|a| {
                 policy::handoff_source(
@@ -264,7 +274,7 @@ impl Workspace {
                     producer == a.from_workflow.as_deref(),
                 ) && policy::handoff_matches(
                     a.workflow == graph.key,
-                    a.role == job.role,
+                    a.role == *role,
                     a.view == q.view,
                     a.fields == q.fields,
                     a.output == q.output,
@@ -277,8 +287,8 @@ impl Workspace {
             }
         }
         Ok(json!({
-            "run":job.run,"workflow":job.version,"role":job.role,
-            "purpose":job.goal,"acceptance":job.acceptance,"budgetMinor":graph.limits.budget_minor,
+            "run":run.id,"workflow":run.version,"role":role,
+            "purpose":goal,"acceptance":acceptance,"budgetMinor":graph.limits.budget_minor,
             "skill":q.skill,"skillVersion":q.skill_version,"tools":[],
             "source":{"id":q.source,"version":q.version,"values":values},
             "output":{"object":output.key,"fields":output.fields}
@@ -286,9 +296,51 @@ impl Workspace {
         .to_string())
     }
 
-    // verus-boundary 86022fb31f85e467d653ac2871d7815eecdc8fc51804c7e122278f7fc92a78dd Read the entry and terminal edge facts from a graph for policy::work_entry at installation and at dispatch.
-    pub(super) fn reviewed_entry(graph: &FlowGraph, skill: &str, version: &str) -> Outcome<()> {
+    // verus-boundary 78c21aa6439eaaf4f3dce156b9ec6be974528b9f272d531976382384d54abb96 Project the decision, portable seats and path costs into policy::work_permission and work_entry for installation and dispatch.
+    pub(super) fn reviewed_entry<'a>(
+        graph: &'a FlowGraph,
+        skill: &str,
+        version: &str,
+        portable: bool,
+    ) -> Outcome<&'a FlowNode> {
         let entry = graph.node(&graph.entry)?;
+        let mut remaining = graph.limits.budget_minor;
+        let entry = if let Action::Decision {
+            table,
+            allow,
+            deny,
+            evidence,
+            escalate,
+            expired,
+            timeout,
+        } = &entry.action
+        {
+            remaining = remaining
+                .checked_sub(entry.cost_minor)
+                .ok_or_else(|| invalid_work("invalid_work_flow"))?;
+            if !policy::work_permission(
+                table.simulation.is_some_and(|p| p != Provider::Unavailable),
+                table.rows.iter().any(|r| !r.conditions.is_empty()),
+                [deny, evidence, escalate, expired, timeout]
+                    .into_iter()
+                    .all(|key| {
+                        graph.node(key).is_ok_and(|n| {
+                            matches!(n.action, Action::Exit { ok: false })
+                                && n.cost_minor <= remaining
+                        })
+                    }),
+                portable,
+                table
+                    .rows
+                    .iter()
+                    .any(|r| matches!(r.verdict, decision::Verdict::Review { .. })),
+            ) {
+                return Err(invalid_work("invalid_work_flow"));
+            }
+            graph.node(allow)?
+        } else {
+            entry
+        };
         let Action::Guild {
             role,
             completed,
@@ -306,8 +358,7 @@ impl Workspace {
             .all(|key| {
                 graph.node(key).is_ok_and(|node| {
                     matches!(node.action,Action::Exit{ok} if ok==(*key==*completed))
-                        && node.cost_minor
-                            <= graph.limits.budget_minor.saturating_sub(entry.cost_minor)
+                        && node.cost_minor <= remaining.saturating_sub(entry.cost_minor)
                 })
             })
             && [failed, rejected, canceled, timeout]
@@ -321,15 +372,15 @@ impl Workspace {
                 .nodes
                 .iter()
                 .any(|node| matches!(node.action, Action::Call { .. })),
-            entry.cost_minor <= graph.limits.budget_minor,
+            entry.cost_minor <= remaining,
             label(role) && label(skill) && label(version),
         ) {
             return Err(invalid_work("invalid_work_flow"));
         }
-        Ok(())
+        Ok(entry)
     }
 
-    // verus-boundary 04817eeedb36dc585c06ed8311258bf3d89cb5acfe6b672dd437c22ff28cac9c mechanical: resolve the source and current graph, delegate to reviewed_entry and work_packet, then attach the binding to the new run.
+    // verus-boundary 186e38e61a7c396f18564fb25f9888a37a24fbafa5e76b7a8b4aff83f2bfafda Resolve the source, gate and published budget for work_authorized. Stage the bound run and validate its projected packet before appending.
     pub(super) fn request_work(
         &mut self,
         author: &str,
@@ -339,38 +390,42 @@ impl Workspace {
     ) -> Outcome<()> {
         let (_, source_revision, _) = self.work_source(author, &request)?;
         let graph = self.workflows.latest(request.workflow)?;
-        Self::reviewed_entry(graph, &request.skill, &request.skill_version)?;
-        self.workflows.change(
+        let gate = match &graph.node(&graph.entry)?.action {
+            Action::Decision { table, .. } => Some(table.action.as_str()),
+            _ => None,
+        };
+        let amount_minor = if gate.is_some() {
+            graph.limits.budget_minor
+        } else {
+            0
+        };
+        if !self.work_authorized(author, graph, gate, &request.key, amount_minor, at) {
+            return Err(invalid_work("work_authorization_required"));
+        }
+        let run = self.workflows.start(
             author,
-            FlowAction::Start {
-                version: request.workflow,
-                trigger: Trigger::Manual,
-                key: request.key.clone(),
-                sequence: None,
-                input: FlowInput {
-                    amount_minor: 0,
-                    values: BTreeMap::new(),
-                    facts: BTreeMap::new(),
-                },
+            request.workflow,
+            (Trigger::Manual, None, request.key.clone()),
+            FlowInput {
+                amount_minor,
+                values: BTreeMap::new(),
+                facts: BTreeMap::new(),
             },
-            receipt,
+            Some(WorkBinding {
+                request,
+                source_revision,
+                artifact: None,
+            }),
             at,
         )?;
-        let run = self.workflows.runs.last().ok_or(Failure::Missing)?;
-        let job = run
-            .dispatch(&self.workflows.versions, at)?
-            .ok_or(Failure::Missing)?;
-        let binding = WorkBinding {
-            request,
-            source_revision,
-            artifact: None,
-        };
-        self.work_packet(author, &binding, &job)?;
-        self.workflows.runs.last_mut().ok_or(Failure::Missing)?.work = Some(binding);
+        self.work_packet(author, run.work.as_ref().ok_or(Failure::Missing)?, &run)?;
+        receipt.instance = Some(run.id.clone());
+        receipt.version = run.version;
+        self.workflows.runs.push(run);
         Ok(())
     }
 
-    // verus-boundary 7d1cfc0b4b924cf4022cf791ef5c616a4dee049d028f954cc806f3d3ed6cb603 Use handoff_required to block raw jobs in a configured company, then rebuild the scoped projection. A stale selection blocks only its own job.
+    // verus-boundary 22f829a27bcdb7cb0fbe8d9e37ad1ea4e26236a859ece3b92aa525613348d5d2 Use handoff_required to block raw jobs in a configured company, then rebuild the scoped projection. A stale selection blocks only its own job.
     pub(super) fn scoped_dispatch(
         &self,
         author: &str,
@@ -391,7 +446,7 @@ impl Workspace {
             if author != run.author {
                 return Ok(None);
             }
-            let Ok(packet) = self.work_packet(author, binding, &job) else {
+            let Ok(packet) = self.work_packet(author, binding, run) else {
                 return Ok(None);
             };
             job.values = BTreeMap::from([("_work".into(), packet)]);

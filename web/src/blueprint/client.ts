@@ -388,14 +388,31 @@ export function newWorkflow(kind: 'decision' | 'blank' | 'work'): FlowGraph {
     limits: { depth: 4, starts: 16, budgetMinor: 0 }, nodes }
 }
 
-function workGraph(graph: FlowGraph) {
-  const entry = graph.nodes.find(n => n.key === graph.entry)?.action
-  if (entry?.kind !== 'guild' || !graph.triggers.includes('manual') || graph.fields.length ||
-      graph.nodes.some(n => n.action.kind === 'call')) return false
-  return ['completed','failed','rejected','canceled','timeout'].every(edge => {
-    const end = graph.nodes.find(n => n.key === entry[edge])?.action
-    return end?.kind === 'exit' && end.ok === (edge === 'completed')
-  })
+// Only the allow edge may reach the worker. Project the same node in the
+// package preview, dispatch form, staff view and the recorded work history.
+const blockedEdges = ['deny','evidence','escalate','expired','timeout']
+export function workNode(graph?: FlowGraph) {
+  if (!graph || !graph.triggers.includes('manual') || graph.fields.length ||
+      graph.nodes.some(n => n.action.kind === 'call')) return
+  const node = (key:unknown) => graph.nodes.find(n => n.key === key)
+  let task = node(graph.entry)
+  let budget = graph.limits.budgetMinor
+  const exit = (key:unknown, success:boolean) => {
+    const end = node(key)
+    return end?.action.kind==='exit' && end.action.ok===success && end.costMinor<=budget
+  }
+  if (task?.action.kind==='decision') {
+    const gate = task.action
+    const table = gate.table
+    budget -= task.costMinor
+    if (!table || (table.simulation!=null && table.simulation!=='unavailable') ||
+        table.rows.some(r=>r.conditions.length) || !blockedEdges.every(key=>exit(gate[key],false))) return
+    task = node(gate.allow)
+  }
+  if (task?.action.kind!=='guild') return
+  budget -= task.costMinor
+  const worker = task.action
+  if (exit(worker.completed,true) && ['failed','rejected','canceled','timeout'].every(k=>exit(worker[k],false))) return task
 }
 
 export function workFlows(versions: FlowVersion[]) {
@@ -409,7 +426,7 @@ export function workFlows(versions: FlowVersion[]) {
       ambiguous.delete(v.graph.key)
     } else if (prior.revision === v.revision) ambiguous.add(v.graph.key)
   }
-  return [...current.values()].filter(({graph}) => !ambiguous.has(graph.key) && workGraph(graph))
+  return [...current.values()].filter(({graph}) => !ambiguous.has(graph.key) && workNode(graph))
 }
 
 export type WorkPackage = {format:'orbit.work/1'|'orbit.work/2'; definition:Definition; workflows:FlowGraph[]}
@@ -628,12 +645,40 @@ function checkGraph(g:FlowGraph, path:string) {
   const nodes = named(g.nodes,path+'/nodes',64)
   requirePart(nodes.has(g.entry),path+'/entry')
   const destinations = new Set([g.entry])
+  const entry = nodes.get(g.entry)!.action
+  const worker = entry.kind==='decision' ? entry.allow : g.entry
   g.nodes.forEach((node,i)=>{
     const at=path+'/nodes/'+i
     members(node,at,'key costMinor action')
     requirePart(count(node.costMinor,0),at+'/costMinor')
     const action=node.action, p=at+'/action'
-    if (node.key!==g.entry) {
+    if (node.key===g.entry && action.kind==='decision') {
+      members(action,p,'kind table allow deny evidence escalate expired timeout')
+      for (const edge of ['allow', ...blockedEdges]) {
+        const dest=action[edge]
+        requirePart(typeof dest==='string' && nodes.has(dest),p+'/'+edge)
+        destinations.add(dest)
+      }
+      const t=action.table
+      const where=p+'/table'
+      requirePart(t,where)
+      members(t,where,'action seconds validUntil rows simulation')
+      requirePart(identifier(t.action) && count(t.seconds,1,31_536_000) && count(t.validUntil,1),where)
+      requirePart(t.simulation==null || t.simulation==='unavailable',where+'/simulation')
+      named(t.rows,where+'/rows',64)
+      requirePart(t.rows.length,where+'/rows')
+      t.rows.forEach((r,j)=>{
+        const at=where+'/rows/'+j
+        members(r,at,'key priority minimum ceiling conditions verdict')
+        requirePart(count(r.priority,0,0xffff_ffff) && count(r.minimum,0) &&
+          (r.ceiling==null || count(r.ceiling,r.minimum+1)),at)
+        requirePart(Array.isArray(r.conditions) && !r.conditions.length,at+'/conditions')
+        members(r.verdict,at+'/verdict','kind')
+        requirePart(['permit','deny','escalate','evidence'].includes(r.verdict.kind),at+'/verdict')
+      })
+      return
+    }
+    if (node.key!==worker) {
       members(action,p,'kind ok')
       requirePart(action.kind==='exit',p+'/kind')
       return requirePart(typeof action.ok==='boolean',p+'/ok')
@@ -654,7 +699,7 @@ function checkGraph(g:FlowGraph, path:string) {
       destinations.add(dest)
     }
   })
-  requirePart(destinations.size===nodes.size && workGraph(g),path+'/nodes')
+  requirePart(destinations.size===nodes.size && workNode(g),path+'/nodes')
 }
 
 function checkPackage(pack:WorkPackage, root:string) {
@@ -700,7 +745,7 @@ function checkPackage(pack:WorkPackage, root:string) {
     for(const k of ['label','skill','skillVersion'] as const) requirePart(caption(s[k]),at+'/'+k)
     const graph=graphs.get(s.workflow)
     requirePart(graph && jobs.get(s.workflow),at+'/workflow')
-    requirePart(roles.includes(s.role) && graph.nodes.find(n=>n.key===graph.entry)?.action.role===s.role,at+'/role')
+    requirePart(roles.includes(s.role) && workNode(graph)?.action.role===s.role,at+'/role')
     const view=views.get(s.view)
     requirePart(view,at+'/view')
     const key=JSON.stringify([s.view,s.label])
@@ -1244,10 +1289,12 @@ export function studioViews(data: Workspace, subject: string) {
     const columns = view.columns.flatMap(k => object.fields.filter(f => f.key === k))
     const actions = handoffs.filter(a => a.view === view.key).map(a => {
       const flow = flows.find(v => v.graph.key === a.workflow)
-      const task = flow?.graph.nodes.find(n => n.key === flow.graph.entry)?.action
+      const task = workNode(flow?.graph)?.action
+      const entry = flow?.graph.nodes.find(n => n.key === flow.graph.entry)?.action
+      const permission = entry?.kind==='decision' ? {action:entry.table!.action,amount:flow!.graph.limits.budgetMinor} : undefined
       const output = definition.objects.find(o => o.key === a.output)
       const connected = flow && output && definition.roles?.includes(a.role) && task?.role === a.role
-      return { spec: a, output, task, workflow: connected ? flow.revision : undefined }
+      return { spec: a, output, task, permission, workflow: connected ? flow.revision : undefined }
     })
     const rows = current.rows.map(r => ({
       id: r.id, state: r.state, values: r.values as Record<string, unknown> | undefined,

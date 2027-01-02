@@ -596,7 +596,7 @@ impl Workspace {
         out
     }
 
-    // verus-boundary ebe29a5d71f2a0a25927e1db1f8df84e9964f104df24a200e43255a6998a93e1 Maps scoped CAS state, duty observations, pending inventory and immutable charter to duty_step, exception_window, stop_applies and resume_ready.
+    // verus-boundary 1b16c218767bd0ee9298af3181af08f75d67eb1a5082b1b6f7ea1c63ef0fa6dc Maps scoped CAS state, duty observations, pending inventory and immutable charter to duty_step, exception_window, stop_applies and resume_ready.
     pub(super) fn control(
         &mut self,
         actor: &str,
@@ -663,6 +663,8 @@ impl Workspace {
                             .find(|x| x.id == *run)
                             .ok_or(Failure::Missing)?;
                         if !run.permitted(&self.workflows.versions, at)
+                            || (run.work.is_some()
+                                && self.scoped_dispatch(&run.author, run, at)?.is_none())
                             || (g.role == Handle && run.author != actor)
                             || !run.decisions.iter().any(|d| {
                                 d.binding.action == action
@@ -787,6 +789,57 @@ impl Workspace {
 }
 
 impl Workspace {
+    // verus-boundary 6cf1176ea3c4d008aa2fc41d67da3aa604c2addd40a87827cf752a87232d41ab Resolve the effective charter, personal grant lineage and object for work_authority, allowed_internal, duty_covers and stop_applies. A missing allowance never creates a case.
+    pub(super) fn work_authorized(
+        &self,
+        author: &str,
+        graph: &super::FlowGraph,
+        gate: Option<&str>,
+        key: &str,
+        amount_minor: u64,
+        at: u64,
+    ) -> bool {
+        if self.controls.halted(&graph.key, None) {
+            return false;
+        }
+        let previously = self
+            .governance
+            .editions
+            .iter()
+            .any(|v| v.effective_at <= at && v.charter.controls.is_some());
+        let charter = self.governance.effective(at).map(|e| &e.charter);
+        let plan = charter.and_then(|c| c.controls.as_ref());
+        let item = BusinessObject {
+            object: key.into(),
+            amount_minor,
+            run: None,
+            emergency: None,
+        };
+        let covered = plan.zip(gate).is_some_and(|(plan, action)| {
+            let internal = charter
+                .and_then(|c| c.article(action))
+                .is_some_and(|a| a.limit == Limit::Delegable);
+            !self
+                .controls
+                .cases
+                .iter()
+                .any(|c| c.action == action && c.item.object == key)
+                && plan.rules.iter().any(|r| {
+                    r.action == action
+                        && r.allows_internal(internal)
+                        && r.grants.iter().any(|g| {
+                            g.role == Handle
+                                && g.subject == author
+                                && r.lineage(&g.key).is_ok_and(|line| {
+                                    line.into_iter()
+                                        .all(|a| a.need.personal() && a.covers(&item, at))
+                                })
+                        })
+                })
+        });
+        policy::work_authority(plan.is_some(), previously, gate.is_some(), covered)
+    }
+
     // #36 and #38 call this at dispatch. A membership-bound post cannot be
     // inferred from a stored step, so unattended sends requiring it stay frozen.
     // verus-boundary dc745457b289fc15f16554a2cf60778cb1df8e93909a588578d98e377b9b1792 Indexes pinned decisions, emergency records and case steps for duty_gate and stop_applies immediately before a send.

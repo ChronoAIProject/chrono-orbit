@@ -8,7 +8,7 @@ export function Effects({ t,run,item,submit }:{
 }) {
   const [funded, setFunded] = useState(false)
   const decision=run.decisions.at(-1)
-  if (!decision || !run.result) return null
+  if (run.work || !decision || !run.result) return null
   if (!item) {
     if (!run.decisions.every(d=>d.status==='allowed')) return null
     return <details>
