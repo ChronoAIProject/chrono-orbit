@@ -1,4 +1,34 @@
 #!/bin/sh
+# An isolated engine may have no host mounts. Stage only the fixed public
+# inputs and verify an existing copy without replacing files under a reader.
+# The container shell expands the paths, not the launcher.
+# shellcheck disable=SC2016
+stage_web='
+    cd /candidate
+    mkdir /tmp/input
+    tar xf - -C /tmp/input
+    mkdir -p /tmp/input/web/node_modules
+    if [ ! -e web ] && [ ! -e docs ] && [ ! -e locales.json ]; then
+        mkdir .staging
+        trap "rmdir .staging" EXIT
+        cp -R /tmp/input/web /tmp/input/docs /tmp/input/locales.json .
+    fi
+    for part in web docs locales.json; do
+        test ! -L "$part"
+        diff -qr "/tmp/input/$part" "$part"
+    done'
+
+stage_fixed_web() (
+    config=$(compose config --no-env-resolution --format json web) || exit
+    web_image=$(printf '%s' "$config" | jq -er '.services.web.image | select(type=="string" and length>0)') || exit
+    archive=$(mktemp "$APP_DEV_STATE/web-archive.XXXXXXXX") || exit
+    trap 'rm -f -- "$archive"' EXIT
+    trap 'exit 130' INT TERM HUP
+    git archive --format=tar "$1" -- web docs locales.json >"$archive" || exit
+    docker run --rm -i --network none -v "$APP_DEV_SOURCE:/candidate" \
+        --entrypoint /bin/sh "$web_image" -ec "$stage_web" <"$archive"
+)
+
 # Measure the running database's volume, not the workstation's free space.
 check_database_space() {
     usage=$(compose exec -T mongo df -Pk /data/db) || return

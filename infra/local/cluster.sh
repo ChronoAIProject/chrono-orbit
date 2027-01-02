@@ -86,6 +86,7 @@ case ${1:-up} in
         exit ;;
 esac
 
+. infra/local/build-api.sh
 if [ -n "${APP_DEV_REVISION:-}" ]; then
     [ -n "${APP_DEV_PORT_BASE:-}" ] || { echo 'A fixed candidate needs isolated ports' >&2; exit 2; }
     rev=$(git rev-parse --verify --end-of-options "$APP_DEV_REVISION^{commit}")
@@ -103,6 +104,9 @@ if [ -n "${APP_DEV_REVISION:-}" ]; then
 fi
 # The read-only web bind needs a mount point for the container-owned modules.
 mkdir -p "$APP_DEV_SOURCE/web/node_modules"
+if [ -n "${APP_DEV_REVISION:-}" ] && [ "${1:-up}" != identity ]; then
+    stage_fixed_web "$rev"
+fi
 if [ "${1:-up}" = web-only ]; then
     compose up -d --no-deps --wait --wait-timeout 180 web
     exit
@@ -131,7 +135,6 @@ if command -v docker-buildx >/dev/null 2>&1; then
 else
     set -- docker buildx
 fi
-. infra/local/build-api.sh
 build_local_api "$@"
 compose up -d --wait --wait-timeout 180 web
 echo "Chrono App http://localhost:$SITE_PORT/zh/"

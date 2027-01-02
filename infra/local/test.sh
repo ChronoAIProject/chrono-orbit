@@ -142,8 +142,8 @@ check_compose_target up 2>/dev/null || result=$?
 echo 'Port, foreign project and Docker failure checks passed.'
 
 # Exercise the production path without a daemon or a compiler.
+. infra/local/build-api.sh
 (
-    . infra/local/build-api.sh
     APP_DEV_STATE=$(mktemp -d)
     trap 'rm -rf -- "$APP_DEV_STATE"' EXIT
     APP_DEV_SOURCE=/input
@@ -209,6 +209,39 @@ echo 'Port, foreign project and Docker failure checks passed.'
     import_rc=0
     check_build 0:loaded
     echo 'Local build space, separate engine, failed build, import and cleanup checks passed.'
+)
+(
+    APP_DEV_STATE=$(mktemp -d)
+    trap 'rm -rf -- "$APP_DEV_STATE"' EXIT
+    APP_DEV_SOURCE="$APP_DEV_STATE/build-fixed"
+    compose() {
+        [ "$*" = "config --no-env-resolution --format json web" ] || return 99
+        echo '{"services":{"web":{"image":"pinned-web"}}}'
+    }
+    git() {
+        [ "$*" = 'archive --format=tar fixed -- web docs locales.json' ] || return 99
+        echo fixed-tree
+        return "$archive_rc"
+    }
+    docker() {
+        [ "$*" = "run --rm -i --network none -v $APP_DEV_SOURCE:/candidate --entrypoint /bin/sh pinned-web -ec $stage_web" ] || return 99
+        [ "$(cat)" = fixed-tree ] || return 99
+        echo delivered
+        return "$engine_rc"
+    }
+    for case_id in archive offline ok; do
+        archive_rc=0 engine_rc=0 rc=0
+        case $case_id in
+            archive) archive_rc=17; expect=17: ;;
+            offline) engine_rc=125; expect=125:delivered ;;
+            ok) expect=0:delivered ;;
+        esac
+        result=$(stage_fixed_web fixed) || rc=$?
+        [ "$rc:$result" = "$expect" ] || { echo "unexpected staging $rc:$result" >&2; exit 1; }
+        set -- "$APP_DEV_STATE"/web-archive.*
+        [ ! -e "$1" ]
+    done
+    echo 'Web input scope, staging failure and archive cleanup checks passed.'
 )
 
 guild=/mock

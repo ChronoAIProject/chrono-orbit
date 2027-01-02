@@ -88,6 +88,8 @@ On the dedicated cluster, follow the steps below through `lab-guild-connect`, th
 
 For a compatible web-only change, set a new full `APP_DEV_REVISION` and run `mise run app-dev web-only`. This recreates just Web while preserving API containers, identity and volumes. Record both revisions. A mixed deployment cannot establish single-release acceptance.
 
+Fixed revisions verify the Web sources, guides and locale file visible to the running engine. Engines without shared host directories receive those three inputs from the commit on first use. Conflicting copies stop the launch. Temporary archives are removed on exit. Web keeps its read-only mounts.
+
 **Protect running databases.** Before building on the same engine, `up` and `check` require at least 4 GiB available on the MongoDB data volume. A cold build once exhausted a shared disk with about 3.1 GiB free after the build. The check estimates space at one point in time. Concurrent writes can consume the remaining space.
 
 For tight disks, set `APP_DEV_BUILD_CONTEXT` on the same command to a trusted local Docker context on a separate engine and disk with the same architecture. Only local Unix sockets are accepted. The company stays on its original engine. After compilation, the importer requires room for three copies of the uncompressed final archive. It removes the temporary archive on exit. A failed build never falls back to the running engine. After a disk-full error, stop the competing workload and verify the original engine, project and volume. Once space is available, recover through the same entry point and compare the company snapshot. Preserve volumes and other workspaces' images.
