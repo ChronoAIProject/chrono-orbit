@@ -1,5 +1,7 @@
 {
   "recordTimeline": "Timeline",
+  "recordZeroBase": "Cannot divide by zero",
+  "recordInvalidCount": "Invalid count",
   "recordNextTime": "Next up",
   "recordTimePassed": "Time passed",
   "deskCompareRows": "Compare records",

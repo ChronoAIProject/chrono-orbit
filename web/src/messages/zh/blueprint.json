@@ -1,5 +1,7 @@
 {
   "recordTimeline": "按时间排列",
+  "recordZeroBase": "分母为零，无法计算",
+  "recordInvalidCount": "计数格式无效",
   "recordNextTime": "下一个时间点",
   "recordTimePassed": "时间已过",
   "deskCompareRows": "对照记录",

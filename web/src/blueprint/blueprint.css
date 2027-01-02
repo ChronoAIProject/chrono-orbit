@@ -476,10 +476,15 @@
 .desk-record-board .bp-slots { margin-top:16px; overflow-wrap:anywhere; }
 .desk-record-board .bp-slots .bp-slot-Heading,.desk-record-board .bp-entry form :is(h2,button) { grid-column:1/-1; }
 .desk-record-board .bp-entry form label { min-width:0; }
-.desk-timeline {
+.desk-rates,.desk-timeline {
   display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr)); gap:10px;
   list-style:none; padding:0; margin:16px 0; font-size:13px; overflow-wrap:anywhere;
 }
+.desk-rates>div { background:var(--wash); border:1px solid var(--line); border-radius:10px; padding:12px 16px; }
+.desk-rates dd { margin:0; color:var(--muted); }
+.desk-rates strong,.desk-rates dd span { display:block; margin:6px 0; font-size:16px; }
+.desk-rates strong { color:var(--text-accent); font-size:25px; font-variant-numeric:tabular-nums; }
+.desk-rates small { font-size:13px; }
 .desk-timeline li {
   position:relative; padding:14px; border-radius:10px; background:#f5f6fa;
   border:1px solid var(--line); border-top:3px solid #b1b7c9; min-width:0;

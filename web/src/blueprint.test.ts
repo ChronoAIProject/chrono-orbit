@@ -2,13 +2,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { workInputs, workRequest, workFlows, softwareStep, supportAction, regulatedInput, salesAction, lifecycleInput, lifecycleMotion, incidentInput, qualityInput, privacyAction, integrityAction, marketAction, foundingTerms, blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, workflowExample, workflowStart, sourceRevision, migrationPlan, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
 
-import type { Pending, Version, Workspace } from './blueprint/client.ts'
+import type { Field, Pending, Version, Workspace } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
-import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers, transitionTargets, deliveryViews, unchangedRecord, viewPresentation, timelinePoints } from './blueprint/client.ts'
+import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers, transitionTargets, deliveryViews, unchangedRecord, viewPresentation, timelinePoints, displayRate } from './blueprint/client.ts'
 
 function timelineFixture(timeline: unknown) {
   const object = listView().object
-  const fields: import('./blueprint/client.ts').Field[] = [
+  const fields: Field[] = [
     ...object.fields,
     ...['start','finish','review'].map(key=>({key,label:key,required:false,fieldType:{kind:'dateTime' as const}})),
     {key:'item',label:'Target',required:false,fieldType:{kind:'reference',object:'target'}},
@@ -64,6 +64,36 @@ test('a transition needs all projected fields and an allowed choice, never a cap
   assert.equal(transitionBlockers({...both,rules:[{...choice,options:['unknown']}]},columns,{code:'unknown'}),null)
   assert.deepEqual(transitionBlockers({kind:'always'},[],{}),[])
   assert.deepEqual(transitionBlockers(note,columns,{summary:'OK'}),[])
+})
+
+test('scaled ratios bind only visible count columns and never evaluate code or other metrics',()=>{
+  const {object}=listView()
+  const source={key:'v',object:object.key,columns:['ref','name'],countByState:false}
+  const layout='root=Card([Metric("ref"),Metric("name")])'
+  const show=(rates:unknown)=>viewPresentation({...source,openUi:JSON.stringify({layout,captions:{},rates})},object,[])
+  const definition={label:'Events per thousand visits',numerator:'ref',denominator:'name',scale:1000,digits:2}
+  assert.equal(show([definition]).rates?.[0].denominator.key,'name')
+  for (const bad of [{numerator:'private'},{numerator:'name'},{numerator:'missing'},{denominator:'ref'},
+    {denominator:'ref/name'},{denominator:'outside'},{label:'<'},{scale:0},{scale:0.1},{scale:1000001},
+    {digits:7},{digits:-1},{digits:'2'},{formula:'ref+1'},{href:'next'}]) {
+    assert.deepEqual(show([{...definition,...bad}]),{openUi:''})
+  }
+  for (const bad of [false,{},null,[],[definition,definition],Array(5).fill(definition)]) {
+    assert.deepEqual(show(bad),{openUi:''})
+  }
+  const rate=show([definition]).rates![0]
+  const result=(ref:unknown,name:unknown)=>displayRate(rate,{ref,name})
+  assert.deepEqual(result('8','2138'),{value:'3.74'})
+  assert.deepEqual(result('0','3'),{value:'0.00'})
+  assert.deepEqual(result('1','64'),{value:'15.63'})
+  assert.deepEqual(result('999999999999999999','1'),{value:'999999999999999999000.00'})
+  assert.deepEqual(result('9','0'),{error:'zero'})
+  assert.deepEqual(result(undefined,'5'),{error:'missing'})
+  assert.deepEqual(result('7',undefined),{error:'missing'})
+  for (const bad of [1,-1,'0.2','-1','01','1e3','3 ','4 ms','9999999999999999999','<b>1</b>']) {
+    assert.deepEqual(result(bad,'8'),{error:'invalid'})
+  }
+  assert.deepEqual(displayRate({...rate,scale:100,digits:0},{ref:'1',name:'8'}),{value:'13'})
 })
 
 function listView() {

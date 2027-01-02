@@ -499,6 +499,20 @@ type Captions = {
   options: Map<string,Map<string,string>>
 }
 type TimelinePoint = {at:Field; item?:Field; note?:Field}
+type DisplayRate = {label:string; numerator:Field; denominator:Field; scale:number; digits:number}
+
+// Exact rounding for non-negative counts. Keep source strings in the projection.
+export function displayRate(rate:DisplayRate, values:Record<string,unknown>) {
+  const a=values[rate.numerator.key], b=values[rate.denominator.key]
+  if (a==null || b==null) return {error:'missing'} as const
+  const count=(v:unknown):v is string=>typeof v==='string' && /^(0|[1-9]\d{0,17})$/.test(v)
+  if (!count(a) || !count(b)) return {error:'invalid'} as const
+  if (b==='0') return {error:'zero'} as const
+  const scaled=BigInt(a)*BigInt(rate.scale)*10n**BigInt(rate.digits)
+  const divisor=BigInt(b)
+  const raw=String((scaled+divisor/2n)/divisor).padStart(rate.digits+1,'0')
+  return {value:rate.digits ? raw.slice(0,-rate.digits)+'.'+raw.slice(-rate.digits) : raw}
+}
 
 // Browser dates accept local times and silently roll e.g. February 30 into March.
 // Keep incomplete or ambiguous instants visible but outside the time comparison.
@@ -518,7 +532,7 @@ export function timelinePoints(points: TimelinePoint[], values: Record<string,un
 }
 
 export function viewPresentation(view: Definition['views'][number], object: ObjectType, edges: Definition['edges']):
-  {openUi?: string | null; captions?: Captions; timeline?:TimelinePoint[]} {
+  {openUi?: string | null; captions?: Captions; timeline?:TimelinePoint[]; rates?:DisplayRate[]} {
   const source = view.openUi
   if (!source?.trimStart().startsWith('{')) return {openUi:source}
   function entries(value: unknown, keys: string[]): [string,unknown][] {
@@ -526,31 +540,53 @@ export function viewPresentation(view: Definition['views'][number], object: Obje
         Object.keys(value).some(k => !keys.includes(k))) throw Error()
     return Object.entries(value)
   }
+  function label(text:unknown) {
+    if (typeof text !== 'string' || !text.trim() || text.length > 80 || /[\p{Cc}\p{Cf}<>]/u.test(text)) throw Error()
+    return text
+  }
   function labels(value: unknown, keys: string[]) {
     const result = new Map<string,string>()
     for (const [key,text] of entries(value === undefined ? {} : value,keys)) {
-      if (typeof text !== 'string' || !text.trim() || text.length > 80 ||
-          /[\p{Cc}\p{Cf}<>]/u.test(text)) throw Error()
-      result.set(key,text)
+      result.set(key,label(text))
     }
     return result
   }
   try {
     if (source.length > 4096 || view.object !== object.key) throw Error()
     const envelope = JSON.parse(source)
-    entries(envelope,['layout','captions','timeline'])
+    entries(envelope,['layout','captions','timeline','rates'])
     if (typeof envelope.layout !== 'string' || !envelope.layout) throw Error()
+    if ((envelope.timeline!==undefined || envelope.rates!==undefined) &&
+        !/^root=Card\(/.test(envelope.layout.replace(/\s/g,''))) throw Error()
+    function visible(key:unknown, kind:FieldType['kind']) {
+      if (typeof key!=='string' || !view.columns.includes(key)) throw Error()
+      const fields=object.fields.filter(f=>f.key===key)
+      if (fields.length!==1 || fields[0].fieldType.kind!==kind) throw Error()
+      return fields[0]
+    }
+    let rates:DisplayRate[]|undefined
+    if (envelope.rates!==undefined) {
+      if (!Array.isArray(envelope.rates) || !envelope.rates.length || envelope.rates.length>4) throw Error()
+      const seen=new Set<string>()
+      rates=envelope.rates.map((r:Record<string,unknown>)=>{
+        entries(r,['label','numerator','denominator','scale','digits'])
+        const name=label(r.label).trim()
+        const {scale,digits}=r
+        if (seen.has(name) || r.numerator===r.denominator ||
+            typeof scale!=='number' || !Number.isInteger(scale) || scale<1 || scale>1000000 ||
+            typeof digits!=='number' || !Number.isInteger(digits) || digits<0 || digits>6) throw Error()
+        seen.add(name)
+        return {label:name,scale,digits,numerator:visible(r.numerator,'text'),denominator:visible(r.denominator,'text')}
+      })
+    }
     let timeline: TimelinePoint[] | undefined
     if (envelope.timeline!==undefined) {
       const points=envelope.timeline
-      if (!Array.isArray(points) || !points.length || points.length>8 ||
-          !/^root=Card\(/.test(envelope.layout.replace(/\s/g,''))) throw Error()
+      if (!Array.isArray(points) || !points.length || points.length>8) throw Error()
       const remaining=new Set(view.columns)
       function take(key:unknown, kind:FieldType['kind']) {
         if (typeof key!=='string' || !remaining.delete(key)) throw Error()
-        const fields=object.fields.filter(f=>f.key===key)
-        if (fields.length!==1 || fields[0].fieldType.kind!==kind) throw Error()
-        return fields[0]
+        return visible(key,kind)
       }
       timeline=points.map(p=>{
         entries(p,['at','item','note'])
@@ -566,7 +602,7 @@ export function viewPresentation(view: Definition['views'][number], object: Obje
       if (type?.kind !== 'choice') throw Error()
       options.set(key,labels(choices,type.options))
     }
-    return {openUi:envelope.layout,timeline,captions:{
+    return {openUi:envelope.layout,timeline,rates,captions:{
       states:labels(c.states,object.states.map(s=>s.key)),
       transitions:labels(c.transitions,object.transitions.map(s=>s.key)),
       edges:labels(c.edges,edges.filter(e=>e.from===object.key).map(e=>e.key)), options,

@@ -14,7 +14,7 @@ import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal, Undo2, ClipboardCheck, CircleX, Play, Timer, Hourglass,
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
-import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord, timelinePoints } from './client'
+import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord, timelinePoints, displayRate } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field } from './client'
 
 type Props = {
@@ -479,6 +479,20 @@ function RecordComparison({view, t, initial, locate, company, subject, revision,
 
 function displayValue(view: StudioView,field: Field,value: unknown) {
   return (typeof value==='string' && view.captions?.options.get(field.key)?.get(value)) || formatField(value)
+}
+
+function RecordRates({view,values,t}:{view:StudioView;values:Record<string,unknown>;t:Labels}) {
+  const errors={missing:t.deskMissingValue,zero:t.recordZeroBase,invalid:t.recordInvalidCount}
+  return <dl className="desk-rates">{view.rates?.map(rate=>{
+    const {label,numerator,denominator,scale}=rate
+    const result=displayRate(rate,values)
+    return <div key={label}>
+      <dt>{label}</dt>
+      <dd>{result.error ? <span>{errors[result.error]}</span> : <strong>{result.value}</strong>}
+        <small>{numerator.label} {formatField(values[numerator.key])} ÷ {denominator.label} {formatField(values[denominator.key])} × {scale}</small>
+      </dd>
+    </div>
+  })}</dl>
 }
 
 function RecordTimeline({view, values, fieldLink, t}: {
@@ -1940,16 +1954,17 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           const context = contexts?.get(view)?.get(row.id)
           const paused = context && data.templates.paused.includes(row.id)
           const steps = processing && context ? view.object.transitions.filter(s=>s.from===row.state) : []
-          const timed = !home && context && !refreshing && timelineFields.size>0 && layout
-          const headings = timed ? timed.slots.filter(s=>s.kind==='Heading' && !timelineFields.has(s.field)) : []
+          const card = !home && context && !refreshing && (timelineFields.size>0 || view.rates) && layout
+          const headings = card ? card.slots.filter(s=>s.kind==='Heading' && !timelineFields.has(s.field)) : []
           return <article key={row.id} id={anchor} tabIndex={-1}
             className={selection.hash==='#'+anchor ? 'is-located' : undefined}>
             <header><small title={row.id}>{view.object.label} · {row.id.slice(-6)}</small><strong>{row.origin ? t.deskReviewed : stateName(row.state)}</strong></header>
             {paused && <p role="status">{t.held}</p>}
-            {timed && row.values && <>
-              {headings.length>0 && <Values view={view} values={row.values} layout={{...timed,slots:headings}}
+            {card && row.values && <>
+              {headings.length>0 && <Values view={view} values={row.values} layout={{...card,slots:headings}}
                 fieldLink={field=>fieldLink(view,row,field)}/>}
-              <RecordTimeline view={view} values={row.values} fieldLink={field=>fieldLink(view,row,field)} t={t}/>
+              {view.rates && <RecordRates view={view} values={row.values} t={t}/>}
+              {view.timeline && <RecordTimeline view={view} values={row.values} fieldLink={field=>fieldLink(view,row,field)} t={t}/>}
             </>}
             {!!steps.length && <div className="desk-actions" role="group" aria-label={t.recordNext}>
               {steps.map(step=>{
@@ -1994,7 +2009,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
                 company={company} ticket={ticket} accessFailed={accessFailed} run={row.origin} view={view} t={t} chartCopy={chartCopy}/>}
             </>}
             {row.values && layout?.kind !== 'Table' && <Values view={view} values={row.values}
-              layout={timed ? {...timed,slots:timed.slots.filter(s=>s.kind!=='Heading' && !timelineFields.has(s.field))} : layout}
+              layout={card ? {...card,slots:card.slots.filter(s=>s.kind!=='Heading' && !timelineFields.has(s.field))} : layout}
               fieldLink={field=>fieldLink(view,row,field)}/>}
             {view.actions.filter(({spec:a}) => (a.fromWorkflow ?? undefined) === row.origin?.flow).map(({spec:a,workflow}) =>
               <details key={a.label}>
