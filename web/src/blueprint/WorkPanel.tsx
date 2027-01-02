@@ -16,7 +16,7 @@ import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, A
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
 import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord, timelinePoints, displayRate, comparedSource, latestRates } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field, ListRow } from './client'
-import { sameHandoff, matrixRows, referenceGroups, recentRecords, listAtReceipt, type Receipt } from './client'
+import { sameHandoff, matrixRows, referenceGroups, recentRecords, listAtReceipt, changedColumns, type Receipt } from './client'
 import { pairedResults } from './pairing'
 import { eventWindows } from './windows'
 
@@ -286,10 +286,11 @@ function FieldComparison({differences, t, labels}: {
 
 const listKinds = ['added','removed','changed','same'] as const
 
+type ListRequest = {key:string; peer?:ReturnType<typeof referenceGroups>[number]['peer']}
 type ListSources = {
   contexts?: ReturnType<typeof studioRecords>
   openSource: (key:string,id:string)=>void
-  requested?:string
+  requested?:ListRequest
   data:Workspace
   listReceipt:(key:string)=>Promise<Receipt|null>
 }
@@ -323,19 +324,52 @@ function RestoreList({t,restore}: {t:Labels;restore:(key:string)=>Promise<(()=>v
   </details>
 }
 
+function ColumnChanges({view,changes,t}:{view:StudioView;changes:NonNullable<ReturnType<typeof compareLists>>;t:Labels}) {
+  const {pairs,replaced,states,columns}=changedColumns(view,changes)
+  if (!pairs) return null
+  const changed=columns.filter(c=>c.changed)
+  const rows=(items:typeof columns)=>items.map(({key,label,changed,missing})=>
+    <div className="desk-column-row" key={key}>
+      <span>{label}</span>
+      <span className="desk-list-track"><i style={{width:100*changed/pairs+'%'}}/></span>
+      <b>{changed} / {pairs}</b>
+      {missing>0 && <small>{t.deskPairGaps} · {missing}</small>}
+    </div>)
+  return <section className="desk-column-summary">
+    <div><strong>{t.deskMatched} · {pairs}</strong><span>{t.deskReplaced} · {replaced}</span>
+      <span>{t.deskStateChanges} · {states}</span></div>
+    <h3>{t.deskChangedColumns} · {changed.length} / {columns.length}</h3>
+    {rows(changed)}
+    {columns.length>changed.length && <details>
+      <summary>{t.deskOtherColumns} · {columns.length-changed.length}<ChevronDown size={14}/></summary>
+      {rows(columns.filter(c=>!c.changed))}
+    </details>}
+  </section>
+}
+
 function ListComparison({view, owner, revision, t, locate, label, contexts, openSource,requested,listReceipt,data}: ListSources & {
   view: StudioView; owner: string; revision: number; t: Labels
   locate: (id: string) => void; label: (row: StudioView['rows'][number]) => string
 }) {
-  const [match, setMatch] = useState('')
-  const [selection, choose] = useState<Set<string> | string | undefined>(requested)
-  const [base, pin] = useState<{list: NonNullable<ReturnType<typeof recordList>>; at?: string; revision: number; source?:string}>()
+  const [match, setMatch] = useState(requested?.peer?.match ?? '')
+  const [selection, choose] = useState<Set<string> | string | undefined>(requested?.key)
+  const [peer, pair] = useState(requested?.peer)
+  const [pinned, pin] = useState<{list: NonNullable<ReturnType<typeof recordList>>; at?: string; revision: number; source?:string}>()
   const [filter, show] = useState('')
   const groups = useMemo(()=>contexts ? linkedLists(contexts,view) : [],[contexts,view])
   const linked = typeof selection==='string' ? selection : undefined
   const source = groups.find(g=>g.key===linked && g.ids)
-  const original = groups.find(g=>g.key===base?.source && g.ids)
-  const missing = (linked && !source) || (base?.source && !original)
+  const original = groups.find(g=>g.key===(peer?.key ?? pinned?.source) && g.ids)
+  const paired=useMemo(()=>{
+    if (!peer || !source || !original?.ids || !contexts) return null
+    const parent=[...contexts.keys()].find(v=>v.key===source.view)
+    const link=parent && referenceGroups(data,contexts,parent,source.id).find(g=>g.key===source.key && g.view===view)?.peer
+    if (!link || link.key!==peer.key || link.match!==match) return null
+    const list=recordList(view,owner,match,new Set(original.ids))
+    return list && {list,revision,source:original.key,at:undefined}
+  },[peer,source,original,contexts,data,view,owner,match,revision])
+  const base=peer ? paired : pinned
+  const missing = (linked && !source) || (pinned?.source && !original) || (peer && !paired)
   const selected = typeof selection==='string' ? new Set(source?.ids ?? []) : selection
   const records = view.rows.filter(r => !r.origin)
   const active = selected ?? new Set(records.map(r => r.id))
@@ -352,8 +386,25 @@ function ListComparison({view, owner, revision, t, locate, label, contexts, open
   const stateName = (state:string) => view.captions?.states.get(state) ?? state
   const labels = {added:t.deskAdded,removed:t.deskRemoved,changed:t.deskEdited,same:t.deskEqual}
   const visible = changes?.filter(item => filter ? item.kind === filter : item.kind !== 'same')
+  const baseline=peer ? peer.label : base?.at ? t.deskPinned : t.listRecorded
+  const reset=()=>{pair(undefined);pin(undefined);show('')}
   return <section className="desk-compare-rows desk-lists">
-    <div className="desk-row-picks">
+    {peer ? <div className="desk-linked-pair">
+      <div><GitCompareArrows size={16}/><strong>{peer.label}</strong>
+        <button type="button" onClick={reset}><Undo2 size={15}/>{t.deskResetList}</button></div>
+      {paired && source && original && <>
+        <div className="desk-set-path">
+          {[original,source].map((g,i)=><div key={g.key}>
+            <small>{i===0 ? t.deskBaselineSource : t.deskCurrentList} · {g.state}</small>
+            <button type="button" onClick={()=>openSource(g.view,g.id)}>{g.title} · {g.id.slice(-6)}<ArrowUpRight size={14}/></button>
+            {g.markers.map((marker,index)=><span key={index}>{marker}</span>)}
+          </div>)}
+          <ArrowRight size={17}/>
+        </div>
+        <b>{t.deskMatchBy} · {view.latest?.by.label}</b>
+        <small>{t.deskLinksScope}</small>
+      </>}
+    </div> : <div className="desk-row-picks">
       {(groups.length>0 || linked || base?.source) && <div className="desk-list-sources">
         <label>{t.deskFromLinks}
           <select value={linked ?? (selection instanceof Set ? 'manual' : '')} onChange={e=>choose(e.target.value || undefined)}>
@@ -381,12 +432,12 @@ function ListComparison({view, owner, revision, t, locate, label, contexts, open
         </select>
       </label>
       <div>
-        {base ? <button type="button" onClick={()=>{pin(undefined);show('')}}><Undo2 size={15}/>{t.deskResetList}</button>
+        {base ? <button type="button" onClick={reset}><Undo2 size={15}/>{t.deskResetList}</button>
           : <button type="button" className="primary-button" disabled={!current?.rows.size} onClick={()=>{
             if (current) pin({list:structuredClone(current),at:new Date().toISOString(),revision,source:linked})
           }}><Layers3 size={15}/>{t.deskPinList} · {active.size}</button>}
       </div>
-    </div>
+    </div>}
     {!base && current && contexts && source && <RestoreList key={JSON.stringify([owner,revision,source.key,match])}
       t={t} restore={async key=>{
         const receipt=await listReceipt(key)
@@ -395,7 +446,7 @@ function ListComparison({view, owner, revision, t, locate, label, contexts, open
         if (!list) return null
         return ()=>pin({list:structuredClone(list),revision:receipt.revision,source:source.key})
       }}/>}
-    <details className="desk-list-select">
+    {!peer && <details className="desk-list-select">
       <summary><ListChecks size={15}/>{t.deskSelection} · {active.size} / {records.length}<ChevronDown size={14}/></summary>
       <div className="desk-row-count">
         <button type="button" onClick={()=>choose(undefined)}>{t.deskAllRows}</button>
@@ -409,13 +460,13 @@ function ListComparison({view, owner, revision, t, locate, label, contexts, open
           choose(next)
         }}/>{label(r)}{projected?.get(r.id)?.paused && ' · '+t.held}
       </label>)}</div>
-    </details>
+    </details>}
     <small>v{view.version} · {t.deskListScope}</small>
     {!current && <p role="alert" className="bp-problems">{missing || unavailable ? t.deskLinksLost : t.deskAmbiguousList}</p>}
     {base && current && !changes && <p role="alert" className="bp-problems">{t.deskListMismatch}</p>}
     {base && changes && <>
       <div className="desk-list-total" role="status">
-        <div>{base.at ? t.deskPinned : t.listRecorded} <strong>{base.list.rows.size}</strong><small>#{base.revision}
+        <div>{baseline} <strong>{base.list.rows.size}</strong><small>#{base.revision}
           {base.at && <> · <time dateTime={base.at}>{new Date(base.at).toLocaleString()}</time></>}</small></div>
         <ArrowRight size={18}/>
         <div>{t.deskCurrentList} <strong>{active.size}</strong><small>#{revision}</small></div>
@@ -430,6 +481,7 @@ function ListComparison({view, owner, revision, t, locate, label, contexts, open
           </button>
         })}
       </div>
+      <ColumnChanges view={view} changes={changes} t={t}/>
       {changes.some(item => item.kind!=='same') && <p className="desk-list-warning"><ClipboardCheck size={16}/>{t.deskCheckAgain}</p>}
       {!visible?.length && <small role="status">{filter ? t.deskNoMatches : t.deskNoDifferences}</small>}
       {visible?.map(({key,before,after,kind})=><details key={JSON.stringify([before?.id,after?.id])} className={'desk-list-item is-'+kind}>
@@ -445,7 +497,7 @@ function ListComparison({view, owner, revision, t, locate, label, contexts, open
           ? <FieldComparison differences={[
               {field:{key:'$state',label:t.deskListState},first:stateName(before.state),second:stateName(after.state),changed:before.state!==after.state},
               ...compareValues(view,before.values,after.values)
-            ]} t={t} labels={[t.deskPinned,t.deskCurrentList]}/>
+            ]} t={t} labels={[baseline,t.deskCurrentList]}/>
           : <><small>{t.deskListState} · {stateName((before ?? after)!.state)}</small>
             <Values view={view} layout={null} values={(before ?? after)!.values}/></>}
       </details>)}
@@ -465,7 +517,7 @@ function RecordComparison({view, t, initial, locate, company, subject, revision,
   const [initialGroup,setInitialGroup] = useState(requested)
   useEffect(()=>{
     if (!requested) return
-    const picker=tools.current?.querySelector<HTMLSelectElement>('.desk-list-sources select')
+    const picker=tools.current?.querySelector<HTMLElement>('.desk-list-sources select, .desk-set-path button')
     picker?.focus({preventScroll:true})
     tools.current?.scrollIntoView({block:'start'})
   },[requested])
@@ -1557,12 +1609,12 @@ function TeamMap({ chart, company, node, select, chartCopy, t, accessFailed, rol
 export function StudioPanel({data, company, queue, changeCompany, settings, refresh, refreshing, recordsUnavailable, accessFailed, initialSection, initialView, initialHash, subject, published, companyHref, locked, t, write, navigate, recordForm, chart, chartCopy,listReceipt}:
   Pick<ListSources,'listReceipt'> &
   Props & {changeCompany?: string; settings?: React.ReactNode; refresh?: () => void; refreshing?: boolean; recordsUnavailable?: boolean; initialSection?: string | null; accessFailed?: (error: unknown) => void; initialView?: string; initialHash?: string; company?: CompanyDetail | null; queue?: Queue | null; chart: ChartView | null | undefined; chartCopy: Record<string, string>; recordForm: (view: StudioView, contexts?: ReturnType<typeof studioRecords>) => React.ReactNode}) {
-  const [selection, setSelection] = useState<{key:string; hash:string; group?:string}>({key: initialView ?? '', hash: initialHash ?? ''})
+  const [selection, setSelection] = useState<{key:string; hash:string; group?:ListRequest}>({key: initialView ?? '', hash: initialHash ?? ''})
   const [stateFilter, setStateFilter] = useState('')
   const [menu, showMenu] = useState(false)
   const menuToggle = useRef<HTMLButtonElement>(null)
   const content = useRef<HTMLDivElement>(null)
-  function select(key: string, hash = '', group?:string) {
+  function select(key: string, hash = '', group?:ListRequest) {
     const url = new URL(location.href)
     url.searchParams.delete('section')
     url.searchParams.set('view', key)
@@ -2433,9 +2485,13 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
               return <div className="desk-saved-group" key={group.key}>
                 <div><Layers3 size={16}/><strong>{group.via} · {members.length}</strong>
                   {same && <time dateTime={same}><Clock3 size={14}/>{group.clock} · {same}</time>}
-                  <button type="button" disabled={locked} onClick={()=>select(target.key,'',group.key)}>
+                  <button type="button" disabled={locked} onClick={()=>select(target.key,'',{key:group.key})}>
                     <ListChecks size={16}/>{t.deskCompareLists}<ArrowUpRight size={14}/>
                   </button>
+                  {group.peer && <button type="button" className="desk-pair-link" disabled={locked}
+                    onClick={()=>select(target.key,'',{key:group.key,peer:group.peer})}>
+                    <GitCompareArrows size={16}/>{t.deskCompareWith} · {group.peer.label}
+                  </button>}
                 </div>
                 <details>
                   <summary>{target.object.label} · {t.details}</summary>

@@ -1158,13 +1158,42 @@ function memberKey(source:StudioView,id:string,edge:string,ids:string[]|null) {
   return JSON.stringify([source.key,id,edge,ids?.slice().sort()])
 }
 
+// A self-reference supplies the other set, never its date or a claim of
+// completeness. Resolve only a single explicit hop on the very same edge.
+function comparisonPeer(records:ReturnType<typeof studioRecords>, owner:StudioView, source:RecordContext,
+    edge:string, target:StudioView, ids:string[]) {
+  const refs=owner.columns.filter(f=>f.fieldType.kind==='reference' && f.fieldType.object===owner.object.key)
+  const match=target.latest?.by.key
+  if (refs.length!==1 || !match) return
+  const {key,label}=refs[0]
+  const other=source.instance.record.values[key]
+  if (typeof other!=='string' || !other || other===source.instance.id ||
+      !source.outgoing.some(link=>link.view===owner && link.id===other)) return
+  const peer=records.get(owner)?.get(other)
+  const members=peer?.members.find(m=>m.edge===edge && m.multiple && m.to===target.object.key)?.ids
+  if (!peer || peer.paused || !members?.length || members.includes(other)) return
+  // An unknown edge or a rejected group may have silently shortened either side.
+  if ([source,peer].some(row=>row.members.reduce((n,m)=>n+(m.ids?.length ?? 0),0)!==row.instance.record.links.length)) return
+  for (const group of [ids,members]) {
+    const seen=new Set<string>()
+    for (const id of group) {
+      const row=records.get(target)?.get(id)
+      const value=row?.instance.record.values[match]
+      if (!id || !row || row.paused || typeof value!=='string' || !value.trim() || seen.has(value)) return
+      seen.add(value)
+    }
+  }
+  return {key:memberKey(owner,other,edge,members),label,match}
+}
+
 // Show one level of current, projected membership. A partial join must never
 // make a smaller set look like the entire reference on a delivered document.
 export function referenceGroups(data:Workspace, records:ReturnType<typeof studioRecords>, owner:StudioView,id:string) {
   const source=records.get(owner)?.get(id)
   if (!source || owner.version!==data.published || source.paused) return []
+  const version=data.versions.find(v=>v.revision===owner.version)
   return source.members.filter(m=>m.multiple).map(({via,to,ids,edge})=>{
-    const targets=data.versions.find(v=>v.revision===owner.version)?.definition.views.filter(v=>v.object===to)
+    const targets=version?.definition.views.filter(v=>v.object===to)
     const view=targets?.length===1 ? [...records.keys()].find(v=>v.key===targets[0].key && v.version===owner.version) : undefined
     const clock=view?.latest?.at
     const rows=ids?.flatMap(member=>{
@@ -1177,7 +1206,9 @@ export function referenceGroups(data:Workspace, records:ReturnType<typeof studio
       return [{id:member,title:record.title,at,state:view.captions?.states.get(state) ?? state}]
     })
     const available=rows?.length && rows.length===ids?.length ? rows : null
-    return {key:memberKey(owner,id,edge,available && ids),via,view,clock:clock?.label,
+    const peer=available && ids && view && version && version.source!=='rollback'
+      ? comparisonPeer(records,owner,source,edge,view,ids) : undefined
+    return {key:memberKey(owner,id,edge,available && ids),via,view,clock:clock?.label,peer,
       markers:choiceMarkers(owner,source),rows:available}
   })
 }
@@ -1448,6 +1479,27 @@ export function compareLists(first: RecordList, second: RecordList) {
     changes.push(difference(afterKey ?? key,before,after))
   }
   return changes.concat([...remaining].map(([key, after]) => difference(key,undefined,after)))
+}
+
+// Count pairs only. A change in presence is a difference, but absence on
+// either side cannot establish that the two readings were equal.
+export function changedColumns(view:StudioView, changes:NonNullable<ReturnType<typeof compareLists>>) {
+  const columns=view.columns.map(({key,label})=>({key,label,changed:0,missing:0}))
+  let pairs=0,replaced=0,states=0
+  for (const {before,after} of changes) {
+    if (!before || !after) continue
+    pairs++
+    if (before.id!==after.id) replaced++
+    if (before.state!==after.state) states++
+    for (const column of columns) {
+      const {key}=column
+      const a=Object.hasOwn(before.values,key) ? before.values[key] : undefined
+      const b=Object.hasOwn(after.values,key) ? after.values[key] : undefined
+      if (a==null || b==null) column.missing++
+      if (changedPaths(a,b).length) column.changed++
+    }
+  }
+  return {pairs,replaced,states,columns}
 }
 
 export function studioRequest(view: StudioView, id: string, label: string, key: string): Change | undefined {

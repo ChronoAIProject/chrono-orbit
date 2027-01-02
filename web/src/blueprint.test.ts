@@ -9,7 +9,7 @@ import { recordList, compareLists, linkedLists, studioViews, studioRecords, tran
 
 import { pairedResults } from './blueprint/pairing.ts'
 import { eventWindows } from './blueprint/windows.ts'
-import { referenceGroups, recentRecords } from './blueprint/client.ts'
+import { referenceGroups, recentRecords, changedColumns } from './blueprint/client.ts'
 import { memberOptions, addMembers, recordInput as createInput, listAtReceipt, isListCreation } from './blueprint/client.ts'
 
 function windowFixture(changes:Record<string,unknown>={}) {
@@ -969,6 +969,92 @@ test('an output links to every visible list member with its own declared observa
   const paused=memberFixture()
   paused.templates.paused.push('set')
   assert.deepEqual(groups(paused),[])
+})
+
+function relatedFixture(key='anchor') {
+  const data=memberFixture()
+  const def=data.versions[0].definition
+  def.objects[1].fields.push({key,label:'Reference',required:false,fieldType:{kind:'reference',object:'bundle'}})
+  def.views[1].columns.push(key)
+  const old=structuredClone(data.instances[3]),snapshot=structuredClone(data.views[1].rows[0])
+  old.id=snapshot.id='earlier'
+  old.record.links[0].target='c'
+  data.instances.push(old)
+  data.views[1].rows.push(snapshot)
+  data.instances[3].record.values[key]=data.views[1].rows[0].values[key]=old.id
+  data.instances[0].record.values.identity=data.views[0].rows[0].values.identity='kept'
+  return data
+}
+
+function comparisonLink(data:Workspace) {
+  const views=studioViews(data,'reader')
+  return referenceGroups(data,studioRecords(data,views),views[1],'set')[0]?.peer
+}
+
+test('compare both saved sets by the declared visible reference and the same member relationship',()=>{
+  for (const key of ['anchor','other']) {
+    const data=relatedFixture(key)
+    const {groups,view}=reopen(data)
+    const link=comparisonLink(data)
+    assert.deepEqual(link,{key:groups[1].key,match:'identity',label:'Reference'})
+    const [now,then]=groups.map(g=>recordList(view,'org',link!.match,new Set(g.ids!))!)
+    assert.deepEqual(compareLists(then,now)?.map(c=>[c.before?.id,c.after?.id,c.kind]),
+      [['a','a','same'],['c','b','changed']])
+    data.views[1].rows.reverse()
+    data.instances.reverse()
+    assert.deepEqual(comparisonLink(data),link)
+  }
+})
+
+test('column counts separate replaced IDs, state, missing values and changes in comparable pairs',()=>{
+  const view=listView()
+  const first=recordList(view,'company','ref',new Set(['a','b']))!
+  view.rows[0].id='other'
+  view.rows[0].state='complete'
+  view.rows[0].values.private='should not count'
+  view.rows[1].values.name='0'
+  const current=recordList(view,'company','ref')!
+  const summary=()=>changedColumns(view,compareLists(first,current)!)
+  assert.deepEqual(summary(),{pairs:2,replaced:1,states:1,columns:[
+    {key:'ref',label:'ref',changed:0,missing:0},
+    {key:'name',label:'name',changed:1,missing:0},
+  ]})
+  delete first.rows.get('b')!.values.name
+  assert.deepEqual(summary().columns[1],{key:'name',label:'name',changed:1,missing:1})
+  delete current.rows.get('b')!.values.name
+  assert.deepEqual(summary().columns[1],{key:'name',label:'name',changed:0,missing:1})
+  assert.equal(changedColumns(view,compareLists(first,recordList(view,'company','ref',new Set(['c']))!)!).pairs,0)
+})
+
+test('no automatic match from a title, ambiguous reference, hidden column, stale view, or repeated key',()=>{
+  for (const edit of [
+    (d:Workspace)=>d.templates.paused.push('earlier'),
+    (d:Workspace)=>d.templates.paused.push('c'),
+    (d:Workspace)=>d.templates.paused.push('set'),
+    (d:Workspace)=>d.instances[4].version--,
+    (d:Workspace)=>d.instances[4].record.links.splice(0),
+    (d:Workspace)=>d.instances[4].record.links[0].edge='different',
+    (d:Workspace)=>d.instances[4].record.links[0].target='a',
+    (d:Workspace)=>d.versions[0].source='rollback',
+    (d:Workspace)=>d.versions[0].definition.views[1].columns.pop(),
+    (d:Workspace)=>d.versions[0].definition.views[0].columns.pop(),
+    (d:Workspace)=>d.views[1].rows.pop(),
+    (d:Workspace)=>d.instances[3].record.values.anchor=d.views[1].rows[0].values.anchor='set',
+    (d:Workspace)=>d.instances[0].record.values.identity=d.views[0].rows[0].values.identity='same source',
+    (d:Workspace)=>d.instances[2].record.values.identity=d.views[0].rows[2].values.identity='kept',
+    (d:Workspace)=>d.instances[2].record.values.identity=d.views[0].rows[2].values.identity=' ',
+    (d:Workspace)=>d.views[0].rows[2].values.identity='mismatch',
+    (d:Workspace)=>{
+      const def=d.versions[0].definition
+      def.objects[1].fields.push({key:'extra',label:'Reference',required:false,fieldType:{kind:'reference',object:'bundle'}})
+      def.views[1].columns.push('extra')
+      d.instances[3].record.values.extra=d.views[1].rows[0].values.extra='earlier'
+    },
+  ]) {
+    const data=relatedFixture()
+    edit(data)
+    assert.equal(comparisonLink(data),undefined,String(edit))
+  }
 })
 
 function reopen(data: Workspace) {
