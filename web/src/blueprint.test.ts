@@ -4,7 +4,7 @@ import { workInputs, workRequest, workFlows, softwareStep, supportAction, regula
 
 import type { Pending, Version, Workspace } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
-import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers, transitionTargets, deliveryViews } from './blueprint/client.ts'
+import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers, transitionTargets, deliveryViews, unchangedRecord } from './blueprint/client.ts'
 
 test('a transition needs all projected fields and an allowed choice, never a caption or hidden value', () => {
   const columns = [
@@ -215,6 +215,42 @@ test('a completed migration keeps the exact source from the original publication
     const copy=structuredClone(data)
     change(copy)
     assert.equal(find(copy),undefined)
+  }
+})
+
+test('current references survive two completed unchanged migrations only', () => {
+  const data = linkedWorkspace()
+  const row = data.instances[3]
+  data.published=12
+  data.revision=14
+  row.version=12
+  data.templates={origins:[],retired:[],paused:[],jobs:[]}
+  for (const [local,publication] of [[2,6],[6,12]]) {
+    const id = publication-1
+    data.versions.push({...structuredClone(data.versions[0]),revision:publication,parent:id,draft:id,source:'upgrade'})
+    data.templates.jobs.push({id,publication,closed:publication+2,phase:'finished',author:'a',copies:[],
+      before:[{...structuredClone(row),version:local}],
+      plan:{local,base:1,target:id-1,choices:[{id:row.id,disposition:'map',state:row.state}]}})
+  }
+  assert.ok(unchangedRecord(data,row,2))
+  assert.ok(unchangedRecord(data,row,6))
+  assert.ok(unchangedRecord(data,row,12))
+  assert.ok(!unchangedRecord(data,row,8))
+  for (const change of [
+    (d: Workspace)=>d.templates.jobs[0].before[0].record.links.pop(),
+    (d: Workspace)=>d.templates.jobs[1].before[0].record.values.name='changed',
+    (d: Workspace)=>d.templates.jobs[1].before[0].history.push({revision:8,author:'a',state:'new',transition:'again'}),
+    (d: Workspace)=>d.templates.jobs[0].plan.choices[0].disposition='keep',
+    (d: Workspace)=>d.templates.jobs[0].phase='reverted',
+    (d: Workspace)=>d.templates.jobs[0].closed=11,
+    (d: Workspace)=>d.templates.jobs.push(d.templates.jobs[0]),
+    (d: Workspace)=>d.templates.jobs[1].plan.local=12,
+    (d: Workspace)=>d.versions[2].draft=3,
+    (d: Workspace)=>d.templates.paused.push(row.id),
+  ]) {
+    const copy=structuredClone(data)
+    change(copy)
+    assert.ok(!unchangedRecord(copy,copy.instances[3],2))
   }
 })
 

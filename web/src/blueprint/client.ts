@@ -716,6 +716,31 @@ export function linkedLists(records: ReturnType<typeof studioRecords>, target: S
     })))
 }
 
+// A current link may accompany an older output only when every completed
+// migration preserved this verified record. Never substitute it for the original.
+export function unchangedRecord(data: Workspace, current: Instance | undefined, publication: number): boolean {
+  if (!current || current.version!==data.published || data.templates.paused.includes(current.id)) return false
+  let version = current.version
+  let end = data.revision
+  while (publication<version) {
+    const jobs = data.templates.jobs.filter(j=>j.publication===version)
+    const versions = data.versions.filter(v=>v.revision===version)
+    const job = jobs[0]
+    if (jobs.length!==1 || versions.length!==1 || versions[0].source!=='upgrade' ||
+        versions[0].draft!==job.id || versions[0].parent!==job.id || job.phase!=='finished' ||
+        !job.closed || !(job.plan.local<job.id && job.id<version && version<job.closed && job.closed<=end)) return false
+    const choices = job.plan.choices.filter(c=>c.id===current.id)
+    const rows = job.before.filter(r=>r.id===current.id)
+    const old = rows[0]
+    if (choices.length!==1 || choices[0].disposition!=='map' || choices[0].state!==current.state ||
+        rows.length!==1 || old.version!==job.plan.local || old.state!==current.state ||
+        changedPaths(old.record,current.record).length || changedPaths(old.history,current.history).length) return false
+    version = old.version
+    end = job.id-1
+  }
+  return version===publication
+}
+
 // Read a migrated source only from its own completed checkpoint. The current
 // instance can establish uniqueness, but cannot supply the old column values.
 function historicalInputs(data: Workspace, publication: number) {

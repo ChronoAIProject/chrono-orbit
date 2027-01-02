@@ -14,7 +14,7 @@ import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal, Undo2, ClipboardCheck, CircleX, Play, Timer, Hourglass,
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
-import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets } from './client'
+import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field } from './client'
 
 type Props = {
@@ -1250,7 +1250,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   for (const row of view?.rows ?? []) counts.set(row.state,(counts.get(row.state) ?? 0)+1)
   const selectedState = processing && counts.has(stateFilter) ? stateFilter : ''
   const rows = view?.rows.filter(row=>!selectedState || selectedState===row.state).reverse() ?? []
-  const historyEnabled = (library || jobs) && !recordsUnavailable && !refreshing &&
+  const historyEnabled = (library || jobs || page==='view') && !recordsUnavailable && !refreshing &&
     company?.role==='admin' && company.subject===subject && queue?.subject===subject &&
     queue.organizationId===company.organizationId && queue.issuer===company.issuer
   const documents = useMemo(()=>historyEnabled ? deliveryViews(data,subject,views) : views,
@@ -1496,8 +1496,9 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       <small>{o.owner} · {o.id.slice(-6)}</small>
     </div>
     // These are live references on the source record, not model inputs or approvals.
-    const source = contexts?.get(first.view)?.get(first.row.id)
-    const related = source?.instance.history &&
+    const current = views.filter(v=>v.key===first.view.key && v.object.key===first.view.object.key)
+    const source = current.length===1 && contexts?.get(current[0])?.get(first.row.id)
+    const related = source && source.instance.history && unchangedRecord(data,source.instance,first.view.version) &&
       (source.instance.history.at(-1)?.revision ?? 0)===path[0]?.run.work?.sourceRevision
       ? source.outgoing : []
     const references = related.map(({view,id,via},i)=>
@@ -1541,7 +1542,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       return ref && recordLink(ref.view,ref.id,ref.title,true)
     }
     const reference = citations.find(c=>c.view===v && c.row===row && c.field===field)
-    const output = reference && outputs.find(o=>o.id===reference.id && o.view.version===v.version)
+    const output = reference && outputs.find(o=>o.id===reference.id &&
+      unchangedRecord(data,contexts?.get(v)?.get(row.id)?.instance,o.view.version))
     if (output) return outputLink(output.id,output.view.object.label+' · '+output.owner)
   }
   const waitingForIndex = refreshing || company===undefined || (company?.role==='admin' && !!mine.length && queue===undefined)
@@ -1642,7 +1644,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           <div className="desk-references">
             {recordLink(selected.input.view,selected.input.row.id,t.deskProcessInput)}
             {children.get(selected.run)?.map(child=>transferLink(selected.run,child,false))}
-            {citations.filter(c=>c.id===selected.id && c.view.version===selected.view.version).map(c=>
+            {citations.filter(c=>c.id===selected.id &&
+              unchangedRecord(data,contexts?.get(c.view)?.get(c.row.id)?.instance,selected.view.version)).map(c=>
               <span key={c.view.key+':'+c.row.id+':'+c.field.key}>
                 {recordLink(c.view,c.row.id,t.recordUsedBy+' · '+c.row.id.slice(-6))}
               </span>)}
