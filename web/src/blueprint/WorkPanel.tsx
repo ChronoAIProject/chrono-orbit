@@ -14,7 +14,7 @@ import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal, Undo2, ClipboardCheck, CircleX, Play, Timer, Hourglass,
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
-import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord, timelinePoints, displayRate, comparedSource } from './client'
+import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord, timelinePoints, displayRate, comparedSource, latestRates } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field, ListRow } from './client'
 import { sameHandoff } from './client'
 
@@ -495,11 +495,51 @@ function RecordRates({view,values,t}:{view:StudioView;values:Record<string,unkno
     const result=displayRate(rate,values)
     return <div key={label}>
       <dt>{label}</dt>
-      <dd>{result.error ? <span>{errors[result.error]}</span> : <strong>{result.value}</strong>}
+      <dd>{'error' in result ? <span>{errors[result.error]}</span> : <strong>{result.value}</strong>}
         <small>{numerator.label} {formatField(values[numerator.key])} ÷ {denominator.label} {formatField(values[denominator.key])} × {scale}</small>
       </dd>
     </div>
   })}</dl>
+}
+
+function LatestRates({view,t,locate}:{view:StudioView; t:Labels; locate:(id:string)=>void}) {
+  const spec=view.latest
+  if (!spec || !view.rates || !view.rows.length) return null
+  const readings=view.rows.flatMap(r=>r.values && !r.origin ? [{id:r.id,state:r.state,values:r.values}] : [])
+  if (readings.length!==view.rows.length) return null
+  const results=latestRates(spec,view.rates,readings)
+  if (!results) return null
+  const labels={used:t.totalUsed,ambiguous:t.totalUnclear,excluded:t.totalOutside,older:t.totalOlder,
+    zero:t.recordZeroBase,missing:t.deskMissingValue,invalid:t.recordInvalidCount}
+  const filters=[...spec.where].map(([k,values])=>{
+    const field=view.columns.find(f=>f.key===k)!
+    return field.label+' · '+values.map(v=>displayValue(view,field,v)).join(' / ')
+  })
+  return <section className="desk-total" aria-label={spec.label}>
+    <h3><Layers3 size={16}/>{spec.label}</h3>
+    <small>{spec.by.label} · {t.totalLatest} {spec.at.label}</small>
+    <dl className="desk-rates">{results.map(({rate,value,used,a,b})=>
+      <div key={rate.label}>
+        <dt>{rate.label}</dt>
+        <dd>{value===null ? <span>{t.deskMissingValue}</span> :
+          <><strong>{value}</strong><small>{rate.numerator.label} {a} ÷ {rate.denominator.label} {b} × {rate.scale}</small></>}
+          <div className="desk-coverage"><meter min={0} max={readings.length} value={used} aria-label={t.totalUsed}/>
+            {t.totalUsed} {used} / {readings.length}</div>
+        </dd>
+      </div>
+    )}</dl>
+    <details>
+      <summary>{t.totalEvidence}</summary>
+      <small>{[...filters,spec.states.map(s=>view.captions?.states.get(s) ?? s).join(' / ')].join(' · ')}</small>
+      {readings.map(row=><div key={row.id} className="desk-total-row">
+        <button type="button" onClick={()=>locate(row.id)}>
+          {formatField(row.values[spec.by.key])} · {row.id.slice(-6)} <ArrowUpRight size={14}/>
+        </button>
+        <time>{formatField(row.values[spec.at.key])}</time>
+        {results.map(({rate,reasons})=><span key={rate.label}>{rate.label} · {labels[reasons.get(row.id)!]}</span>)}
+      </div>)}
+    </details>
+  </section>
 }
 
 function RecordTimeline({view, values, fieldLink, t}: {
@@ -1936,6 +1976,8 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         <button className="primary-button" disabled={locked} onClick={() => navigate('model')}>{t.model} <ArrowRight size={16}/></button></section>
       : <details key={page + ':' + view.key} className="desk-data" open={!home || !view.rows.length}>
         <summary className="desk-caption"><Layers3 size={16}/>{home ? view.object.label : t.workRecord} · {view.rows.length}<ChevronDown size={16}/></summary>
+        {!home && !refreshing && !selectedState && view.latest && layout && contexts?.get(view)?.size===view.rows.length &&
+          <LatestRates key={view.version+':'+view.key} view={view} t={t} locate={id=>select(view.key,'#'+recordId(view,id))}/>}
         {processing && <div className="desk-filters" role="group" aria-label={t.recordState}>
           <button type="button" aria-pressed={!selectedState} onClick={()=>setStateFilter('')}>{t.recordAll} · {view.rows.length}</button>
           {view.object.states.map(s=><button key={s.key} type="button" aria-pressed={s.key===selectedState}

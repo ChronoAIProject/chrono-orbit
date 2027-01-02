@@ -500,18 +500,27 @@ type Captions = {
 }
 type TimelinePoint = {at:Field; item?:Field; note?:Field}
 type DisplayRate = {label:string; numerator:Field; denominator:Field; scale:number; digits:number}
+type Latest = {label:string; by:Field; at:Field; states:string[]; where:Map<string,string[]>}
 
-// Exact rounding for non-negative counts. Keep source strings in the projection.
-export function displayRate(rate:DisplayRate, values:Record<string,unknown>) {
+function countsFor(rate:DisplayRate, values:Record<string,unknown>) {
   const a=values[rate.numerator.key], b=values[rate.denominator.key]
   if (a==null || b==null) return {error:'missing'} as const
   const count=(v:unknown):v is string=>typeof v==='string' && /^(0|[1-9]\d{0,17})$/.test(v)
   if (!count(a) || !count(b)) return {error:'invalid'} as const
   if (b==='0') return {error:'zero'} as const
-  const scaled=BigInt(a)*BigInt(rate.scale)*10n**BigInt(rate.digits)
-  const divisor=BigInt(b)
+  return {a:BigInt(a),b:BigInt(b)}
+}
+
+// Round only after summing the original counts. The totals can exceed 18 digits.
+function scaledRate(rate:DisplayRate,a:bigint,divisor:bigint) {
+  const scaled=a*BigInt(rate.scale)*10n**BigInt(rate.digits)
   const raw=String((scaled+divisor/2n)/divisor).padStart(rate.digits+1,'0')
-  return {value:rate.digits ? raw.slice(0,-rate.digits)+'.'+raw.slice(-rate.digits) : raw}
+  return rate.digits ? raw.slice(0,-rate.digits)+'.'+raw.slice(-rate.digits) : raw
+}
+
+export function displayRate(rate:DisplayRate, values:Record<string,unknown>) {
+  const counts=countsFor(rate,values)
+  return counts.error ? counts : {value:scaledRate(rate,counts.a,counts.b)}
 }
 
 // Browser dates accept local times and silently roll e.g. February 30 into March.
@@ -531,8 +540,51 @@ export function timelinePoints(points: TimelinePoint[], values: Record<string,un
   return ordered.map(p=>({...p,phase:p.time===null?'unknown':p.time<=now?'past':p.time===next?'next':'future'}))
 }
 
+// Select the last observation of each key before inspecting the numbers or the state.
+// Invalid times prevent ordering that key. A tie at the latest instant has no winner.
+type Reading = {id:string; state:string; values:Record<string,unknown>}
+type Omission = 'ambiguous'|'excluded'|'older'|'missing'|'zero'|'invalid'
+export function latestRates(spec:Latest,rates:DisplayRate[],rows:Reading[]) {
+  if (new Set(rows.map(r=>r.id)).size!==rows.length) return null
+  const winners=new Map<string,{at:number; id:string|null}>()
+  const classified=rows.map(row=>{
+    const key=row.values[spec.by.key]
+    if ([...spec.where].some(([k,options])=>{
+      const value=row.values[k]
+      return typeof value!=='string' || !options.includes(value)
+    })) return {row,reason:'excluded' as const}
+    if (typeof key!=='string' || !key.trim()) return {row,reason:'ambiguous' as const}
+    const at=instant(row.values[spec.at.key]) ?? Infinity
+    const winner=winners.get(key)
+    if (!winner || at>winner.at) winners.set(key,{at,id:Number.isFinite(at)?row.id:null})
+    else if (winner.at===at) winner.id=null
+    return {row,key}
+  })
+  return rates.map(rate=>{
+    let a=0n,b=0n,used=0
+    const reasons=new Map<string,Omission|'used'>()
+    for (const {row,key,reason} of classified) {
+      const winner=key===undefined ? undefined : winners.get(key)
+      if (reason || !winner?.id) reasons.set(row.id,reason ?? 'ambiguous')
+      else if (winner.id!==row.id) reasons.set(row.id,'older')
+      else if (!spec.states.includes(row.state)) reasons.set(row.id,'excluded')
+      else {
+        const counts=countsFor(rate,row.values)
+        if (counts.error) reasons.set(row.id,counts.error)
+        else {
+          reasons.set(row.id,'used')
+          a+=counts.a
+          b+=counts.b
+          used++
+        }
+      }
+    }
+    return {rate,used,reasons,a:used?String(a):null,b:used?String(b):null,value:used?scaledRate(rate,a,b):null}
+  })
+}
+
 export function viewPresentation(view: Definition['views'][number], object: ObjectType, edges: Definition['edges']):
-  {openUi?: string | null; captions?: Captions; timeline?:TimelinePoint[]; rates?:DisplayRate[]} {
+  {openUi?: string | null; captions?: Captions; timeline?:TimelinePoint[]; rates?:DisplayRate[]; latest?:Latest} {
   const source = view.openUi
   if (!source?.trimStart().startsWith('{')) return {openUi:source}
   function entries(value: unknown, keys: string[]): [string,unknown][] {
@@ -554,7 +606,7 @@ export function viewPresentation(view: Definition['views'][number], object: Obje
   try {
     if (source.length > 4096 || view.object !== object.key) throw Error()
     const envelope = JSON.parse(source)
-    entries(envelope,['layout','captions','timeline','rates'])
+    entries(envelope,['layout','captions','timeline','rates','latest'])
     if (typeof envelope.layout !== 'string' || !envelope.layout) throw Error()
     if ((envelope.timeline!==undefined || envelope.rates!==undefined) &&
         !/^root=Card\(/.test(envelope.layout.replace(/\s/g,''))) throw Error()
@@ -579,6 +631,25 @@ export function viewPresentation(view: Definition['views'][number], object: Obje
         return {label:name,scale,digits,numerator:visible(r.numerator,'text'),denominator:visible(r.denominator,'text')}
       })
     }
+    let latest:Latest|undefined
+    if (envelope.latest!==undefined) {
+      const l=envelope.latest
+      entries(l,['label','by','at','states','where'])
+      if (!rates || rates.some(r=>r.numerator.key===l.by || r.denominator.key===l.by)) throw Error()
+      function subset(list:unknown,known:string[]) {
+        if (!Array.isArray(list) || !list.length || list.length>32 || new Set(list).size!==list.length ||
+          !list.every(k=>known.includes(k))) throw Error()
+        return list as string[]
+      }
+      const where=new Map<string,string[]>()
+      for (const [k,allowed] of entries(l.where,view.columns)) {
+        const type=visible(k,'choice').fieldType
+        if (type.kind!=='choice') throw Error()
+        where.set(k,subset(allowed,type.options))
+      }
+      latest={label:label(l.label),by:visible(l.by,'text'),at:visible(l.at,'dateTime'),
+        states:subset(l.states,object.states.map(s=>s.key)),where}
+    }
     let timeline: TimelinePoint[] | undefined
     if (envelope.timeline!==undefined) {
       const points=envelope.timeline
@@ -602,7 +673,7 @@ export function viewPresentation(view: Definition['views'][number], object: Obje
       if (type?.kind !== 'choice') throw Error()
       options.set(key,labels(choices,type.options))
     }
-    return {openUi:envelope.layout,timeline,rates,captions:{
+    return {openUi:envelope.layout,timeline,rates,latest,captions:{
       states:labels(c.states,object.states.map(s=>s.key)),
       transitions:labels(c.transitions,object.transitions.map(s=>s.key)),
       edges:labels(c.edges,edges.filter(e=>e.from===object.key).map(e=>e.key)), options,

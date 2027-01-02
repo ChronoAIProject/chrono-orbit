@@ -1,5 +1,11 @@
 {
   "recordTimeline": "Timeline",
+  "totalLatest": "Latest entry by",
+  "totalEvidence": "Scope and reasons for each record",
+  "totalUsed": "Included",
+  "totalUnclear": "Ambiguous key or time",
+  "totalOutside": "Out of scope",
+  "totalOlder": "Superseded",
   "recordZeroBase": "Cannot divide by zero",
   "recordInvalidCount": "Invalid count",
   "recordNextTime": "Next up",

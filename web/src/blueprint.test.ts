@@ -5,7 +5,7 @@ import { workInputs, workRequest, workFlows, softwareStep, supportAction, regula
 import type { Field, Pending, Version, Workspace } from './blueprint/client.ts'
 import { sameHandoff } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
-import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers, transitionTargets, deliveryViews, unchangedRecord, viewPresentation, timelinePoints, displayRate, comparedSource } from './blueprint/client.ts'
+import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers, transitionTargets, deliveryViews, unchangedRecord, viewPresentation, timelinePoints, displayRate, comparedSource, latestRates } from './blueprint/client.ts'
 
 function timelineFixture(timeline: unknown) {
   const object = listView().object
@@ -95,6 +95,58 @@ test('scaled ratios bind only visible count columns and never evaluate code or o
     assert.deepEqual(result(bad,'8'),{error:'invalid'})
   }
   assert.deepEqual(displayRate({...rate,scale:100,digits:0},{ref:'1',name:'8'}),{value:'13'})
+})
+
+function summaryFixture(changes:Record<string,unknown>={}) {
+  const base=listView().object
+  const fields:Field[]=[...base.fields,
+    {key:'key',label:'Key',required:true,fieldType:{kind:'text'}},
+    {key:'logged',label:'Logged',required:true,fieldType:{kind:'dateTime'}},
+    {key:'team',label:'Team',required:true,fieldType:{kind:'choice',options:['a','b']}}]
+  const object={...base,fields,states:[{key:'new',terminal:false},{key:'old',terminal:true}]}
+  const columns=['ref','name','key','logged','team']
+  const layout='root=Card(['+columns.map(k=>'Paragraph("'+k+'")').join(',')+'])'
+  const rates=[{label:'Share',numerator:'ref',denominator:'name',scale:100,digits:2}]
+  const latest={label:'New entries',by:'key',at:'logged',states:['new'],where:{team:['a']},...changes}
+  return viewPresentation({key:'test',object:base.key,columns,countByState:false,
+    openUi:JSON.stringify({layout,captions:{},rates,latest})},object,[])
+}
+
+test('latest totals only bind visible, distinct keys, times, states and option values',()=>{
+  assert.equal(summaryFixture().latest?.by.key,'key')
+  for (const patch of [{by:'private'},{by:'ref'},{by:'team'},{at:'ref'},{by:'name'},
+    {states:[]},{states:['new','new']},{states:['other']},{where:{team:['unknown']}},
+    {where:{team:[]}},{where:{key:['a']}},{where:{private:['a']}},{compute:'x()'}]) {
+    assert.deepEqual(summaryFixture(patch),{openUi:''})
+  }
+})
+
+const countRow=(id:string,key:string,ref?:string,name?:string,logged='2027-01-01T00:00:00Z',state='new',team='a')=>
+  ({id,state,values:{key,ref,name,logged,team}})
+
+test('latest totals weight counts once, independent of order, without reviving an older usable value',()=>{
+  const {latest,rates}=summaryFixture()
+  const rows=[countRow('1','x','2','2'),countRow('2','x','1','2','2027-01-01T01:00:00Z'),
+    countRow('3','y','0','98'),countRow('4','z','3','4'),countRow('5','z',undefined,'4','2027-01-02T00:00:00Z'),
+    countRow('6','u','7','8',undefined,'old'),countRow('7','other','3','3',undefined,'new','b')]
+  for(const input of [rows,[...rows].reverse()]){
+    const [result]=latestRates(latest!,rates!,input)!
+    assert.deepEqual([result.value,result.a,result.b,result.used],['1.00','1','100',2])
+    assert.deepEqual(Object.fromEntries(result.reasons),{'1':'older','2':'used','3':'used','4':'older','5':'missing','6':'excluded','7':'excluded'})
+  }
+  assert.equal(latestRates(latest!,rates!,[rows[0],rows[0]]),null)
+  const big='999999999999999999'
+  assert.equal(latestRates(latest!,rates!,[countRow('1','x',big,'2'),countRow('2','y',big,'3')])![0].value,'39999999999999999960.00')
+})
+
+test('unorderable, tied and absent readings cannot supply a denominator',()=>{
+  const {latest,rates}=summaryFixture()
+  const rows=[countRow('1','x','3','4'),countRow('2','x','3','4','2027-01-01T08:00:00+08:00'),
+    countRow('3','y','2','2'),countRow('4','y','2','3','bad'),countRow('5','z','1','0'),
+    countRow('6','p','1.0','2'),countRow('7','','1','1'),countRow('8','q')]
+  const [result]=latestRates(latest!,rates!,rows)!
+  assert.deepEqual([result.value,result.a,result.b,result.used],[null,null,null,0])
+  assert.deepEqual([...result.reasons.values()],['ambiguous','ambiguous','ambiguous','ambiguous','zero','invalid','ambiguous','missing'])
 })
 
 function listView() {

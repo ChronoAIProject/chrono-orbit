@@ -490,6 +490,15 @@
 .desk-rates strong,.desk-rates dd span { display:block; margin:6px 0; font-size:16px; }
 .desk-rates strong { color:var(--text-accent); font-size:25px; font-variant-numeric:tabular-nums; }
 .desk-rates small { font-size:13px; }
+.desk-total { border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:16px; overflow-wrap:anywhere; }
+.desk-total h3,.desk-coverage { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:0 0 6px; }
+.desk-total h3 svg { color:var(--accent); }
+.desk-total :is(small,time),.desk-coverage { color:var(--muted); font-size:13px; }
+.desk-coverage { margin:10px 0 0; }
+.desk-coverage meter { max-width:100%; height:12px; }
+.desk-total summary { cursor:pointer; font-size:14px; font-weight:550; }
+.desk-total-row { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); align-items:center; gap:8px; font-size:13px; padding:10px 0; border-top:1px solid var(--line); margin-top:10px; }
+.desk-total-row button { text-align:start; white-space:normal; min-width:0; }
 .desk-timeline li {
   position:relative; padding:14px; border-radius:10px; background:#f5f6fa;
   border:1px solid var(--line); border-top:3px solid #b1b7c9; min-width:0;

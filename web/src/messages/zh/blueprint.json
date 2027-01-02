@@ -1,5 +1,11 @@
 {
   "recordTimeline": "按时间排列",
+  "totalLatest": "按此列取最新值",
+  "totalEvidence": "查看统计范围和每条取舍",
+  "totalUsed": "计入",
+  "totalUnclear": "编号或时间无法唯一确定",
+  "totalOutside": "不在统计范围",
+  "totalOlder": "已有较新记录",
   "recordZeroBase": "分母为零，无法计算",
   "recordInvalidCount": "计数格式无效",
   "recordNextTime": "下一个时间点",
