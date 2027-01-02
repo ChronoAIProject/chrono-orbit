@@ -408,6 +408,13 @@
 .desk-lists .desk-row-picks > .desk-list-sources { grid-column:1/-1; min-width:0; text-align:left; }
 .desk-list-sources small { display:block; margin-top:6px; line-height:1.5; }
 .desk-list-sources button { max-width:100%; overflow-wrap:anywhere; white-space:normal; }
+.desk-save-key,.desk-restore { margin:8px 0; padding:8px 12px; background:var(--wash); border-radius:7px; overflow-wrap:anywhere; }
+.desk-save-key summary,.desk-restore summary { cursor:pointer; color:var(--text-accent); }
+.desk-restore form { display:flex; align-items:end; flex-wrap:wrap; gap:10px; padding-top:10px; }
+.desk-restore form :is(small,p) { width:100%; font-size:13px; }
+.desk-restore form label { flex:1 1 250px; min-width:0; }
+.desk-restore form input { display:block; margin-top:4px; width:100%; padding:9px; border:1px solid var(--line); border-radius:7px; font:inherit; }
+.desk-restore form p { color:#8c4615; margin:0; }
 .desk-list-origin { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
 .desk-list-origin strong { border:1px solid var(--line); border-radius:5px; padding:3px 7px; background:var(--bg); overflow-wrap:anywhere; }
 .bp-studio .desk-lists .desk-row-picks button:not(.primary-button) { padding:10px; }

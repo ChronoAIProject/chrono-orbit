@@ -10,7 +10,7 @@ import { recordList, compareLists, linkedLists, studioViews, studioRecords, tran
 import { pairedResults } from './blueprint/pairing.ts'
 import { eventWindows } from './blueprint/windows.ts'
 import { referenceGroups, recentRecords } from './blueprint/client.ts'
-import { memberOptions, addMembers, recordInput as createInput } from './blueprint/client.ts'
+import { memberOptions, addMembers, recordInput as createInput, listAtReceipt } from './blueprint/client.ts'
 
 function windowFixture(changes:Record<string,unknown>={}) {
   const field=(key:string,options?:string[]):Field=>({key,label:key,required:false,fieldType:options?
@@ -969,6 +969,65 @@ test('pausing a source or a member invalidates the same saved list in both direc
     assert.equal(reopen(data).groups[0].key,before.key)
     data.instances[3].record.links[0].target='c'
     assert.notEqual(reopen(data).groups[0].key,before.key)
+  }
+})
+
+test('a scoped creation receipt restores original states from the same immutable publication after reloading',()=>{
+  const fixture=memberFixture()
+  fixture.revision=13
+  fixture.templates.jobs=[]
+  const model=fixture.versions[0].definition.objects[0]
+  model.initial='new'
+  model.states.push({key:'review',terminal:false},{key:'done',terminal:true})
+  model.transitions=[
+    {key:'inspect',from:'new',to:'review',when:{kind:'always'}},
+    {key:'accept',from:'review',to:'done',when:{kind:'always'}},
+  ]
+  const a=fixture.instances[0]
+  a.history=[{state:'review',transition:'inspect',author:'reader',revision:6},
+    {state:'done',transition:'accept',author:'reader',revision:11}]
+  a.state=fixture.views[0].rows[0].state='done'
+  const key=reopen(fixture).groups[0].key
+  const restore=(data:Workspace,revision=7,version=2,instance='set')=>{
+    const views=studioViews(data,'reader')
+    return listAtReceipt(data,studioRecords(data,views),views[0],'owner','',key,{revision,version,instance})
+  }
+  const previous=restore(JSON.parse(JSON.stringify(fixture)))!
+  const live=recordList(reopen(fixture).view,'owner','',new Set(['a','b']))!
+  assert.equal(previous.rows.get('a')?.state,'review')
+  assert.equal(restore(fixture,4)?.rows.get('a')?.state,'new')
+  assert.equal(restore(fixture,12)?.rows.get('a')?.state,'done')
+  const upgraded=structuredClone(fixture)
+  upgraded.versions[0].source='upgrade'
+  upgraded.versions[0].parent=1
+  const original=structuredClone(upgraded.instances[0])
+  original.version=1
+  original.history=[{state:'old',transition:'previous',author:'reader',revision:1}]
+  upgraded.instances[0].history.unshift(...original.history)
+  upgraded.templates.jobs=[{id:1,phase:'finished',publication:2,closed:3,before:[original],
+    plan:{choices:[{id:'a',disposition:'map',state:'new'}]}} as Workspace['templates']['jobs'][number]]
+  assert.equal(restore(upgraded)?.rows.get('a')?.state,'review')
+  upgraded.templates.jobs[0].before[0].history[0]={...original.history[0],state:'changed'}
+  assert.equal(restore(upgraded),null)
+  assert.deepEqual(compareLists(previous,live)?.map(v=>v.kind),['changed','same'])
+  assert.ok(!JSON.stringify([...previous.rows]).includes('never show'))
+  for(const invalid of [restore(fixture,7,1),restore(fixture,7,2,'a'),restore(fixture,14),
+    restore(fixture,2),restore(fixture,11),restore(fixture,7.5)]) assert.equal(invalid,null)
+  for(const alter of [
+    (d:Workspace)=>d.instances[3].history.push({revision:7,state:'new',transition:'advance',author:'reader'}),
+    (d:Workspace)=>d.views[0].rows[0].values.name='mutated',
+    (d:Workspace)=>d.instances[3].record.links[0].target='c',
+    (d:Workspace)=>d.instances[0].history.reverse(),
+    (d:Workspace)=>d.instances[0].history[1].transition='unknown',
+    (d:Workspace)=>d.instances[0].history[1].state='review',
+    (d:Workspace)=>d.instances[0].history.splice(0),
+    (d:Workspace)=>d.templates.paused.push('b'),
+    (d:Workspace)=>d.templates.jobs=[{publication:2,phase:'active'} as Workspace['templates']['jobs'][number]],
+    (d:Workspace)=>d.templates.jobs=[{publication:2,phase:'finished',closed:9,before:[]} as Workspace['templates']['jobs'][number]],
+  ]) {
+    const copy=structuredClone(fixture)
+    alter(copy)
+    assert.equal(restore(copy),null)
   }
 })
 

@@ -16,7 +16,7 @@ import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, A
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
 import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord, timelinePoints, displayRate, comparedSource, latestRates } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field, ListRow } from './client'
-import { sameHandoff, matrixRows, referenceGroups, recentRecords } from './client'
+import { sameHandoff, matrixRows, referenceGroups, recentRecords, listAtReceipt, type Receipt } from './client'
 import { pairedResults } from './pairing'
 import { eventWindows } from './windows'
 
@@ -290,15 +290,46 @@ type ListSources = {
   contexts?: ReturnType<typeof studioRecords>
   openSource: (key:string,id:string)=>void
   requested?:string
+  data:Workspace
+  listReceipt:(key:string)=>Promise<Receipt|null>
 }
 
-function ListComparison({view, owner, revision, t, locate, label, contexts, openSource,requested}: ListSources & {
+function RestoreList({t,restore}: {t:Labels;restore:(key:string)=>Promise<(()=>void)|null>}) {
+  const [busy,wait]=useState(false)
+  const [failed,warn]=useState(false)
+  const form=useRef<HTMLFormElement>(null)
+  return <details className="desk-restore">
+    <summary><HistoryIcon size={15}/>{t.listRestore}<ChevronDown size={14}/></summary>
+    <form ref={form} autoComplete="off" onSubmit={async event=>{
+      event.preventDefault()
+      if (busy) return
+      const input=event.currentTarget.querySelector('input')!
+      const key=input.value.trim()
+      input.value=''
+      if (!/^[A-Za-z0-9_-]{1,100}$/.test(key)) {warn(true);return}
+      wait(true)
+      warn(false)
+      const apply=await restore(key)
+      if (!form.current?.isConnected) return
+      wait(false)
+      if (apply) apply()
+      else warn(true)
+    }}>
+      <small>{t.listRestoreHint}</small>
+      <label>{t.listKey}<input type="text" required disabled={busy} autoCapitalize="none" spellCheck={false}/></label>
+      <button type="submit" disabled={busy}>{busy?t.loading:t.lookup}</button>
+      {failed && <p role="alert">{t.listRestoreFailed}</p>}
+    </form>
+  </details>
+}
+
+function ListComparison({view, owner, revision, t, locate, label, contexts, openSource,requested,listReceipt,data}: ListSources & {
   view: StudioView; owner: string; revision: number; t: Labels
   locate: (id: string) => void; label: (row: StudioView['rows'][number]) => string
 }) {
   const [match, setMatch] = useState('')
   const [selection, choose] = useState<Set<string> | string | undefined>(requested)
-  const [base, pin] = useState<{list: NonNullable<ReturnType<typeof recordList>>; at: string; revision: number; source?:string}>()
+  const [base, pin] = useState<{list: NonNullable<ReturnType<typeof recordList>>; at?: string; revision: number; source?:string}>()
   const [filter, show] = useState('')
   const groups = useMemo(()=>contexts ? linkedLists(contexts,view) : [],[contexts,view])
   const linked = typeof selection==='string' ? selection : undefined
@@ -356,6 +387,14 @@ function ListComparison({view, owner, revision, t, locate, label, contexts, open
           }}><Layers3 size={15}/>{t.deskPinList} · {active.size}</button>}
       </div>
     </div>
+    {!base && current && contexts && source && <RestoreList key={JSON.stringify([owner,revision,source.key,match])}
+      t={t} restore={async key=>{
+        const receipt=await listReceipt(key)
+        if (!receipt) return null
+        const list=listAtReceipt(data,contexts,view,owner,match,source.key,receipt)
+        if (!list) return null
+        return ()=>pin({list:structuredClone(list),revision:receipt.revision,source:source.key})
+      }}/>}
     <details className="desk-list-select">
       <summary><ListChecks size={15}/>{t.deskSelection} · {active.size} / {records.length}<ChevronDown size={14}/></summary>
       <div className="desk-row-count">
@@ -376,7 +415,8 @@ function ListComparison({view, owner, revision, t, locate, label, contexts, open
     {base && current && !changes && <p role="alert" className="bp-problems">{t.deskListMismatch}</p>}
     {base && changes && <>
       <div className="desk-list-total" role="status">
-        <div>{t.deskPinned} <strong>{base.list.rows.size}</strong><small>#{base.revision} · <time dateTime={base.at}>{new Date(base.at).toLocaleString()}</time></small></div>
+        <div>{base.at ? t.deskPinned : t.listRecorded} <strong>{base.list.rows.size}</strong><small>#{base.revision}
+          {base.at && <> · <time dateTime={base.at}>{new Date(base.at).toLocaleString()}</time></>}</small></div>
         <ArrowRight size={18}/>
         <div>{t.deskCurrentList} <strong>{active.size}</strong><small>#{revision}</small></div>
       </div>
@@ -413,7 +453,7 @@ function ListComparison({view, owner, revision, t, locate, label, contexts, open
   </section>
 }
 
-function RecordComparison({view, t, initial, locate, company, subject, revision, refreshing, contexts, openSource,requested}: ListSources & {
+function RecordComparison({view, t, initial, locate, company, subject, revision, refreshing, contexts, openSource,requested,listReceipt,data}: ListSources & {
   view: StudioView; t: Labels; initial: string; locate: (id: string) => void
   company?: CompanyDetail | null; subject: string; revision: number; refreshing?: boolean
 }) {
@@ -476,7 +516,7 @@ function RecordComparison({view, t, initial, locate, company, subject, revision,
     </div>
     {list && (company===undefined || owner===list) && <div hidden={refreshing || owner!==list}>
       <ListComparison view={view} t={t} owner={list} revision={revision} locate={locate} label={label}
-        contexts={contexts} openSource={openSource} requested={initialGroup}/>
+        contexts={contexts} openSource={openSource} requested={initialGroup} listReceipt={listReceipt} data={data}/>
     </div>}
     {pair.length > 0 && <section className="desk-compare-rows">
       <div className="desk-row-picks">
@@ -1478,7 +1518,8 @@ function TeamMap({ chart, company, node, select, chartCopy, t, accessFailed, rol
   </>
 }
 
-export function StudioPanel({data, company, queue, changeCompany, settings, refresh, refreshing, recordsUnavailable, accessFailed, initialSection, initialView, initialHash, subject, published, companyHref, locked, t, write, navigate, recordForm, chart, chartCopy}:
+export function StudioPanel({data, company, queue, changeCompany, settings, refresh, refreshing, recordsUnavailable, accessFailed, initialSection, initialView, initialHash, subject, published, companyHref, locked, t, write, navigate, recordForm, chart, chartCopy,listReceipt}:
+  Pick<ListSources,'listReceipt'> &
   Props & {changeCompany?: string; settings?: React.ReactNode; refresh?: () => void; refreshing?: boolean; recordsUnavailable?: boolean; initialSection?: string | null; accessFailed?: (error: unknown) => void; initialView?: string; initialHash?: string; company?: CompanyDetail | null; queue?: Queue | null; chart: ChartView | null | undefined; chartCopy: Record<string, string>; recordForm: (view: StudioView, contexts?: ReturnType<typeof studioRecords>) => React.ReactNode}) {
   const [selection, setSelection] = useState<{key:string; hash:string; group?:string}>({key: initialView ?? '', hash: initialHash ?? ''})
   const [stateFilter, setStateFilter] = useState('')
@@ -2264,7 +2305,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
           </button>)}
         </div>}
         {!home && <RecordComparison key={JSON.stringify([view.version,subject,view.key,selection.group])}
-          requested={selection.group}
+          requested={selection.group} listReceipt={listReceipt} data={data}
           company={company===undefined ? undefined : allowed ? company : null} subject={subject} revision={data.revision} refreshing={refreshing}
           contexts={contexts} openSource={(key,id)=>select(key,'#'+recordId(view,id))}
           view={view} t={t} initial={view.rows.find(r=>located(view,r.id))?.id ?? ''}

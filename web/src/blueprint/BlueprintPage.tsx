@@ -185,7 +185,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   const [preview, setPreview] = useState<Preview>()
   const [busy, setBusy] = useState(false)
   const [problems, setProblems] = useState<Problem[]>([])
-  const [receipt, setReceipt] = useState<Receipt>()
+  const [receipt, setReceipt] = useState<Receipt & {listKey?:string}>()
   const [pending, setPending] = useState<Pending>()
   const [tab, setTab] = useState<'studioTitle' | 'model' | 'planner' | 'records' | 'simulate' | 'workflow' | 'work' | 'upgrades'>(new URLSearchParams(location.search).get('studio') === '1' ? 'studioTitle' : 'model')
   const [waiting, setWaiting] = useState<number>()
@@ -334,7 +334,10 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       setPending(op ?? pending)
       const result = op ? await session.commit(op) : await session.reconcile(key)
       committed = true
-      setReceipt(result)
+      const change=(op ?? pending)?.body.change
+      const group=change?.kind==='create' && change.record.links.some(link=>
+        published?.definition.edges.some(edge=>edge.key===link.edge && edge.maxTargets>1))
+      setReceipt(group ? {...result,listKey:key} : result)
       try { sessionStorage.removeItem(pendingKey) } catch { /* The receipt is already confirmed. */ }
       setUnresolved(null)
       setPending(undefined)
@@ -432,6 +435,9 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       <button disabled={busy || !!waiting} onClick={()=>setRetry(n=>n+1)}><RotateCw size={15}/>{t.deskRefresh}</button>
     </div>}
     {receipt && <p role="status">{t.committed} #{receipt.revision} {receipt.instance}</p>}
+    {receipt?.listKey && <details className="desk-save-key">
+      <summary>{t.listKey}</summary><p>{t.listKeep}</p><code>{receipt.listKey}</code>
+    </details>}
     {unresolved && <div className="bp-toolbar" role="status">
       <span>{t.unresolved} <code>{unresolved}</code></span>
       <button disabled={busy} onClick={() => void submit(undefined, unresolved)}>{t.lookup}</button>
@@ -449,6 +455,19 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
       <Suspense fallback={<p role="status">{t.loading}</p>}>
       {studioActive &&
         <StudioPanel key={published?.revision ?? 'none'} data={data} subject={subject} published={published}
+          listReceipt={async key=>{
+            const session=client.current
+            if (!session || locked) return null
+            try {
+              const receipt=await session.reconcile(key)
+              const fresh=await session.load()
+              return client.current===session && fresh.revision===data.revision &&
+                fresh.published===data.published ? receipt : null
+            } catch (error) {
+              if (client.current===session) readFailed(error)
+              return null
+            }
+          }}
           locked={locked} t={t} write={write} navigate={setTab}
           settings={<>{toolbar}{tabs}</>} changeCompany={pageHref(locale, 'blueprint') + '?studio=1'}
           refresh={() => setRetry(n => n + 1)} refreshing={busy || !!waiting}

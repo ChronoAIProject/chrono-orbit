@@ -1285,6 +1285,64 @@ export function recordList(view: StudioView, owner: string, match: string, selec
   return {scope:JSON.stringify([owner,view.version,view.key,view.object.key,view.columns.map(f => f.key),match]),rows}
 }
 
+// Only use a receipt returned by the signed-in owner's scoped lookup. Within
+// a publication Create fixes the values and links. Advance appends a step
+// without changing them. Do not carry a baseline across a migration.
+export function listAtReceipt(data:Workspace, records:ReturnType<typeof studioRecords>, view:StudioView,
+    owner:string, match:string, key:string, receipt:Receipt):RecordList|null {
+  const {revision,version,instance}=receipt
+  if (!instance || version!==data.published || view.version!==version ||
+      !Number.isSafeInteger(data.revision) || !Number.isSafeInteger(revision) ||
+      revision<=version || revision>data.revision) return null
+  const group=linkedLists(records,view).find(g=>g.key===key && g.id===instance)
+  if (!group?.ids?.length || data.workflows.runs.some(r=>r.id===instance)) return null
+  const source=[...records.keys()].find(v=>v.key===group.view)
+  const parent=source && records.get(source)?.get(instance)?.instance
+  if (!parent || !Array.isArray(parent.history) ||
+    parent.history.some(h=>!Number.isSafeInteger(h.revision) || h.revision<=revision || h.revision>data.revision)) return null
+  const publication=data.versions.find(v=>v.revision===version)
+  const jobs=data.templates.jobs.filter(j=>j.publication===version)
+  if (!publication || publication.source==='rollback' || jobs.length!==(publication.source==='upgrade'?1:0)) return null
+  const job=jobs[0]
+  if (job && (job.phase!=='finished' || !job.closed || !Number.isSafeInteger(job.closed) ||
+      !(version<job.closed && job.closed<revision) || job.id!==publication.draft || job.id!==publication.parent ||
+      !Array.isArray(job.before) || job.before.some(i=>i.id===instance))) return null
+  const list=recordList(view,owner,match,new Set(group.ids))
+  if (!list) return null
+  const seen=new Set<number>([revision])
+  for (const row of list.rows.values()) {
+    const member=records.get(view)?.get(row.id)?.instance
+    if (!member || !Array.isArray(member.history)) return null
+    let state=view.object.initial, last=version, history=member.history
+    const prior=job?.before.filter(i=>i.id===row.id)
+    if (prior?.length) {
+      if (prior.length!==1 || !Array.isArray(prior[0].history) || !Array.isArray(job.plan?.choices)) return null
+      const mapped=job.plan.choices.filter(c=>c.id===row.id)
+      if (mapped.length!==1 || mapped[0].disposition!=='map' || !mapped[0].state) return null
+      const initial=prior[0].history
+      if (changedPaths(initial,history.slice(0,initial.length)).length) return null
+      history=history.slice(initial.length)
+      state=mapped[0].state
+      last=job.closed!
+    }
+    if (!view.object.states.some(s=>s.key===state)) return null
+    let saved=state
+    for (const step of history) {
+      if (!Number.isSafeInteger(step.revision) || step.revision<=last || step.revision>data.revision ||
+          seen.has(step.revision)) return null
+      const edges=view.object.transitions.filter(t=>t.key===step.transition)
+      if (edges.length!==1 || edges[0].from!==state || edges[0].to!==step.state) return null
+      seen.add(step.revision)
+      last=step.revision
+      state=step.state
+      if (last<revision) saved=state
+    }
+    if (state!==row.state) return null
+    row.state=saved
+  }
+  return list
+}
+
 // After checking the comparison's scope, locate a snapshot by immutable ID
 // across the whole view. Its business key may now belong to a different row.
 export function comparedSource(snapshot:ListRow, inventory:RecordList|null) {
