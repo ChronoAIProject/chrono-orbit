@@ -898,7 +898,7 @@ export function approvedWork(run: FlowRun) {
       Number.isSafeInteger(a.fence) && a.fence>0 && citesInput(work.request,a.source)) return a
 }
 
-type ListRow = { id: string; state: string; values: Record<string, unknown> }
+export type ListRow = { id: string; state: string; values: Record<string, unknown> }
 type RecordList = { scope: string; rows: Map<string, ListRow> }
 
 // Project before taking a copy. A visible label, row position or total is never an identity.
@@ -919,6 +919,13 @@ export function recordList(view: StudioView, owner: string, match: string, selec
   }
   if (selected && rows.size !== selected.size) return null
   return {scope:JSON.stringify([owner,view.version,view.key,view.object.key,view.columns.map(f => f.key),match]),rows}
+}
+
+// After checking the comparison's scope, locate a snapshot by immutable ID
+// across the whole view. Its business key may now belong to a different row.
+export function comparedSource(snapshot:ListRow, inventory:RecordList|null) {
+  const live=inventory?.rows.get(snapshot.id)
+  return !!live && live.id===snapshot.id && live.state===snapshot.state && !changedPaths(snapshot.values,live.values).length
 }
 
 export function compareLists(first: RecordList, second: RecordList) {

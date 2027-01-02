@@ -4,7 +4,7 @@ import { workInputs, workRequest, workFlows, softwareStep, supportAction, regula
 
 import type { Field, Pending, Version, Workspace } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
-import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers, transitionTargets, deliveryViews, unchangedRecord, viewPresentation, timelinePoints, displayRate } from './blueprint/client.ts'
+import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers, transitionTargets, deliveryViews, unchangedRecord, viewPresentation, timelinePoints, displayRate, comparedSource } from './blueprint/client.ts'
 
 function timelineFixture(timeline: unknown) {
   const object = listView().object
@@ -121,6 +121,28 @@ test('compare list membership and projected values independently of row order or
   assert.equal(diff.find(i=>i.key==='a')!.before?.values.name, 'Name a')
   assert.equal(diff.find(i=>i.key==='a')!.after?.values.name, 'revised')
   assert.equal(compareLists(original,recordList(view,'company','ref',new Set())!)?.filter(i=>i.kind==='removed').length,2)
+})
+
+test('open the pinned source only while its exact projected row remains independently visible',()=>{
+  const view=listView()
+  const original=structuredClone(recordList(view,'company','ref',new Set(['a'])))!
+  const before=original.rows.get('a')!
+  const match=()=>comparedSource(before,recordList(view,'company',''))
+  assert.equal(match(),true)
+  view.rows[0].values.private='unseen'
+  assert.equal(match(),true)
+  view.rows[0].values.name='changed'
+  assert.equal(match(),false)
+  view.rows[0].values.name='Name a'
+  view.rows[0].state='inactive'
+  assert.equal(match(),false)
+  view.rows[0].state='new'
+  view.rows[0].id='another'
+  assert.equal(match(),false)
+  view.rows[0].id=view.rows[1].id='a'
+  assert.equal(match(),false)
+  view.rows.splice(0,2)
+  assert.equal(match(),false)
 })
 
 test('comparison never chooses a different scope, missing reference, duplicate or delivery', () => {

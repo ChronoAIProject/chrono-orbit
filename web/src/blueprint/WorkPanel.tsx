@@ -14,8 +14,8 @@ import type { Delivery, Queue } from '../dispatch'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, ArrowRight, ArrowUpRight, Layers3, Route, Inbox, Users, Clock3, Settings2, Send, Building2, SlidersHorizontal, Undo2, ClipboardCheck, CircleX, Play, Timer, Hourglass,
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
-import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord, timelinePoints, displayRate } from './client'
-import type { Change, Version, Workspace, StudioView, FlowRun, Field } from './client'
+import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord, timelinePoints, displayRate, comparedSource } from './client'
+import type { Change, Version, Workspace, StudioView, FlowRun, Field, ListRow } from './client'
 
 type Props = {
   data: Workspace; subject: string; published?: Version; companyHref: string
@@ -306,6 +306,12 @@ function ListComparison({view, owner, revision, t, locate, label, contexts, open
   const active = selected ?? new Set(records.map(r => r.id))
   const current = missing ? null : recordList(view,owner,match,selected)
   const changes = base && current && compareLists(base.list,current)
+  const inventory = useMemo(()=>base ? recordList(view,owner,'') : null,[view,owner,base])
+  function sourceButton(side:string, row:ListRow) {
+    return contexts?.get(view)?.has(row.id) && comparedSource(row,inventory)
+      ? <button type="button" onClick={()=>locate(row.id)}>{side} · {row.id}<ArrowUpRight size={14}/></button>
+      : <span>{side} · {row.id}</span>
+  }
   const stateName = (state:string) => view.captions?.states.get(state) ?? state
   const labels = {added:t.deskAdded,removed:t.deskRemoved,changed:t.deskEdited,same:t.deskEqual}
   const visible = changes?.filter(item => filter ? item.kind === filter : item.kind !== 'same')
@@ -385,9 +391,9 @@ function ListComparison({view, owner, revision, t, locate, label, contexts, open
           {before && after && before.state !== after.state && <strong> · {stateName(before.state)} → {stateName(after.state)}</strong>}
         </span><ChevronDown size={15}/></summary>
         <div className="desk-row-count">
-          {before && <span>{t.deskPinned} · {before.id}</span>}
+          {before && before.id!==after?.id && sourceButton(t.deskBaselineSource,before)}
           {before && after && before.id!==after.id && <strong>{t.deskReplaced}</strong>}
-          {after && <button type="button" onClick={()=>locate(after.id)}>{t.deskSource} · {after.id}<ArrowUpRight size={14}/></button>}
+          {after && sourceButton(t.deskSource,after)}
         </div>
         {before && after
           ? <FieldComparison differences={[
