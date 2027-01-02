@@ -1,0 +1,376 @@
+{
+  "format": "orbit.work/1",
+  "definition": {
+    "roles": [
+      "p1"
+    ],
+    "objects": [
+      {
+        "key": "engagement",
+        "label": "咨询委托",
+        "fields": [
+          {
+            "key": "question",
+            "label": "委托方希望解决的问题",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "observations",
+            "label": "已有观察及来源",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "constraints",
+            "label": "资源和权限限制",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "objective",
+            "label": "希望验证的效果",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "private_note",
+            "label": "委托方内部备注（本次不提供）",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          }
+        ],
+        "initial": "ready",
+        "states": [
+          {
+            "key": "ready",
+            "terminal": true
+          }
+        ],
+        "transitions": []
+      },
+      {
+        "key": "assessment",
+        "label": "问题诊断",
+        "fields": [
+          {
+            "key": "scope",
+            "label": "委托目标与约束",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "hypotheses",
+            "label": "待验证的原因及备选解释",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "evidence",
+            "label": "支持或冲突的材料与来源",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "unknowns",
+            "label": "缺失信息与验证方法",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          }
+        ],
+        "initial": "ready",
+        "states": [
+          {
+            "key": "ready",
+            "terminal": true
+          }
+        ],
+        "transitions": []
+      },
+      {
+        "key": "memo",
+        "label": "内部咨询备忘",
+        "fields": [
+          {
+            "key": "options",
+            "label": "可比较的方案或补证路径",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "tradeoffs",
+            "label": "取舍、依据与前提",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "experiment",
+            "label": "可逆的验证步骤",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "risks",
+            "label": "风险与尚不能得出的结论",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          }
+        ],
+        "initial": "ready",
+        "states": [
+          {
+            "key": "ready",
+            "terminal": true
+          }
+        ],
+        "transitions": []
+      }
+    ],
+    "edges": [],
+    "views": [
+      {
+        "key": "case_brief",
+        "object": "engagement",
+        "columns": [
+          "question",
+          "observations",
+          "constraints",
+          "objective"
+        ],
+        "countByState": false,
+        "openUi": "root = Card([Heading(\"question\"), Badge(\"objective\"), Paragraph(\"constraints\"), Paragraph(\"observations\")])"
+      },
+      {
+        "key": "assessment_handoff",
+        "object": "assessment",
+        "columns": [
+          "scope",
+          "hypotheses",
+          "evidence",
+          "unknowns"
+        ],
+        "countByState": false,
+        "openUi": "root = Card([Paragraph(\"scope\"), Paragraph(\"hypotheses\"), Paragraph(\"evidence\"), Paragraph(\"unknowns\")])"
+      },
+      {
+        "key": "memo_review",
+        "object": "memo",
+        "columns": [
+          "options",
+          "tradeoffs",
+          "experiment",
+          "risks"
+        ],
+        "countByState": false,
+        "openUi": "root = Card([Paragraph(\"options\"), Paragraph(\"tradeoffs\"), Paragraph(\"experiment\"), Paragraph(\"risks\")])"
+      }
+    ],
+    "handoffs": [
+      {
+        "label": "分析委托问题",
+        "workflow": "frame_question",
+        "role": "p1",
+        "view": "case_brief",
+        "fields": [
+          "question",
+          "observations",
+          "constraints",
+          "objective"
+        ],
+        "output": "assessment",
+        "skill": "diagnosis",
+        "skillVersion": "v1"
+      },
+      {
+        "label": "比较咨询方案",
+        "workflow": "compare_options",
+        "fromWorkflow": "frame_question",
+        "role": "p1",
+        "view": "assessment_handoff",
+        "fields": [
+          "scope",
+          "hypotheses",
+          "evidence",
+          "unknowns"
+        ],
+        "output": "memo",
+        "skill": "option_analysis",
+        "skillVersion": "v1"
+      }
+    ]
+  },
+  "workflows": [
+    {
+      "key": "frame_question",
+      "entry": "begin",
+      "fields": [],
+      "triggers": [
+        "manual"
+      ],
+      "limits": {
+        "depth": 1,
+        "starts": 1,
+        "budgetMinor": 1
+      },
+      "nodes": [
+        {
+          "key": "begin",
+          "costMinor": 0,
+          "action": {
+            "kind": "guild",
+            "role": "p1",
+            "goal": "依据委托问题与现场观察，梳理范围、可能原因和需要补证的事实。",
+            "acceptance": "保留目标、限制、出处与相反证据。区分已知和假设，说明如何验证。",
+            "parent": null,
+            "blockers": [],
+            "seconds": 3600,
+            "completed": "done",
+            "failed": "failure",
+            "rejected": "declined",
+            "canceled": "closed",
+            "timeout": "late"
+          }
+        },
+        {
+          "key": "done",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": true
+          }
+        },
+        {
+          "key": "failure",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": false
+          }
+        },
+        {
+          "key": "declined",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": false
+          }
+        },
+        {
+          "key": "closed",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": false
+          }
+        },
+        {
+          "key": "late",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": false
+          }
+        }
+      ]
+    },
+    {
+      "key": "compare_options",
+      "entry": "begin",
+      "fields": [],
+      "triggers": [
+        "manual"
+      ],
+      "limits": {
+        "depth": 1,
+        "starts": 1,
+        "budgetMinor": 1
+      },
+      "nodes": [
+        {
+          "key": "begin",
+          "costMinor": 0,
+          "action": {
+            "kind": "guild",
+            "role": "p1",
+            "goal": "根据诊断比较应对方案，整理可逆的验证步骤，形成内部咨询备忘。",
+            "acceptance": "让取舍可追溯至诊断，并说明不确定处。证据不足时列出补证路径，不代委托方执行。",
+            "parent": null,
+            "blockers": [],
+            "seconds": 3600,
+            "completed": "done",
+            "failed": "failure",
+            "rejected": "declined",
+            "canceled": "closed",
+            "timeout": "late"
+          }
+        },
+        {
+          "key": "done",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": true
+          }
+        },
+        {
+          "key": "failure",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": false
+          }
+        },
+        {
+          "key": "declined",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": false
+          }
+        },
+        {
+          "key": "closed",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": false
+          }
+        },
+        {
+          "key": "late",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}
