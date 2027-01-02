@@ -1371,7 +1371,7 @@ test('source markers are restricted to current visible choice columns and their 
   assert.deepEqual(reopen(data).groups[0].markers,['Range · Limited'])
 })
 
-import { newWorkflow, portableWork, previewWork } from './blueprint/client.ts'
+import { inspectWork, newWorkflow, portableWork, previewWork } from './blueprint/client.ts'
 
 function packageSource() {
   const {object} = listView()
@@ -1471,6 +1471,66 @@ test('missing, foreign, cyclic and malformed graphs never become a valid package
     Object.assign(data.workflows.versions[0].graph.nodes[0].action,change)
     assert.equal(portableWork(data),null)
   }
+})
+
+test('a package cannot choose between two current definitions or two latest publications of one workflow',()=>{
+  const data=packageSource()
+  const current=data.workflows.versions[0]
+  data.workflows.versions.push(structuredClone(current))
+  assert.equal(portableWork(data),null)
+  assert.equal(workFlows(data.workflows.versions).length,0)
+  data.workflows.versions.unshift({...current,revision:7})
+  assert.ok(portableWork(data))
+  data.versions.push(structuredClone(data.versions[0]))
+  assert.equal(portableWork(data),null)
+})
+
+test('the preview and the final submission reject a bad package at the same pointer before transport',async()=>{
+  const original=portableWork(packageSource())!
+  let calls=0
+  const client=blueprintClient('actor','org',new AbortController().signal,async (_url,init)=>{
+    calls++
+    assert.equal(new Headers(init?.headers).get('Idempotency-Key'),'original')
+    assert.deepEqual(JSON.parse(String(init?.body)).change.package,original)
+    return Response.json({version:4,revision:4,instance:null})
+  })
+  const cases:[string,(pack:typeof original)=>void][]=[
+    ['/format',p=>Object.assign(p,{format:'unsupported'})],
+    ['/definition/roles/1',p=>p.definition.roles!.push('team')],
+    ['/definition/objects/0/fields/1/key',p=>p.definition.objects[0].fields[1].key='ref'],
+    ['/definition/objects/0/fields/0/fieldType/script',p=>Object.assign(p.definition.objects[0].fields[0].fieldType,{script:'not executable'})],
+    ['/definition/objects/0/fields/0/required',p=>Object.assign(p.definition.objects[0].fields[0],{required:'yes'})],
+    ['/definition/views/0/openUi',p=>Object.assign(p.definition.views[0],{openUi:{token:'untrusted'}})],
+    ['/definition/views/0/columns/1',p=>p.definition.views[0].columns.push('ref')],
+    ['/definition/handoffs/0/approval',p=>Object.assign(p.definition.handoffs![0],{approval:'untrusted'})],
+    ['/definition/handoffs/0/fromWorkflow',p=>p.definition.handoffs![0].fromWorkflow='run'],
+    ['/definition/handoffs/0/fields/0',p=>p.definition.handoffs![0].fields=['private']],
+    ['/definition/handoffs/0/output',p=>p.definition.objects[0].fields[1].fieldType={kind:'reference',object:'event'}],
+    ['/definition/reads/0/keyId',p=>{
+      p.format='orbit.work/2'
+      p.definition.reads=[Object.assign({key:'r',label:'Read',service:'api',operation:'read',role:'team',
+        view:'entry',fields:['ref'],choices:[],limit:1},{keyId:'untrusted'})]
+    }],
+    ['/workflows/0/limits/budgetMinor',p=>p.workflows[0].limits.budgetMinor=Number.MAX_SAFE_INTEGER+1],
+    ['/workflows/0/nodes/1/key',p=>p.workflows[0].nodes[1].key='begin'],
+    ['/workflows/0/nodes/0/action/key~1~0',p=>p.workflows[0].nodes[0].action['key/~']='untrusted'],
+    ['/workflows/0/nodes/0/action/parent',p=>p.workflows[0].nodes[0].action.parent='untrusted'],
+    ['/workflows/0/nodes/0/action/goal',p=>Object.assign(p.workflows[0].nodes[0].action,{goal:{keyId:'untrusted'}})],
+  ]
+  const submit=(pack:typeof original)=>client.commit({key:'original',
+    body:{expectedRevision:0,change:{kind:'installWork',package:pack}}})
+  for(const [path,mutate] of cases){
+    const pack=structuredClone(original)
+    mutate(pack)
+    const result=inspectWork(JSON.stringify(pack))
+    assert.equal(result.pack,null,path)
+    assert.deepEqual(result.problem,{path,code:'invalid_work_package'})
+    await assert.rejects(submit(pack),(error:unknown)=>error instanceof BlueprintError &&
+      error.status===422 && error.problems[0].path==='/change/package'+path)
+  }
+  assert.equal(calls,0)
+  assert.equal((await submit(original)).version,4)
+  assert.equal(calls,1)
 })
 
 test('company and account are explicit and ambiguous writes use the original scoped receipt', async () => {

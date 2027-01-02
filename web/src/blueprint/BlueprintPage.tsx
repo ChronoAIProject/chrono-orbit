@@ -9,7 +9,7 @@ import { dispatches } from '../dispatch'
 import type { Queue } from '../dispatch'
 import { organizationChart } from '../chart'
 import type { ChartView } from '../chart'
-import { BlueprintError, blueprintClient, changedPaths, formatField, planScenario, portable, portableWork, previewWork, recordInput, emptyDefinition, transitionBlockers, transitionTargets } from './client'
+import { BlueprintError, blueprintClient, changedPaths, formatField, inspectWork, planScenario, portable, portableWork, previewWork, recordInput, emptyDefinition, transitionBlockers, transitionTargets } from './client'
 import { Lifecycle } from './Lifecycle'
 import { Controls } from './Controls'
 import { Governance } from './Governance'
@@ -402,7 +402,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
   }
 
   async function simulate() {
-    if (!client.current || busy) return
+    if (!client.current || busy || editingWork) return
     setBusy(true)
     setPreview(undefined)
     setProblems([])
@@ -421,7 +421,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
     const pack = data && tab === 'model' && portableWork(data)
     return pack ? JSON.stringify(pack) : null
   }, [data,tab])
-  const pack = useMemo(() => previewWork(definition), [definition])
+  const {pack, problem} = useMemo(() => inspectWork(definition), [definition])
   const editingWork = packageFile || pack !== undefined
   const hasContent = data && Boolean(data.versions.length || data.instances.length || data.workflows.versions.length ||
     data.workflows.runs.length || data.workflows.schedules.length)
@@ -560,7 +560,7 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
             {published?.definition.handoffs?.length && !file ? <small>{t.packageUnavailable}</small> : null}
           </div>
           {pack && <PackageSummary pack={pack} t={t}/>}
-          {editingWork && !pack && <p role="alert">{t.invalid_work_package}</p>}
+          {editingWork && !pack && <Problems t={t} items={[problem ?? {code:'invalid_work_package',path:''}]} />}
           {pack && hasContent && <p role="alert">{t.work_package_conflict}</p>}
           {tooLarge && <p role="alert">{t.blueprint_capacity}</p>}
           {editingWork && <div className="bp-toolbar">
@@ -613,7 +613,11 @@ function Editor({ subject, hosted, org, locale, t }: { subject: string; hosted: 
           {!version && <p>{t.start}</p>}
         </aside>
       </div>}
-      {tab === 'simulate' && <div className="bp-grid">
+      {tab === 'simulate' && editingWork && <div className="bp-toolbar">
+        <p>{t.packageInEditor}</p>
+        <button onClick={() => setTab('model')}>{t.model}</button>
+      </div>}
+      {tab === 'simulate' && !editingWork && <div className="bp-grid">
         <div><label>{t.scenario}<textarea className="bp-code" value={scenario} spellCheck={false} readOnly={busy}
           onChange={event => { setScenario(event.target.value); setPreview(undefined) }} /></label>
           <button className="primary-button" disabled={busy} onClick={simulate}><Play size={15} />{t.run}</button></div>

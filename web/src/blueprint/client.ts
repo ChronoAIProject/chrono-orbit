@@ -195,7 +195,10 @@ export function blueprintClient(subject: string, organization: string, signal: A
     },
     govern: (key:string, expectedRevision:number, action:GovernanceAction) =>
       send<Receipt>('/governance',{expectedRevision,action},key),
-    commit: (op: Pending) => send<Receipt>('', op.body, op.key),
+    commit: async (op: Pending) => {
+      if (op.body.change.kind === 'installWork') checkPackage(op.body.change.package, '/change/package')
+      return send<Receipt>('', op.body, op.key)
+    },
     reconcile: (key: string) => send<Receipt>('/operations/' + encodeURIComponent(key)),
     job: (id: number, wait = false) => send<{ job: { id: number; result: number | null } }>(
       '/plans/' + id + (wait ? '?wait=true' : '')),
@@ -404,78 +407,99 @@ function workGraph(graph: FlowGraph) {
 
 export function workFlows(versions: FlowVersion[]) {
   const current = new Map<string,FlowVersion>()
+  const ambiguous = new Set<string>()
   for (const v of versions) {
+    if (!v.published) continue
     const prior = current.get(v.graph.key)
-    if (v.published && (!prior || prior.revision < v.revision)) current.set(v.graph.key,v)
+    if (!prior || prior.revision < v.revision) {
+      current.set(v.graph.key,v)
+      ambiguous.delete(v.graph.key)
+    } else if (prior.revision === v.revision) ambiguous.add(v.graph.key)
   }
-  return [...current.values()].filter(({graph}) => workGraph(graph))
+  return [...current.values()].filter(({graph}) => !ambiguous.has(graph.key) && workGraph(graph))
 }
 
 export type WorkPackage = {format:'orbit.work/1'|'orbit.work/2'; definition:Definition; workflows:FlowGraph[]}
 
+const identifier = (value:unknown) => typeof value==='string' && /^[a-z][a-z0-9_]{0,47}$/.test(value)
+const caption = (value:unknown) => typeof value==='string' && !!value.trim() && new TextEncoder().encode(value.trim()).length<=200
+
 // Resolve only declarations, never the importing company's permissions.
-export function readRequirements(d:Definition) {
+export function readRequirements(d:Definition, path='/reads') {
   if (d.reads===undefined) return undefined
-  const identifier = (value:unknown) => typeof value==='string' && /^[a-z][a-z0-9_]{0,47}$/.test(value)
-  const caption = (value:unknown) => typeof value==='string' && !!value.trim() && new TextEncoder().encode(value.trim()).length<=200
-  if (!Array.isArray(d.reads) || d.reads.length>64) throw Error('invalid_read_requirement')
-  const used = new Set<string>()
+  requirePart(Array.isArray(d.reads),path)
+  named(d.reads,path,64)
   const views = uniqueBy(d.views,v=>v.key)
   const objects = uniqueBy(d.objects,o=>o.key)
   const edges = uniqueBy(d.edges,e=>e.key)
-  return d.reads.map(r=>{
+  return d.reads.map((r,i)=>{
+    const at=path+'/'+i
+    members(r,at,'key label service operation role view fields choices links limit')
     const view = views.get(r.view)
     const object = view && objects.get(view.object)
-    if (Object.keys(r).length!==(Object.hasOwn(r,'links')?10:9) || !identifier(r.key) || used.has(r.key) || !caption(r.label) ||
-        !identifier(r.service) || !identifier(r.operation) || !caption(r.role) || !d.roles?.includes(r.role) ||
-        !Number.isInteger(r.limit) || r.limit<1 || r.limit>64 || !view || !object || !caption(object.label) ||
-        !Array.isArray(view.columns) || !Array.isArray(r.fields) || !r.fields.length || r.fields.length>32 ||
-        new Set(r.fields).size!==r.fields.length || object.fields.some(f=>f.required && !r.fields.includes(f.key)) ||
-        !Array.isArray(r.choices) || new Set(r.choices.map(c=>c.field)).size!==r.choices.length) throw Error('invalid_read_requirement')
-    used.add(r.key)
+    requirePart(caption(r.label),at+'/label')
+    requirePart(identifier(r.service),at+'/service')
+    requirePart(identifier(r.operation),at+'/operation')
+    requirePart(caption(r.role) && d.roles?.includes(r.role),at+'/role')
+    requirePart(Number.isInteger(r.limit) && r.limit>=1 && r.limit<=64,at+'/limit')
+    requirePart(view && object && caption(object.label) && Array.isArray(view.columns),at+'/view')
+    distinct(r.fields,at+'/fields',32)
+    requirePart(r.fields.length && object.fields.every(f=>!f.required || r.fields.includes(f.key)),at+'/fields')
+    requirePart(Array.isArray(r.choices),at+'/choices')
+    distinct(r.choices.map(c=>c?.field),at+'/choices',32)
     const fields = uniqueBy(object.fields,f=>f.key)
-    const columns = r.fields.map(key=>{
+    const columns = r.fields.map((key,j)=>{
       const field=fields.get(key)
-      if (!identifier(key) || !view.columns.includes(key) || !field || !caption(field.label) ||
-          !['text','choice','dateTime'].includes(field.fieldType.kind)) throw Error('invalid_read_requirement')
+      requirePart(view.columns.includes(key) && field && caption(field.label) &&
+        ['text','choice','dateTime'].includes(field.fieldType.kind),at+'/fields/'+j)
       return field
     })
     const captions=viewPresentation(view,object,d.edges).captions
-    const choices=r.choices.map(c=>{
+    const choices=r.choices.map((c,j)=>{
+      const pos=at+'/choices/'+j
+      members(c,pos,'field options')
       const field=columns.find(f=>f.key===c.field)
       const type=field?.fieldType
-      if (Object.keys(c).length!==2 || !field || type?.kind!=='choice' || !Array.isArray(type.options) ||
-          !Array.isArray(c.options) || !c.options.length || c.options.length>32 || new Set(c.options).size!==c.options.length ||
-          !c.options.every(v=>identifier(v) && type.options.includes(v))) throw Error('invalid_read_requirement')
+      requirePart(field && type?.kind==='choice' && Array.isArray(type.options),pos+'/field')
+      distinct(c.options,pos+'/options',32,v=>identifier(v) && type.options.includes(v))
+      requirePart(c.options.length,pos+'/options')
       return {field,options:c.options.map(key=>captions?.options.get(c.field)?.get(key) ?? key)}
     })
-    if (r.links!==undefined && (!Array.isArray(r.links) || r.links.length>64 ||
-        new Set(r.links.map(l=>l.edge)).size!==r.links.length)) throw Error('invalid_read_requirement')
-    const links=(r.links??[]).map(l=>{
+    if (r.links!==undefined) {
+      requirePart(Array.isArray(r.links),at+'/links')
+      distinct(r.links.map(l=>l?.edge),at+'/links',64)
+    }
+    const links=(r.links??[]).map((l,j)=>{
+      const pos=at+'/links/'+j
+      members(l,pos,'edge view state memberOf')
       const edge=edges.get(l.edge)
       const dest=views.get(l.view)
       const target=dest && objects.get(dest.object)
-      if (Object.keys(l).length!==(Object.hasOwn(l,'memberOf')?4:3) || ![l.edge,l.view,l.state].every(identifier) ||
-          !edge || edge.from!==object.key || !dest || !target || edge.to!==target.key ||
-          !Number.isInteger(edge.maxTargets) || edge.maxTargets<1 || edge.maxTargets>64 ||
-          !caption(target.label) || target.states.filter(s=>s.key===l.state).length!==1) throw Error('invalid_read_requirement')
+      requirePart(edge && edge.from===object.key && Number.isInteger(edge.maxTargets) &&
+        edge.maxTargets>=1 && edge.maxTargets<=64,pos+'/edge')
+      requirePart(identifier(l.view) && dest && target && edge.to===target.key && caption(target.label),pos+'/view')
+      requirePart(identifier(l.state) && target.states.filter(s=>s.key===l.state).length===1,pos+'/state')
       const labels=viewPresentation(dest,target,d.edges).captions
       const link={key:l.edge,edge:captions?.edges.get(l.edge)??l.edge,object:target.label,state:labels?.states.get(l.state)??l.state}
       const member=l.memberOf
       if (member==null) return {...link,member:undefined}
+      const memberPath=pos+'/memberOf'
+      members(member,memberPath,'group edge fields')
       const group=r.links?.find(g=>g.edge===member.group)
       const owner=group && views.get(group.view)
       const relation=edges.get(member.edge)
-      if (r.limit!==1 || !owner || group?.memberOf!=null || !relation || relation.from!==owner.object ||
-          relation.to!==target.key || !Number.isInteger(relation.maxTargets) || relation.maxTargets<1 || relation.maxTargets>64 ||
-          !identifier(member.group) || !identifier(member.edge) || Object.keys(member).length!==3 ||
-          !Array.isArray(member.fields) || !member.fields.length || member.fields.length>32 ||
-          new Set(member.fields).size!==member.fields.length) throw Error('invalid_read_requirement')
+      requirePart(r.limit===1,at+'/limit')
+      requirePart(owner && group?.memberOf==null && identifier(member.group),memberPath+'/group')
+      requirePart(relation && relation.from===owner.object && relation.to===target.key &&
+        Number.isInteger(relation.maxTargets) && relation.maxTargets>=1 && relation.maxTargets<=64 &&
+        identifier(member.edge),memberPath+'/edge')
+      distinct(member.fields,memberPath+'/fields',32)
+      requirePart(member.fields.length,memberPath+'/fields')
       const available=uniqueBy(target.fields,f=>f.key)
-      const checks=member.fields.map(key=>{
+      const checks=member.fields.map((key,k)=>{
         const field=available.get(key)
-        if (!identifier(key) || !dest.columns.includes(key) || !field || !caption(field.label) ||
-            !['text','choice','dateTime'].includes(field.fieldType.kind)) throw Error('invalid_read_requirement')
+        requirePart(dest.columns.includes(key) && field && caption(field.label) &&
+          ['text','choice','dateTime'].includes(field.fieldType.kind),memberPath+'/fields/'+k)
         return field.label
       })
       return {...link,member:{group:captions?.edges.get(member.group)??member.group,checks}}
@@ -484,61 +508,251 @@ export function readRequirements(d:Definition) {
   })
 }
 
-// Check references used in the preview. Only the server can authorize and validate a publication.
-function linkedWork(pack: WorkPackage) {
-  const {definition:d, workflows} = pack
-  const steps = d.handoffs
-  if (pack.format !== (readRequirements(d)===undefined ? 'orbit.work/1' : 'orbit.work/2') || Object.keys(pack).length !== 3 ||
-      !Array.isArray(steps) || !steps.length || steps.length > 64 ||
-      !Array.isArray(workflows) || workflows.length !== steps.length ||
-      ![d.views,d.roles,d.objects,d.edges].every(Array.isArray)) return false
-  const text = (value:unknown) => typeof value === 'string' && !!value.trim()
-  const byKey = uniqueBy(workflows,g=>g.key)
-  const jobs = uniqueBy(steps,s=>s.workflow)
-  const objects = uniqueBy(d.objects,o=>o.key)
-  const views = uniqueBy(d.views,v=>v.key)
-  return steps.every(s => {
-    const graph = byKey.get(s.workflow)
-    const view = views.get(s.view)
-    const input = view && objects.get(view.object)
-    if (!graph || !view || ![s.workflow,s.view,s.role,s.label,s.skill,s.skillVersion,s.output,
-        input?.label, objects.get(s.output)?.label].every(text) ||
-        !d.roles?.includes(s.role) || !Array.isArray(view.columns) || !Array.isArray(s.fields) ||
-        !s.fields.length || new Set(s.fields).size !== s.fields.length ||
-        !Array.isArray(input?.fields) || !s.fields.every(k => text(k) && view.columns.includes(k) &&
-          text(input.fields.find(f=>f.key===k)?.label)) ||
-        !Array.isArray(graph.triggers) || graph.triggers.length !== 1 || !Array.isArray(graph.fields) ||
-        !Array.isArray(graph.nodes) || !workGraph(graph)) return false
-    const entry = graph.nodes.find(n => n.key === graph.entry)!.action
-    if (entry.role !== s.role || entry.parent != null || !Array.isArray(entry.blockers) || entry.blockers.length ||
-        graph.nodes.some(n => n.key !== graph.entry && n.action.kind !== 'exit')) return false
-    const seen = new Set<string>()
-    let key: string | null | undefined = s.workflow
-    while (key != null) {
-      const job = jobs.get(key)
-      if (!job || seen.has(key)) return false
-      seen.add(key)
-      key = job.fromWorkflow
-    }
-    return s.fromWorkflow == null || jobs.get(s.fromWorkflow)?.output === view.object
+// Report locations, never values. The same check runs on file preview, export and
+// submission. Publication, permissions and all state changes remain server-side.
+function requirePart(ok: unknown, path: string): asserts ok {
+  if (!ok) throw new BlueprintError('invalid_work_package', 422, [{path, code:'invalid_work_package'}])
+}
+
+function members(value: unknown, path: string, names: string) {
+  requirePart(value && typeof value === 'object' && !Array.isArray(value), path)
+  const allowed = names.split(' ')
+  for (const key of Object.keys(value))
+    requirePart(allowed.includes(key), path + '/' + key.replaceAll('~','~0').replaceAll('/','~1'))
+}
+
+function named<T extends {key:string}>(items: T[], path: string, max: number) {
+  requirePart(Array.isArray(items) && items.length <= max, path)
+  const index = new Map<string,T>()
+  items.forEach((item,i) => {
+    requirePart(identifier(item?.key) && !index.has(item.key), path+'/'+i+'/key')
+    index.set(item.key,item)
+  })
+  return index
+}
+
+function distinct(values: string[], path: string, max: number, valid: (v:string)=>boolean = identifier) {
+  requirePart(Array.isArray(values) && values.length <= max, path)
+  const seen = new Set<string>()
+  values.forEach((v,i) => {
+    requirePart(valid(v) && !seen.has(v), path+'/'+i)
+    seen.add(v)
   })
 }
 
-// undefined leaves a plain definition in the normal editor. A bad envelope cannot fall back to a draft.
-export function previewWork(text:string): WorkPackage | null | undefined {
-  let value
-  try { value = JSON.parse(text) } catch { return undefined }
-  if (!value || typeof value !== 'object' || !('format' in value || 'workflows' in value || 'definition' in value)) return undefined
-  try { return linkedWork(value) ? value : null } catch { return null }
+function checkObject(object: ObjectType, path: string, objects: Map<string,ObjectType>) {
+  members(object,path,'key label fields initial states transitions')
+  requirePart(caption(object.label),path+'/label')
+  requirePart(identifier(object.initial),path+'/initial')
+  const fields = named(object.fields,path+'/fields',32)
+  const states = named(object.states,path+'/states',32)
+  named(object.transitions,path+'/transitions',64)
+  object.states.forEach((state,i) => {
+    members(state,path+'/states/'+i,'key terminal')
+    requirePart(typeof state.terminal === 'boolean',path+'/states/'+i+'/terminal')
+  })
+  object.fields.forEach((f,i) => {
+    const at = path+'/fields/'+i
+    members(f,at,'key label required fieldType')
+    requirePart(caption(f.label),at+'/label')
+    requirePart(typeof f.required === 'boolean',at+'/required')
+    const type = f.fieldType, p = at+'/fieldType'
+    switch(type?.kind) {
+      case 'dateTime': case 'text': members(type,p,'kind'); break
+      case 'choice':
+        members(type,p,'kind options')
+        distinct(type.options,p+'/options',32)
+        requirePart(type.options.length,p+'/options')
+        break
+      case 'reference':
+        members(type,p,'kind object')
+        requirePart(objects.has(type.object),p+'/object')
+        break
+      case 'money':
+        members(type,p,'kind currency')
+        requirePart(typeof type.currency==='string' && /^[A-Z]{3}$/.test(type.currency),p+'/currency')
+        break
+      case 'localized':
+        members(type,p,'kind languages')
+        distinct(type.languages,p+'/languages',32,caption)
+        requirePart(type.languages.length,p+'/languages')
+        break
+      case 'attachment':
+        members(type,p,'kind media maxBytes')
+        requirePart(Array.isArray(type.media) && type.media.length===1 && type.media[0]==='text/plain',p+'/media')
+        requirePart(Number.isInteger(type.maxBytes) && type.maxBytes>0 && type.maxBytes<=32768,p+'/maxBytes')
+        break
+      default: requirePart(false,p+'/kind')
+    }
+  })
+  object.transitions.forEach((t,i) => {
+    const at = path+'/transitions/'+i
+    members(t,at,'key from to when')
+    requirePart(states.has(t.from),at+'/from')
+    requirePart(states.has(t.to),at+'/to')
+    const rule = t.when, p = at+'/when'
+    if (rule?.kind==='always') return members(rule,p,'kind')
+    if (rule?.kind==='fieldPresent') {
+      members(rule,p,'kind field')
+      return requirePart(fields.has(rule.field),p+'/field')
+    }
+    requirePart(rule?.kind==='allOf',p+'/kind')
+    members(rule,p,'kind rules')
+    requirePart(Array.isArray(rule.rules) && rule.rules.length,p+'/rules')
+    distinct(rule.rules.map(r=>r?.field),p+'/rules',32,key=>fields.has(key))
+    rule.rules.forEach((r,j) => {
+      const pos=p+'/rules/'+j
+      const type=fields.get(r.field)!.fieldType
+      if (r.kind==='fieldPresent') return members(r,pos,'kind field')
+      if (r.kind==='choiceIn') {
+        members(r,pos,'kind field options')
+        requirePart(type.kind==='choice',pos+'/field')
+        distinct(r.options,pos+'/options',32,o=>type.options.includes(o))
+        requirePart(r.options.length,pos+'/options')
+        return
+      }
+      requirePart(r.kind==='referenceStateIn',pos+'/kind')
+      members(r,pos,'kind field states recheckEntry')
+      requirePart(type.kind==='reference',pos+'/field')
+      requirePart(r.recheckEntry==null || typeof r.recheckEntry==='boolean',pos+'/recheckEntry')
+      const target=objects.get(type.object)!
+      distinct(r.states,pos+'/states',32,s=>target.states.some(entry=>entry.key===s))
+      requirePart(r.states.length,pos+'/states')
+    })
+  })
 }
 
+function checkGraph(g:FlowGraph, path:string) {
+  members(g,path,'key entry fields triggers limits nodes')
+  requirePart(Array.isArray(g.triggers) && g.triggers.length===1 && g.triggers[0]==='manual',path+'/triggers')
+  requirePart(Array.isArray(g.fields) && !g.fields.length,path+'/fields')
+  const count = (v:unknown, min:number, max=Number.MAX_SAFE_INTEGER) =>
+    typeof v==='number' && Number.isSafeInteger(v) && v>=min && v<=max
+  members(g.limits,path+'/limits','depth starts budgetMinor')
+  requirePart(count(g.limits.depth,1,8),path+'/limits/depth')
+  requirePart(count(g.limits.starts,1,64),path+'/limits/starts')
+  requirePart(count(g.limits.budgetMinor,0),path+'/limits/budgetMinor')
+  const nodes = named(g.nodes,path+'/nodes',64)
+  requirePart(nodes.has(g.entry),path+'/entry')
+  const destinations = new Set([g.entry])
+  g.nodes.forEach((node,i)=>{
+    const at=path+'/nodes/'+i
+    members(node,at,'key costMinor action')
+    requirePart(count(node.costMinor,0),at+'/costMinor')
+    const action=node.action, p=at+'/action'
+    if (node.key!==g.entry) {
+      members(action,p,'kind ok')
+      requirePart(action.kind==='exit',p+'/kind')
+      return requirePart(typeof action.ok==='boolean',p+'/ok')
+    }
+    members(action,p,'kind role goal acceptance parent blockers seconds completed failed rejected canceled timeout')
+    requirePart(action.kind==='guild',p+'/kind')
+    for (const key of ['role','goal','acceptance']) requirePart(caption(action[key]),p+'/'+key)
+    requirePart(action.parent==null,p+'/parent')
+    requirePart(Array.isArray(action.blockers) && action.blockers.length===0,p+'/blockers')
+    requirePart(count(action.seconds,1,31_536_000),p+'/seconds')
+    for (const key of ['completed','failed','rejected','canceled','timeout']) {
+      const dest=action[key]
+      requirePart(typeof dest==='string' && nodes.has(dest),p+'/'+key)
+      destinations.add(dest)
+    }
+  })
+  requirePart(destinations.size===nodes.size && workGraph(g),path+'/nodes')
+}
+
+function checkPackage(pack:WorkPackage, root:string) {
+  members(pack,root,'format definition workflows')
+  const d=pack.definition, path=root+'/definition'
+  members(d,path,'roles objects edges views handoffs reads')
+  requirePart(pack.format===(d.reads===undefined ? 'orbit.work/1' : 'orbit.work/2'),root+'/format')
+  const roles=d.roles
+  requirePart(Array.isArray(roles),path+'/roles')
+  distinct(roles,path+'/roles',16,caption)
+  const objects=named(d.objects,path+'/objects',32)
+  d.objects.forEach((o,i)=>checkObject(o,path+'/objects/'+i,objects))
+  named(d.edges,path+'/edges',64)
+  d.edges.forEach((edge,i)=>{
+    const at=path+'/edges/'+i
+    members(edge,at,'key from to maxTargets')
+    requirePart(objects.has(edge.from),at+'/from')
+    requirePart(objects.has(edge.to),at+'/to')
+    requirePart(Number.isInteger(edge.maxTargets) && edge.maxTargets>0 && edge.maxTargets<=64,at+'/maxTargets')
+  })
+  const views=named(d.views,path+'/views',32)
+  d.views.forEach((view,i)=>{
+    const at=path+'/views/'+i
+    members(view,at,'key object columns countByState openUi')
+    const object=objects.get(view.object)
+    requirePart(object,at+'/object')
+    requirePart(typeof view.countByState==='boolean',at+'/countByState')
+    requirePart(view.openUi==null || typeof view.openUi==='string',at+'/openUi')
+    distinct(view.columns,at+'/columns',32,k=>object.fields.some(f=>f.key===k))
+  })
+  readRequirements(d,path+'/reads')
+
+  const graphs=named(pack.workflows,root+'/workflows',64)
+  pack.workflows.forEach((g,i)=>checkGraph(g,root+'/workflows/'+i))
+  const steps=d.handoffs
+  requirePart(Array.isArray(steps) && steps.length && steps.length===graphs.size,path+'/handoffs')
+  const jobs=uniqueBy(steps,s=>s?.workflow)
+  const labels=new Set<string>()
+  const scalar=(f:Field)=>f.fieldType.kind!=='reference' && f.fieldType.kind!=='attachment'
+  steps.forEach((s,i)=>{
+    const at=path+'/handoffs/'+i
+    members(s,at,'label workflow fromWorkflow role view fields output skill skillVersion')
+    for(const k of ['label','skill','skillVersion'] as const) requirePart(caption(s[k]),at+'/'+k)
+    const graph=graphs.get(s.workflow)
+    requirePart(graph && jobs.get(s.workflow),at+'/workflow')
+    requirePart(roles.includes(s.role) && graph.nodes.find(n=>n.key===graph.entry)?.action.role===s.role,at+'/role')
+    const view=views.get(s.view)
+    requirePart(view,at+'/view')
+    const key=JSON.stringify([s.view,s.label])
+    requirePart(!labels.has(key),at+'/label')
+    labels.add(key)
+    const input=objects.get(view.object)!
+    const output=objects.get(s.output)
+    requirePart(output?.fields.length && output.fields.every(scalar),at+'/output')
+    distinct(s.fields,at+'/fields',16,k=>view.columns.includes(k) && input.fields.some(f=>f.key===k && scalar(f)))
+    requirePart(s.fields.length,at+'/fields')
+    if (s.fromWorkflow==null) return
+    requirePart(jobs.get(s.fromWorkflow)?.output===view.object,at+'/fromWorkflow')
+    const seen=new Set([s.workflow])
+    let cursor: string|null|undefined=s.fromWorkflow
+    while(cursor!=null) {
+      requirePart(!seen.has(cursor),at+'/fromWorkflow')
+      seen.add(cursor)
+      cursor=jobs.get(cursor)?.fromWorkflow
+    }
+  })
+}
+
+export function inspectWork(text:string): {pack?: WorkPackage|null; problem?: Problem} {
+  let value
+  try { value=JSON.parse(text) } catch { return {} }
+  if (!value || typeof value!=='object' || !('format' in value || 'workflows' in value || 'definition' in value)) return {}
+  try {
+    checkPackage(value,'')
+    return {pack:value}
+  } catch(error) {
+    return {pack:null,problem:error instanceof BlueprintError ? error.problems[0] : undefined}
+  }
+}
+
+// undefined leaves a plain definition in the normal editor. A bad envelope cannot fall back to a draft.
+export function previewWork(text:string) { return inspectWork(text).pack }
+
 export function portableWork(data: Pick<Workspace,'published'|'versions'|'workflows'>): WorkPackage | null {
-  const definition = data.versions.find(v => v.revision === data.published)?.definition
-  if (!definition?.handoffs?.length) return null
-  const keys = new Set(definition.handoffs.map(step=>step.workflow))
-  const workflows = workFlows(data.workflows.versions).filter(v => keys.has(v.graph.key)).map(v=>v.graph)
-  const pack: WorkPackage = {format:definition.reads===undefined ? 'orbit.work/1' : 'orbit.work/2',definition,workflows}
-  try { return linkedWork(pack) ? pack : null } catch { return null }
+  const current=data.versions.filter(v=>v.revision===data.published)
+  if (current.length!==1 || current[0].draft==null) return null
+  const definition=current[0].definition
+  if (!definition.handoffs?.length) return null
+  try {
+    const keys=new Set(definition.handoffs.map(step=>step.workflow))
+    const workflows=workFlows(data.workflows.versions).filter(v=>keys.has(v.graph.key)).map(v=>v.graph)
+    const pack: WorkPackage={format:definition.reads===undefined ? 'orbit.work/1' : 'orbit.work/2',definition,workflows}
+    checkPackage(pack,'')
+    return pack
+  } catch { return null }
 }
 
 type WorkInput = { id: string; version: number; view: string; object: string; artifact: boolean; fields: Field[] }
