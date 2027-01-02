@@ -156,9 +156,13 @@ function ReadSummary({definition,t}: {definition:Definition; t:Copy}) {
     <h3><Database size={16}/>{t.packageReads} · {rows.length}</h3>
     {!rows.length ? <p><Unplug size={15}/>{t.packageNoReads}</p> : <>
       <p>{t.packageReadScope}</p>
-      <ul>{rows.map(({rule,object,columns,choices})=><li key={rule.key}>
+      <ul>{rows.map(({rule,object,columns,choices,links})=><li key={rule.key}>
         <div><strong>{rule.label}</strong><span>{t.packageLimit} {rule.limit}</span></div>
         <div><span>{t.packageRole} {rule.role}</span><ChevronRight size={14}/><b>{object.label}</b></div>
+        {links.map(link=><div key={link.key}>
+          <GitBranch size={15}/><span>{t.packageReadLink} · {link.edge}</span>
+          <ChevronRight size={14}/><b>{link.object}</b><span> · {link.state}</span>
+        </div>)}
         <details>
           <summary><ListFilter size={14}/> {t.packageColumns} · {columns.length}</summary>
           <small><code>{rule.service} / {rule.operation} · {rule.key}</code></small>

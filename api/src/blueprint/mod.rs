@@ -478,7 +478,7 @@ async fn preview_upgrade(
     Calendar,Schedule,FlowRun,Frame,Vote,Trace,Signal,DispatchReport,DispatchState,
     WorkRequest,WorkBinding,WorkArtifact,WorkSource,
     PlanRequest, PlanMode, Outline, GeneratedPlan, PlanUsage, PlanJob, PlanWork,
-    Command, Change, WorkPackage, Definition, ReadRequirement, ReadChoice, BlueprintObject, Field, FieldType, Edge, View, Node, Condition, FieldRule, Transition,
+    Command, Change, WorkPackage, Definition, ReadRequirement, ReadChoice, ReadLink, BlueprintObject, Field, FieldType, Edge, View, Node, Condition, FieldRule, Transition,
     RecordInput, Link, Version, Instance, Step, Receipt, Scenario, Preview, Problem, BlueprintSnapshot, BlueprintView, BlueprintRow
 )), servers((url="/")))]
 pub(crate) struct BlueprintApi;

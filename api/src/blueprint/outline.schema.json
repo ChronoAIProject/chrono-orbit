@@ -416,9 +416,22 @@
                   "additionalProperties":false
                 }
               },
+              "links": {
+                "type":"array",
+                "items": {
+                  "type":"object",
+                  "properties": {
+                    "edge":{"type":"string"},
+                    "view":{"type":"string"},
+                    "state":{"type":"string"}
+                  },
+                  "required":["edge","view","state"],
+                  "additionalProperties":false
+                }
+              },
               "limit":{"type":"integer"}
             },
-            "required":["key","label","service","operation","role","view","fields","choices","limit"],
+            "required":["key","label","service","operation","role","view","fields","choices","links","limit"],
             "additionalProperties":false
           }
         },

@@ -795,6 +795,44 @@ fn portable_reads_declare_only_local_requirements_and_cannot_be_silently_dropped
         "choices":[{"field":"risk","options":["low"]}]});
     package["format"] = json!("orbit.work/2");
     package["definition"]["reads"] = json!([requirement]);
+    let mut linked = package.clone();
+    linked["definition"]["edges"] =
+        json!([{"key":"basis","from":"diagnosis","to":"sample","maxTargets":1}]);
+    let link = json!({"edge":"basis","view":"select","state":"open"});
+    linked["definition"]["reads"][0]["links"] = json!([link]);
+    let mut valid = Workspace::default();
+    assert_eq!(install(&mut valid, &linked).unwrap().version, 6);
+    let doc = mongodb::bson::serialize_to_document(&valid).unwrap();
+    let prior: Workspace = mongodb::bson::deserialize_from_document(doc).unwrap();
+    assert_eq!(
+        serde_json::to_value(&prior.published().unwrap().definition).unwrap(),
+        linked["definition"]
+    );
+    for links in [
+        json!([link, link]),
+        json!([{"edge":"unknown","view":"select","state":"open"}]),
+        json!([{"edge":"basis","view":"continue","state":"ready"}]),
+        json!([{"edge":"basis","view":"select","state":"missing"}]),
+    ] {
+        let mut bad = linked.clone();
+        bad["definition"]["reads"][0]["links"] = links;
+        let mut empty = Workspace::default();
+        let Err(Failure::Invalid(errors)) = install(&mut empty, &bad) else {
+            panic!("accepted invalid association")
+        };
+        assert!(errors.iter().any(|e| e
+            .path
+            .starts_with("/change/package/definition/reads/0/links/")));
+        assert_eq!(empty.revision, 0);
+    }
+    let mut wrong = linked.clone();
+    wrong["definition"]["edges"][0]["from"] = json!("sample");
+    assert!(matches!(
+        install(&mut Workspace::default(), &wrong),
+        Err(Failure::Invalid(_))
+    ));
+    linked["definition"]["reads"][0]["links"][0]["target"] = json!("private-id");
+    assert!(serde_json::from_value::<WorkPackage>(linked).is_err());
     for (key, value) in [
         ("key", json!("bad key")),
         ("operation", json!("https://example.invalid")),

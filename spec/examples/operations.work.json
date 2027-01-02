@@ -65,6 +65,18 @@
           {"field":"read_unit","options":["public"]},
           {"field":"funding","options":["unknown"]}
         ]
+      },
+      {
+        "key": "selected_material",
+        "label": "指定原文 · 核对素材依据",
+        "role": "p0",
+        "service": "public_feed",
+        "operation": "list_by_author",
+        "view": "source_brief",
+        "limit": 1,
+        "fields": ["observation", "origin", "audience", "constraint"],
+        "choices": [],
+        "links": [{"edge":"material_basis","view":"evidence_sets","state":"collected"}]
       }
     ],
     "roles": [

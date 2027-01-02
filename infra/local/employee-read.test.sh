@@ -401,6 +401,31 @@ test "$(wc -l <"$d/sent")" -eq 3
 test "$(wc -l <"$d/writes")" -eq 3
 echo 'Approved links passed: target, scope, projection, state, stale version, replay, missing link'
 
+# A portable relationship specifies a view and required state. Only the
+# target company's binding supplies the actual record identity.
+rm "$d/receipt"
+jq '.capture.key="bound-link" | .read={key:"extract",service:"library",operation:"lookup"}' "$d/linked" >"$d/attach"
+jq '.versions[0].definition |= (.roles=["research"] | .reads=[{
+    key:"extract",label:"Extract",service:"library",operation:"lookup",role:"research",
+    view:"selected",fields:["when","title","origin"],choices:[],limit:1,
+    links:[{edge:"basis",view:"sets",state:"open"}]}])' "$d/with-set" >"$d/linked-rule"
+cp "$d/attach" "$d/binding.json"
+for bad in 'del(.links)' '.links=[]' '.links+=.links' '.links[0].state="closed"' \
+    '.links[0].edge="other"' '.links[0].view="private"' '.links[0].target=("a"*24)'; do
+    jq ".versions[0].definition.reads[0]|=($bad)" "$d/linked-rule" >"$d/workspace"
+    refuse_record invalid destination
+done
+cp "$d/linked-rule" "$d/workspace"
+jq 'del(.capture.links)' "$d/attach" >"$d/binding.json"
+if record invalid; then echo 'Missing declared association still committed' >&2; exit 1; fi
+grep -q '^Read refused at destination' "$d/err" || { cat "$d/err"; exit 1; }
+test "$(wc -l <"$d/sent")" -eq 3 && test "$(wc -l <"$d/writes")" -eq 3 || exit 1
+cp "$d/attach" "$d/binding.json"
+record linked || { cat "$d/err"; exit 1; }
+record recovered || { cat "$d/err"; exit 1; }
+test "$(wc -l <"$d/sent")" -eq 4 && test "$(wc -l <"$d/writes")" -eq 4 || exit 1
+echo 'Published relationship: mandatory local target and exact edge, state and view. Replayed once.'
+
 # One owner has two different entries on the same page. Both must originate
 # from a single request. No raw page, cursor or unselected fields are saved.
 touch "$d/batch"

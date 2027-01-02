@@ -832,6 +832,7 @@
   "cancelPackage": "Cancel import",
   "packagePreview": "Handoff preview",
   "packageReads": "Collection requirements",
+  "packageReadLink": "Required link",
   "packageNoReads": "Service collection is disabled in this version.",
   "packageReadScope": "These are the reads required by each role. Authorize staff and services separately in this company.",
   "packageLimit": "Max per batch",

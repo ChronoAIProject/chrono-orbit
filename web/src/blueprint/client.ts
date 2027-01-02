@@ -69,6 +69,7 @@ export type Handoff = {
 type ReadRequirement = {
   key:string; label:string; service:string; operation:string; role:string; view:string
   fields:string[]; choices:{field:string; options:string[]}[]; limit:number
+  links?:{edge:string;view:string;state:string}[]
 }
 export type Definition = {
   handoffs?: Handoff[] | null
@@ -421,10 +422,11 @@ export function readRequirements(d:Definition) {
   const used = new Set<string>()
   const views = uniqueBy(d.views,v=>v.key)
   const objects = uniqueBy(d.objects,o=>o.key)
+  const edges = uniqueBy(d.edges,e=>e.key)
   return d.reads.map(r=>{
     const view = views.get(r.view)
     const object = view && objects.get(view.object)
-    if (Object.keys(r).length!==9 || !identifier(r.key) || used.has(r.key) || !caption(r.label) ||
+    if (Object.keys(r).length!==(Object.hasOwn(r,'links')?10:9) || !identifier(r.key) || used.has(r.key) || !caption(r.label) ||
         !identifier(r.service) || !identifier(r.operation) || !caption(r.role) || !d.roles?.includes(r.role) ||
         !Number.isInteger(r.limit) || r.limit<1 || r.limit>64 || !view || !object || !caption(object.label) ||
         !Array.isArray(view.columns) || !Array.isArray(r.fields) || !r.fields.length || r.fields.length>32 ||
@@ -447,7 +449,20 @@ export function readRequirements(d:Definition) {
           !c.options.every(v=>identifier(v) && type.options.includes(v))) throw Error('invalid_read_requirement')
       return {field,options:c.options.map(key=>captions?.options.get(c.field)?.get(key) ?? key)}
     })
-    return {rule:r,object,columns,choices}
+    if (r.links!==undefined && (!Array.isArray(r.links) || r.links.length>64 ||
+        new Set(r.links.map(l=>l.edge)).size!==r.links.length)) throw Error('invalid_read_requirement')
+    const links=(r.links??[]).map(l=>{
+      const edge=edges.get(l.edge)
+      const dest=views.get(l.view)
+      const target=dest && objects.get(dest.object)
+      if (Object.keys(l).length!==3 || ![l.edge,l.view,l.state].every(identifier) ||
+          !edge || edge.from!==object.key || !dest || !target || edge.to!==target.key ||
+          !Number.isInteger(edge.maxTargets) || edge.maxTargets<1 || edge.maxTargets>64 ||
+          !caption(target.label) || target.states.filter(s=>s.key===l.state).length!==1) throw Error('invalid_read_requirement')
+      const labels=viewPresentation(dest,target,d.edges).captions
+      return {key:l.edge,edge:captions?.edges.get(l.edge)??l.edge,object:target.label,state:labels?.states.get(l.state)??l.state}
+    })
+    return {rule:r,object,columns,choices,links}
   })
 }
 

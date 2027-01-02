@@ -39,7 +39,18 @@ pub struct ReadRequirement {
     pub view: String,
     pub fields: Vec<String>,
     pub choices: Vec<ReadChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<ReadLink>>,
     pub limit: u16,
+}
+
+/// One required target per relationship. Only a local binding can name its record.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadLink {
+    pub edge: String,
+    pub view: String,
+    pub state: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
@@ -407,7 +418,7 @@ fn validate_object(
     }
 }
 
-// verus-boundary 8f8533ba0d3707828a56b753cc03552b08ecdce95cfc1a882aba82ff062d579c Maps the JSON graph and field indexes to policy::graph_limits, policy::cardinality, policy::valid_column, policy::read_projection and policy::handoff_schema. Resolve projection keys against this definition only.
+// verus-boundary e6909be3a380ae1d6aa6d367a8f5f5fb9c1205114b7992a5ffb7fc2c6c3adfc3 Maps the JSON graph and field indexes to policy::graph_limits, policy::cardinality, policy::valid_column, policy::read_projection, policy::read_link and policy::handoff_schema. Resolve projection keys against this definition only.
 pub fn validate(definition: &Definition) -> Vec<Problem> {
     let mut problems = Vec::new();
     if !policy::graph_limits(
@@ -515,6 +526,29 @@ pub fn validate(definition: &Definition) -> Vec<Problem> {
                 continue;
             };
             let field = |key: &str| object.fields.iter().find(|f| f.key == key);
+            let links = read.links.as_deref().unwrap_or_default();
+            if !policy::read_count(links.len()) {
+                problems.push(issue(format!("{path}/links"), "definition_limit_exceeded"));
+                continue;
+            }
+            let mut edges = BTreeSet::new();
+            for (j, link) in links.iter().enumerate() {
+                let edge = definition.edges.iter().find(|e| e.key == link.edge);
+                let target = definition.views.iter().find(|v| v.key == link.view);
+                if !policy::read_link(
+                    edges.insert(&link.edge),
+                    edge.is_some_and(|e| e.from == object.key),
+                    edge.zip(target).is_some_and(|(e, v)| e.to == v.object),
+                    target
+                        .and_then(|v| definition.objects.iter().find(|o| o.key == v.object))
+                        .is_some_and(|o| o.states.iter().any(|s| s.key == link.state)),
+                ) {
+                    problems.push(issue(
+                        format!("{path}/links/{j}"),
+                        "invalid_read_requirement",
+                    ));
+                }
+            }
             if !policy::read_projection(
                 unique_options(&read.fields, |key| view.columns.iter().any(|k| k == key)),
                 read.fields.iter().all(|key| {

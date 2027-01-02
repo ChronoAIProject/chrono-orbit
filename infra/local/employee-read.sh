@@ -324,7 +324,11 @@ else
                 | .service==$p.read.service and .operation==$p.read.operation
                 and .role==$p.node and .view==$c.view and ($definition.roles|index($rule.role)!=null)
                 and (.fields|sort)==$keys and (.limit|type=="number" and .>=($c.page.limit // 1))
-                and ($c|has("links")|not)
+                # A portable link is required exactly once. Its target ID
+                # comes only from the locally approved private binding.
+                and ((.links // []) as $required
+                    | ($required|type=="array" and (unique_by(.edge)|length)==length)
+                    and ($required|sort_by(.edge))==([$c.links[]?|{edge,view,state}]|sort_by(.edge)))
                 and (.choices|type=="array" and all(.[]; . as $choice |
                     all($options[]; .[$choice.field] as $parts |
                         ($parts|type=="array" and length==1 and (.[0]|keys==["literal"]))

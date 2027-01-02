@@ -1280,6 +1280,16 @@ test('portable reads require the new format, visible fields and a local role wit
   assert.deepEqual(previewWork(JSON.stringify(pack)),pack)
   assert.equal(previewWork(JSON.stringify({...pack,format:'orbit.work/1'})),null)
   const preview = (reads:unknown) => previewWork(JSON.stringify({...pack,definition:{...definition,reads}}))
+  definition.edges=[{key:'basis',from:object.key,to:object.key,maxTargets:1}]
+  object.states=[{key:'new',terminal:true}]
+  const link={edge:'basis',view:'entry',state:'new'}
+  const withLinks=(links:unknown)=>preview([{...read,links}])
+  for(const links of [[],[link]]) assert.deepEqual(withLinks(links)?.definition.reads,[{...read,links}])
+  for(const links of [null,'basis',[link,link],[{...link,view:'missing'}],[{...link,state:'old'}],
+    [{...link,edge:'other'}],[{...link,target:'private'}]]) assert.equal(withLinks(links),null)
+  definition.edges[0].from='unknown'
+  assert.equal(withLinks([link]),null)
+  definition.edges=[]
   for (const invalid of [undefined,null,{},[read,read],Array.from({length:65},(_,i)=>({...read,key:'key'+i})),
       ...[{key:'../remote'},{role:'lost'},{view:'missing'},{limit:0},{limit:1.5},{limit:65},
         {service:'http://example.invalid'},{operation:'run()'},{credential:'hidden'},{fields:['private']},

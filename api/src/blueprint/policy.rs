@@ -112,6 +112,12 @@ pub fn read_count(count: usize) -> bool {
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+    ok == (unique && from_matches && to_matches && state_exists)))]
+pub fn read_link(unique: bool, from_matches: bool, to_matches: bool, state_exists: bool) -> bool {
+    unique && from_matches && to_matches && state_exists
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
     ok == (unique_visible && supported && covers_required)))]
 pub fn read_projection(unique_visible: bool, supported: bool, covers_required: bool) -> bool {
     unique_visible && supported && covers_required
