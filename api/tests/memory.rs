@@ -6,7 +6,7 @@ fn route(agent: &str) -> String {
     format!("{DIRECTORY}/{A}/workspaces/{WS}/agents/{agent}/memory")
 }
 fn access(n: i64) -> Value {
-    json!({"appointment":uuid(n),"profileVersion":1,"project":null,"customer":null})
+    json!({"appointment":uuid(n),"profileVersion":1,"project":null})
 }
 fn query(scope: Value, term: &str) -> Value {
     json!({"issuer":ISSUER,"subject":FOUNDER,"access":scope,"term":term,"package":null})
@@ -53,14 +53,14 @@ async fn memory_requires_live_scope_and_never_releases_customer_or_retired_mater
     profile(&app, THIRD).await;
     let mut customer = base.clone();
     customer["customer"] = json!("other");
-    expect(&app, M::POST, &read, &h, query(customer.clone(), ""), 403).await;
+    expect(&app, M::POST, &read, &h, query(customer.clone(), ""), 422).await;
     expect(
         &app,
         M::PUT,
         &root,
         &h,
         save(0, customer, remember("company", "not allowed")),
-        403,
+        422,
     )
     .await;
     expect(

@@ -2,8 +2,6 @@ use super::*;
 
 #[path = "backends.rs"]
 mod backends;
-#[path = "capacity.rs"]
-mod capacity;
 #[path = "chart.rs"]
 mod chart;
 #[path = "departments.rs"]
@@ -20,12 +18,6 @@ mod employee_profiles;
 mod launch;
 #[path = "memory.rs"]
 mod memory;
-#[path = "operations.rs"]
-mod operations;
-#[path = "performance.rs"]
-mod performance;
-#[path = "procurement.rs"]
-mod procurement;
 #[path = "skills.rs"]
 mod skills;
 #[path = "staffing.rs"]
@@ -1353,145 +1345,4 @@ async fn budget_evidence_survives_backend_changes_and_late_exchange_corrections(
         0
     );
     first.store.db.drop().await.unwrap();
-}
-
-async fn pause_before_supply_write(
-    app: &App,
-    other: &App,
-    path: &str,
-    h: &HeaderMap,
-    command: Value,
-    boundary: &'static tokio::task::LocalKey<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>,
-) {
-    let before = expect(app, M::GET, path, h, Value::Null, 200).await;
-    let race = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
-    let late = boundary.scope(
-        race.clone(),
-        call(
-            other,
-            M::POST,
-            path,
-            proxy(FOUNDER, "account:read"),
-            command.clone(),
-        ),
-    );
-    tokio::pin!(late);
-    tokio::select! {
-        _=race.0.notified()=>{},
-        (s,_,b)=&mut late=>panic!("expected a valid pending change, got {s} {b}"),
-    }
-    let states = app.store.durable_collection("orbitLifecycle");
-    let id = doc! {"issuer":ISSUER,"organization":A,"year":0_i64};
-    let stop = doc! {"_id":&id,"revision":1_i64,"records":{"mode":"paused","resumed":0_i64}};
-    states.insert_one(stop.clone()).await.unwrap();
-    assert_eq!(
-        states.find_one(doc! {"_id":&id}).await.unwrap(),
-        Some(stop.clone())
-    );
-    assert_eq!(before, expect(app, M::GET, path, h, Value::Null, 200).await);
-    race.1.notify_one();
-    let (code, _, body) = late.await;
-    let after = expect(app, M::GET, path, h, Value::Null, 200).await;
-    println!(
-        "supply across pause {} {code} r{} -> r{}",
-        command["change"]["kind"], before["revision"], after["revision"]
-    );
-    assert_eq!(code, 409);
-    assert_eq!(body["error"], "company_paused");
-    assert_eq!(before, after);
-    assert_eq!(states.find_one(doc! {"_id":&id}).await.unwrap(), Some(stop));
-    states
-        .update_one(
-            doc! {"_id":&id},
-            doc! {"$set":{"records.mode":"active","revision":2_i64}},
-        )
-        .await
-        .unwrap();
-    let receipt = expect(app, M::POST, path, h, command.clone(), 200).await;
-    states
-        .update_one(
-            doc! {"_id":&id},
-            doc! {"$set":{"records.mode":"paused","revision":3_i64}},
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        receipt,
-        expect(
-            other,
-            M::POST,
-            path,
-            &proxy(FOUNDER, "account:read"),
-            command,
-            200
-        )
-        .await
-    );
-    states.delete_one(doc! {"_id":id}).await.unwrap();
-}
-
-async fn simultaneous_supply_retry(
-    app: &App,
-    other: &App,
-    path: &str,
-    h: &HeaderMap,
-    command: Value,
-) {
-    let race = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
-    let first = crate::companies::SUPPLY_STAGED.scope(
-        race.clone(),
-        call(app, M::POST, path, h.clone(), command.clone()),
-    );
-    tokio::pin!(first);
-    tokio::select! {
-        _ = race.0.notified()=>{},
-        result = &mut first => panic!("first command never staged {result:?}"),
-    }
-    let retry = Arc::new(tokio::sync::Notify::new());
-    let duplicate = crate::companies::SUPPLY_CONTENDED.scope(
-        retry.clone(),
-        call(
-            other,
-            M::POST,
-            path,
-            proxy(FOUNDER, "account:read"),
-            command.clone(),
-        ),
-    );
-    tokio::pin!(duplicate);
-    tokio::select! {
-        _ = retry.notified()=>{},
-        result = &mut duplicate=>panic!("peer returned before first commit {result:?}"),
-    }
-    race.1.notify_one();
-    let (saved, second) = tokio::join!(first, duplicate);
-    println!(
-        "supply duplicate {} first={} peer={} result={}",
-        command["change"]["kind"], saved.0, second.0, second.2["error"]
-    );
-    assert_eq!(saved.0, 200);
-    assert_eq!(second.0, 200);
-    assert_eq!(saved.2, second.2);
-    let mut changed = command.clone();
-    changed["expectedRevision"] = saved.2["revision"].clone();
-    expect(
-        other,
-        M::POST,
-        path,
-        &proxy(FOUNDER, "account:read"),
-        changed,
-        409,
-    )
-    .await;
-    let book = expect(app, M::GET, path, h, Value::Null, 200).await;
-    assert_eq!(book["revision"], saved.2["revision"]);
-    assert_eq!(
-        book["history"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|r| r["input"]["requestId"] == command["requestId"])
-            .count(),
-        1
-    );
 }

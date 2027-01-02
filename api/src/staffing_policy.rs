@@ -3,45 +3,51 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
- ok == (1<=pass<=count<=32 && 0<budget<=9007199254740991int && named && unique && compatible),
+ ok == (0<workflow && 0<budget<=9007199254740991int && named && unique && compatible),
 ))]
-pub fn position(
-    pass: usize,
-    count: usize,
-    budget: i64,
-    named: bool,
-    unique: bool,
-    compatible: bool,
-) -> bool {
-    pass > 0
-        && pass <= count
-        && count <= 32
-        && (1..=9_007_199_254_740_991).contains(&budget)
-        && named
-        && unique
-        && compatible
+pub fn position(workflow: i64, budget: i64, named: bool, unique: bool, compatible: bool) -> bool {
+    workflow > 0 && (1..=9_007_199_254_740_991).contains(&budget) && named && unique && compatible
 }
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
- ok == (left as int + right as int == answer as int),
+ ok == (now<until<=253402300799int && evidence && worker),
 ))]
-pub fn correct(left: i32, right: i32, answer: i64) -> bool {
-    left as i64 + right as i64 == answer
+pub fn assessment(now: i64, until: i64, evidence: bool, worker: bool) -> bool {
+    now < until && until <= 253_402_300_799 && evidence && worker
+}
+pub struct AssessmentChecks {
+    pub independent: bool,
+    pub workspace: bool,
+    pub candidate: bool,
+    pub position: bool,
+    pub chart: bool,
+    pub term: bool,
+    pub basis: bool,
+    pub approve: bool,
+    pub reject: bool,
+}
+
+#[cfg_attr(verus_keep_ghost, verus_spec(out => ensures
+ out == (if c.independent && c.workspace && c.candidate && c.position && c.chart && c.term && c.basis && c.approve != c.reject {
+    Some(c.approve)
+ } else { None }),
+))]
+pub fn assessed(c: AssessmentChecks) -> Option<bool> {
+    if c.independent
+        && c.workspace
+        && c.candidate
+        && c.position
+        && c.chart
+        && c.term
+        && c.basis
+        && c.approve != c.reject
+    {
+        Some(c.approve)
+    } else {
+        None
+    }
 }
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
- ok == (now<until<=253402300799int && answers==samples && evidence && worker),
-))]
-pub fn assessment(
-    now: i64,
-    until: i64,
-    answers: usize,
-    samples: usize,
-    evidence: bool,
-    worker: bool,
-) -> bool {
-    now < until && until <= 253_402_300_799 && answers == samples && evidence && worker
-}
-#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
- ok == (occupied<seats && !retired && !conflict && !used && score>=pass),
+ ok == (occupied<seats && !retired && !conflict && !used && authorized),
 ))]
 pub fn hire(
     occupied: usize,
@@ -49,10 +55,9 @@ pub fn hire(
     retired: bool,
     conflict: bool,
     used: bool,
-    score: u32,
-    pass: u32,
+    authorized: bool,
 ) -> bool {
-    occupied < seats && !retired && !conflict && !used && score >= pass
+    occupied < seats && !retired && !conflict && !used && authorized
 }
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
  ok == (0<share && load as int + share as int<=100 && 0<=cost<=budget),

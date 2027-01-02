@@ -88,7 +88,7 @@ pub fn can_create(partial: bool, listed: bool, claimed: bool, known: bool) -> bo
 }
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-    ok == (confirmed && same_plan && same_budget && !cancelled && expected>0 && expected==actual && todo),
+    ok == (confirmed && same_plan && same_budget && !cancelled && expected>0 && expected==actual),
 ))]
 pub fn ready(
     confirmed: bool,
@@ -97,13 +97,6 @@ pub fn ready(
     cancelled: bool,
     expected: usize,
     actual: usize,
-    todo: bool,
 ) -> bool {
-    confirmed
-        && same_plan
-        && same_budget
-        && !cancelled
-        && expected > 0
-        && expected == actual
-        && todo
+    confirmed && same_plan && same_budget && !cancelled && expected > 0 && expected == actual
 }

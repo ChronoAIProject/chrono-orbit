@@ -238,31 +238,39 @@ async fn company_budget_is_discoverable_from_both_clients() {
         .unwrap();
     for catalog in ["/api/openapi.json", "/api/nyxid/openapi.json"] {
         let spec = expect(&app, M::GET, catalog, &HeaderMap::new(), Value::Null, 200).await;
-        assert!(
-            spec["components"]["schemas"]["CapacitySchedule"]["properties"]["freezeUntil"]
-                .is_object()
-        );
-        assert!(spec["components"]["schemas"]["CapacityBalance"]["properties"]["gap"].is_object());
-        assert_eq!(
-            spec["paths"]["/api/v1/companies/{organization}/operations/fulfillment/{instance}"]
-                ["get"]["operationId"],
-            "getOrderFulfillment"
-        );
-        let ops = &spec["paths"]["/api/v1/companies/{organization}/operations"];
-        assert_eq!(ops["get"]["operationId"], "getCompanyOperations");
-        assert_eq!(ops["post"]["operationId"], "updateCompanyOperations");
-        let buy = &spec["paths"]["/api/v1/companies/{organization}/procurement"];
-        assert_eq!(buy["get"]["operationId"], "getCompanyProcurement");
-        assert_eq!(buy["post"]["operationId"], "updateCompanyProcurement");
-        let capacity = &spec["paths"]["/api/v1/companies/{organization}/capacity/{year}"];
-        assert_eq!(
-            capacity["get"]["operationId"], "getCompanyCapacity",
-            "{catalog}"
-        );
-        assert_eq!(
-            capacity["post"]["operationId"], "scheduleCompanyCapacity",
-            "{catalog}"
-        );
+        for schema in ["CapacitySchedule", "CapacityBalance", "ReviewOrder"] {
+            assert!(
+                spec["components"]["schemas"].get(schema).is_none(),
+                "{catalog} {schema}"
+            );
+        }
+        for (path, verbs) in [
+            ("operations/fulfillment/{instance}", &[M::GET][..]),
+            ("operations", &[M::GET, M::POST]),
+            ("procurement", &[M::GET, M::POST]),
+            ("capacity/{year}", &[M::GET, M::POST]),
+            ("dispatches/{key}/test-channel", &[M::GET, M::PUT]),
+        ] {
+            let template = format!("/api/v1/companies/{{organization}}/{path}");
+            assert!(spec["paths"].get(&template).is_none(), "{catalog} {path}");
+            let uri = template
+                .replace("{organization}", "10000000-0000-4000-8000-000000000001")
+                .replace("{year}", "2027")
+                .replace("{instance}", "original")
+                .replace("{key}", "delivery");
+            for verb in verbs {
+                let error = expect(
+                    &app,
+                    verb.clone(),
+                    &uri,
+                    &HeaderMap::new(),
+                    Value::Null,
+                    404,
+                )
+                .await;
+                assert_eq!(error, json!({"error":"not_found"}));
+            }
+        }
         let path = &spec["paths"]["/api/v1/companies/{organization}/budget"];
         assert_eq!(path["get"]["operationId"], "getCompanyBudget", "{catalog}");
         assert_eq!(path["post"]["operationId"], "applyBudgetEntry", "{catalog}");
@@ -297,14 +305,6 @@ async fn nyxid_discovery_describes_proxy_calls() {
             "get",
         ),
         (
-            "/api/v1/companies/{organization}/dispatches/{key}/test-channel",
-            "get",
-        ),
-        (
-            "/api/v1/companies/{organization}/dispatches/{key}/test-channel",
-            "put",
-        ),
-        (
             "/api/v1/companies/{organization}/workspaces/{workspace}/departments/{node}",
             "get",
         ),
@@ -336,16 +336,6 @@ async fn nyxid_discovery_describes_proxy_calls() {
             "/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/key/check",
             "post",
         ),
-        (
-            "/api/v1/companies/{organization}/operations/fulfillment/{instance}",
-            "get",
-        ),
-        ("/api/v1/companies/{organization}/operations", "get"),
-        ("/api/v1/companies/{organization}/operations", "post"),
-        ("/api/v1/companies/{organization}/procurement", "get"),
-        ("/api/v1/companies/{organization}/procurement", "post"),
-        ("/api/v1/companies/{organization}/capacity/{year}", "get"),
-        ("/api/v1/companies/{organization}/capacity/{year}", "post"),
         (
             "/api/v1/companies/{organization}/workspaces/{workspace}/staffing",
             "get",
@@ -427,7 +417,7 @@ async fn nyxid_discovery_describes_proxy_calls() {
             ("StaffingAction", "costMinor", 1),
             ("DutyOrder", "agentId", 3),
             ("DutyOrder", "guildRevision", 1),
-            ("ReviewOrder", "costMinor", 1),
+            ("StaffingAction", "evidence", 1),
         ] {
             let variants = &schemas[action]["oneOf"];
             assert_eq!(
@@ -455,7 +445,43 @@ async fn nyxid_discovery_describes_proxy_calls() {
             schemas["StaffBook"]["properties"]["duty"]["$ref"],
             "#/components/schemas/DutyBook"
         );
-        assert!(schemas["StaffRoute"]["properties"]["handler"].is_object());
+        assert!(schemas["StaffingAction"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["properties"].get("answers").is_none()));
+        for (schema, field) in [
+            ("StaffRoute", "handler"),
+            ("JobDescription", "samples"),
+            ("JobDescription", "pass"),
+            ("Assessment", "score"),
+            ("OrgChart", "agreements"),
+            ("MemoryAccess", "customer"),
+            ("Launch", "firstTask"),
+        ] {
+            let properties = schemas[schema]["properties"].as_object().unwrap();
+            assert!(!properties.contains_key(field), "{schema}.{field}");
+        }
+        for (schema, field) in [
+            ("StaffRoute", "state"),
+            ("StaffRoute", "agents"),
+            ("JobDescription", "assessmentWorkflow"),
+            ("Assessment", "assessor"),
+            ("Assessment", "reviewer"),
+            ("Assessment", "authorized"),
+        ] {
+            assert!(
+                schemas[schema]["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(field)),
+                "{schema}.{field}"
+            );
+        }
+        assert!(schemas.get("ChartAgreement").is_none());
+        assert!(api["paths"]
+            .get("/api/v1/companies/{organization}/blueprint/lifecycle/relationship")
+            .is_none());
         let audit = &schemas["HandoverAudit"];
         assert_eq!(audit["properties"]["openAsks"]["items"]["type"], "string");
         assert_eq!(
@@ -793,6 +819,27 @@ async fn alias_login_begins_at_the_callback_origin() {
         );
         assert!(!reply.contains_key(SET_COOKIE));
     }
+}
+
+#[tokio::test]
+async fn sign_out_pins_the_browser_account_with_a_non_hosted_provider() {
+    let mut env = settings();
+    env.insert(
+        "NYXID_OAUTH_DISCOVERY_URL".into(),
+        "https://identity.example.test/.well-known/openid-configuration".into(),
+    );
+    let app = Application::new(defaults(), &env).await.unwrap();
+    assert!(!app.browser.as_ref().unwrap().hosted());
+    let mut headers = browser(&app, "Ada/甲", None);
+    let path = "/api/auth/nyxid/logout";
+    let key = "x-chrono-expected-subject";
+    headers.insert(key, "other".parse().unwrap());
+    expect(&app, M::POST, path, &headers, Value::Null, 409).await;
+    headers.insert(key, "Ada%2F%E7%94%B2".parse().unwrap());
+    let reply = expect(&app, M::POST, path, &headers, Value::Null, 200).await;
+    assert_eq!(reply["user"], Value::Null);
+    headers.insert("origin", "https://different.test".parse().unwrap());
+    expect(&app, M::POST, path, &headers, Value::Null, 403).await;
 }
 
 #[tokio::test]

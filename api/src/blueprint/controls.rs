@@ -40,7 +40,10 @@ pub struct ControlPlan {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DutyRule {
     pub action: String,
-    pub obligation: Obligation,
+    /// Only "internal" can be delegated. Every other identifier requires an external handoff.
+    #[serde(deserialize_with = "obligation")]
+    #[schema(pattern = "^[a-z][a-z0-9_]{0,47}$")]
+    pub obligation: String,
     pub low_impact: bool,
     pub reversible: bool,
     pub separate: bool,
@@ -215,14 +218,17 @@ pub enum DutyRole {
     Consult,
     Inform,
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub enum Obligation {
-    Internal,
-    Signature,
-    Medical,
-    Delivery,
+
+// verus-boundary bf5cb1030242ec2ee122876eac219cac47ef87dedaa8127430d49137161e830c Decode an obligation key using the same policy::valid_identifier and identifier_byte checks as other public data keys.
+fn obligation<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let key = String::deserialize(d)?;
+    if identifier(&key) {
+        Ok(key)
+    } else {
+        Err(serde::de::Error::custom("invalid_obligation"))
+    }
 }
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum DispositionStage {
@@ -287,6 +293,11 @@ impl DutyNeed {
 }
 
 impl DutyRule {
+    // verus-boundary 5f7bb048f90b781e1c33f38ef6f3a9b39a8124e73c8da39e08522b8a59947348 Map the only platform-internal class and the applicable charter article to policy::allowed_internal. Unrecognized classes cannot authorize a send.
+    fn allows_internal(&self, delegable: bool) -> bool {
+        policy::allowed_internal(delegable, self.obligation == "internal")
+    }
+
     // Keep each ancestor. A descendant cannot widen any field on the path.
     // verus-boundary 2246a916c348d59925dbe9a46cc13fd6c1e82c611c4cd00b06d999d5d5402a1a Indexes grants in an effective charter, enumerating the distinct subjects and links supplied to duty_link.
     fn lineage(&self, key: &str) -> Outcome<Vec<&DutyGrant>> {
@@ -450,7 +461,7 @@ impl ControlBook {
             .ok_or(Failure::Capacity)?;
         Ok(routine && policy::within_allowance(used, item.amount_minor, r.per_item, r.total))
     }
-    // verus-boundary 1263070117de8076cb03a51ff1c719b40f8816a23d8c710da581857a006b128a Indexes a tenant case and serializes duty_step, allowed_internal and routine_allowed into its step journal.
+    // verus-boundary b27c55c9fbc560517318663d4189c63176bebe8035150c40f265b76a483b8b8f Indexes a tenant case and serializes duty_step, allowed_internal and routine_allowed into its step journal.
     fn advance_case(
         &mut self,
         r: &DutyRule,
@@ -478,10 +489,7 @@ impl ControlBook {
         ) {
             return Err(Failure::Conflict("duty_conflict"));
         }
-        let permitted = policy::allowed_internal(
-            limit == Limit::Delegable,
-            r.obligation == Obligation::Internal,
-        );
+        let permitted = r.allows_internal(limit == Limit::Delegable);
         let autonomous = permitted && required == Handle && self.spendable(r, &item, &step)?;
         let stage = match policy::duty_outcome(
             limit == Limit::Prohibited,
@@ -588,7 +596,7 @@ impl Workspace {
         out
     }
 
-    // verus-boundary 68d21cd215da9d8c67a541419d7688f27f491f2ba11b8f4bec9fa5186dec23b4 Maps scoped CAS state, duty observations, pending inventory and immutable charter to duty_step, exception_window, stop_applies and resume_ready.
+    // verus-boundary ebe29a5d71f2a0a25927e1db1f8df84e9964f104df24a200e43255a6998a93e1 Maps scoped CAS state, duty observations, pending inventory and immutable charter to duty_step, exception_window, stop_applies and resume_ready.
     pub(super) fn control(
         &mut self,
         actor: &str,
@@ -744,11 +752,10 @@ impl Workspace {
                     until,
                     subject != actor,
                 ) || !policy::routine_allowed(r.low_impact, r.reversible, r.separate, r.review)
-                    || !policy::allowed_internal(
+                    || !r.allows_internal(
                         e.charter
                             .article(&action)
                             .is_some_and(|a| a.limit == Limit::Delegable),
-                        r.obligation == Obligation::Internal,
                     )
                     || !r.grants.iter().any(|g| {
                         g.subject == subject && g.role == Handle && g.objects.contains(&object)
@@ -823,18 +830,20 @@ impl Workspace {
                 })
             })
     }
-    // verus-boundary d33e9607af24447d793d936b30ae788058525bb33bc8a45b9510112a9aa860dd Supplies case stage, grant lineage, prior actors and the flow stop record to control_choice.
+    // verus-boundary 51a5d8698c01b9a46fd23dbed177c65b2b09be9cab168c2818ca7c554fe98240 Supplies case stage, grant lineage, prior actors and the flow stop record to control_choice.
     fn next_control(&self, c: &DutyCase, g: &DutyGrant, path: &[&DutyGrant], at: u64) -> bool {
         let needed = matches!(
             (c.stage, g.role),
             (AwaitApproval, Approve) | (AwaitReview, Review)
         );
-        let flow = c
-            .item
-            .run
-            .as_deref()
-            .and_then(|id| self.workflows.runs.iter().find(|r| r.id == id))
-            .map_or(&c.action, |r| &r.flow);
+        let flow = if let Some(id) = &c.item.run {
+            let Some(run) = self.workflows.runs.iter().find(|r| r.id == *id) else {
+                return false;
+            };
+            &run.flow
+        } else {
+            &c.action
+        };
         policy::control_choice(
             needed,
             path.iter().all(|a| a.covers(&c.item, at)),
@@ -842,74 +851,6 @@ impl Workspace {
             self.controls
                 .halted(flow, Some(g.need.agent.as_deref().unwrap_or(&g.subject))),
         )
-    }
-
-    // An agenda does not confer Review. Join the original decision and control case
-    // before projecting the existing personal authority. No staffing inference.
-    // verus-boundary b5d3c3096036d41fa1c40b81e8ddf69f919b559f5bb2f00cdc5691146a7f412a Joins the effective charter, original decision and case with desk_review, control_choice and review_action. Projects public meeting fields only.
-    pub(super) fn meeting_review(
-        &self,
-        actor: &str,
-        role: &str,
-        job: &super::Assignment,
-        run: &super::FlowRun,
-        at: u64,
-    ) -> Option<super::DeskReview> {
-        let (plan, _) = self
-            .governance
-            .effective(at)?
-            .controls_for(actor, role, true, at)
-            .ok()?;
-        let mut visible = None;
-        for c in &self.controls.cases {
-            if c.item.run.as_ref() != Some(&run.id) || c.item.object != run.key {
-                continue;
-            }
-            let bound = run.decisions.iter().any(|d| {
-                let b = &d.binding;
-                b.run == run.id
-                    && b.action == c.action
-                    && b.object == c.item.object
-                    && b.amount_minor == c.item.amount_minor
-            });
-            let Some(rule) = plan.rules.iter().find(|r| r.action == c.action) else {
-                continue;
-            };
-            for g in rule
-                .grants
-                .iter()
-                .filter(|g| g.subject == actor && g.role == Review)
-            {
-                let Ok(path) = rule.lineage(&g.key) else {
-                    continue;
-                };
-                if policy::desk_review(
-                    role == "member",
-                    job.subject == actor,
-                    job.run == run.id && job.version == run.version,
-                    bound,
-                    path.iter().all(|p| p.need.personal()),
-                    path.iter().all(|p| p.covers(&c.item, at)),
-                    self.controls.halted(&run.flow, Some(actor)),
-                ) {
-                    let review = super::DeskReview {
-                        decision: job.decision.clone(),
-                        responsible: job.subject.clone(),
-                        action: c.action.clone(),
-                        object: c.item.object.clone(),
-                        can_review: policy::review_action(
-                            self.next_control(c, g, &path, at),
-                            run.permitted(&self.workflows.versions, at),
-                        ),
-                    };
-                    if review.can_review {
-                        return Some(review);
-                    }
-                    visible = Some(review);
-                }
-            }
-        }
-        visible
     }
 
     // verus-boundary 1b8e6f60a1427a628b7e52a461d0d5066f87b960ef26a11b22fd807f2bf66ffe Projects the current member's cases, emergency grants and officer-only inventory after control_actor.
@@ -1110,22 +1051,12 @@ pub(super) struct AnnualDuty<'a> {
 
 impl Workspace {
     // A named personal mandate is required. A position or an employee ID never proves human identity.
-    // verus-boundary f57625c4a5c4592a359dd890cea1972ae82d519b8e685bf30d6cc5a5111352c7 Resolves effective charter and personal grant lineage for finance_duty, routine_allowed and duty_covers.
+    // verus-boundary 6f57ccbd4b63a78e4275a00f959142148f0d201ff282b883ad734be140cff8a5 Resolves effective charter and personal grant lineage for the scoped authority check.
     pub(super) fn annual_duty(
         &self,
         actor: &str,
         membership: &str,
         request: AnnualDuty<'_>,
-    ) -> Outcome<(i64, Vec<DutyGrant>)> {
-        self.scoped_duty(actor, membership, request, None)
-    }
-    // verus-boundary 76424fabb2075c03f444695ade9489cfb22dd90f3ac2921f7c6052e0ac73d8c9 Checks the charter grant lineage, optional peer scope and annual effective dates using finance_duty and duty_covers.
-    pub(super) fn scoped_duty(
-        &self,
-        actor: &str,
-        membership: &str,
-        request: AnnualDuty<'_>,
-        extra: Option<&String>,
     ) -> Outcome<(i64, Vec<DutyGrant>)> {
         let denied = || Failure::Auth(crate::DENIED);
         let e = self.governance.effective(request.at).ok_or_else(denied)?;
@@ -1135,21 +1066,12 @@ impl Workspace {
             .as_ref()
             .and_then(|p| p.rules.iter().find(|r| r.action == request.action))
             .ok_or_else(denied)?;
-        let internal = policy::allowed_internal(
+        let internal = r.allows_internal(
             e.charter
                 .article(request.action)
                 .is_some_and(|a| a.limit == Limit::Delegable),
-            r.obligation == Obligation::Internal,
         );
         let object = request.year.to_string();
-        // The yearly plan replaces a single ceiling. Forecasts never accumulate as new spending.
-        if request.action == "annual_plan"
-            && request.role.is_some()
-            && !(policy::routine_allowed(r.low_impact, r.reversible, r.separate, r.review)
-                && policy::within_allowance(0, request.amount, r.per_item, r.total))
-        {
-            return Err(denied());
-        }
         for g in &r.grants {
             if g.subject != actor {
                 continue;
@@ -1167,8 +1089,7 @@ impl Workspace {
                         request.at,
                         request.amount,
                         p.amount_minor,
-                        p.objects.contains(&object)
-                            && extra.is_none_or(|scope| p.objects.contains(scope)),
+                        p.objects.contains(&object),
                     )
                 }),
                 request.role.is_some() && self.controls.halted(request.action, Some(actor)),

@@ -63,6 +63,19 @@ pub(super) fn founded(doc: Value) -> Workspace {
 }
 
 #[test]
+fn founding_uses_the_proposed_count_window_without_delegating_initial_consent() {
+    for seconds in [17, 900] {
+        let mut doc = document(2);
+        doc["assemblies"][0]["procedure"]["countWindowSeconds"] = json!(seconds);
+        let mut w = Workspace::default();
+        act(&mut w, A, 100, founding(doc)).unwrap();
+        let p = &w.governance.motions[0].procedure;
+        assert_eq!(p.count_window_seconds, seconds);
+        assert_eq!(p.quorum, 2);
+        assert!(!p.proxy);
+    }
+}
+#[test]
 fn missing_law_lower_override_and_ineligible_creation_fail_before_publication() {
     let mut w = Workspace::default();
     assert!(act(&mut w, B, 100, founding(document(2))).is_err());

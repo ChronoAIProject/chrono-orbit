@@ -1,7 +1,7 @@
 use super::{flow::*, model::*, planning::*, policy, upgrade::*, Failure, Outcome};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use utoipa::ToSchema;
 
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
@@ -11,11 +11,23 @@ pub struct Command {
     pub change: Change,
 }
 
+/// A portable schema and its reviewed work graphs, without tenant credentials or assignments.
+#[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WorkPackage {
+    pub format: String,
+    pub definition: Definition,
+    pub workflows: Vec<FlowGraph>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
 #[serde(tag = "kind", deny_unknown_fields, rename_all = "camelCase")]
 pub enum Change {
-    Market {
-        action: super::MarketAction,
+    InstallWork {
+        package: WorkPackage,
+    },
+    RequestWork {
+        request: super::WorkRequest,
     },
     Template {
         action: TemplateAction,
@@ -65,7 +77,7 @@ pub enum Change {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Version {
     #[serde(default)]
     pub plan: Option<GeneratedPlan>,
@@ -115,59 +127,28 @@ pub struct Operation {
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Workspace {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) editorial: Option<super::EditorialBook>,
-    #[serde(default)]
-    pub market: super::MarketBook,
-    #[serde(default)]
-    pub sales: super::SalesBook,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub support: Vec<super::SupportCase>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub releases: Vec<super::Rollout>,
-    #[serde(default)]
-    pub delivery: super::DeliveryBook,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub services: Vec<super::ServiceEvent>,
+    pub(super) outputs: Vec<super::WorkOutput>,
     #[serde(default)]
     pub governance: super::governance::Governance,
     #[serde(default)]
     pub controls: super::ControlBook,
     #[serde(default)]
-    pub strategy: Vec<super::PlanEdition>,
-    #[serde(default)]
-    pub improvements: Vec<super::Improvement>,
-    #[serde(default)]
-    pub journals: Vec<super::FiscalJournal>,
-    #[serde(default)]
-    pub settlements: Vec<super::SettlementBook>,
-    #[serde(default)]
-    pub reports: Vec<super::MonthlyReport>,
-    #[serde(default)]
     pub templates: TemplateBook,
     #[serde(default)]
     pub workflows: FlowBook,
-    #[serde(default)]
+    #[serde(default, rename = "generationJobs")]
     pub plans: Vec<PlanJob>,
     pub revision: i64,
     pub versions: Vec<Version>,
     pub instances: Vec<Instance>,
-    // Pre-fence writers require "operations" and would silently drop later modules.
-    // Read their receipts, but make those writers fail closed after the first new CAS.
-    #[serde(rename = "operationsV2", alias = "operations")]
+    #[serde(rename = "receipts")]
     pub operations: Vec<Operation>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BlueprintSnapshot {
-    sales: super::SalesBook,
-    support: super::SupportView,
-    software: super::SoftwareView,
-    delivery: super::DeliveryBook,
-    subscriptions: Option<Vec<super::ServiceStatus>>,
-    services: Vec<super::ServiceEvent>,
-    market: super::MarketBook,
     templates: TemplateBook,
     workflows: FlowBook,
     revision: i64,
@@ -192,13 +173,71 @@ pub struct BlueprintRow {
     values: BTreeMap<String, Value>,
 }
 
-// verus-boundary 8a8d4655f1e266c3e8ffdbe168c958a17ce04a52e13889e1edc7c1bf05034156 Extracts the state and condition facts of a stored record for policy::can_advance.
-pub fn enabled(step: &Transition, item: &Instance) -> bool {
+// verus-boundary 52dc8f44d5c7f749386b64a95a1b3c99423bba26a7ce8b8d5869d2ae04cebc72 Extract stored JSON values, reference identity, pause and state from the same tenant snapshot for policy::reference_state, policy::entry_matches, policy::all_conditions and policy::can_advance.
+pub fn enabled(
+    step: &Transition,
+    item: &Instance,
+    state: &str,
+    object: &BlueprintObject,
+    instances: &[Instance],
+    paused: &[String],
+    entry_types: &[BlueprintObject],
+) -> bool {
     let condition_met = match &step.when {
         Condition::Always {} => true,
         Condition::FieldPresent { field } => item.record.values.contains_key(field),
+        Condition::AllOf { rules } => {
+            let matched = rules
+                .iter()
+                .filter(|rule| match rule {
+                    FieldRule::FieldPresent { field } => item.record.values.contains_key(field),
+                    FieldRule::ChoiceIn { field, options } => item
+                        .record
+                        .values
+                        .get(field)
+                        .and_then(Value::as_str)
+                        .is_some_and(|value| options.iter().any(|v| v == value)),
+                    FieldRule::ReferenceStateIn { field, states, recheck_entry } => {
+                        let Some(id) = item.record.values.get(field).and_then(Value::as_str) else {
+                            return false;
+                        };
+                        let mut targets = instances.iter().filter(|row| row.id == id);
+                        let Some(target) = targets.next() else { return false };
+                        let available = policy::reference_state(
+                            targets.next().is_none(),
+                            target.version == item.version,
+                            object.fields.iter().any(|f| f.key == *field && matches!(
+                                &f.field_type, FieldType::Reference { object } if *object == target.record.object
+                            )),
+                            paused.contains(&target.id),
+                            states.contains(&target.state),
+                        );
+                        if !available || *recheck_entry != Some(true) {
+                            return available;
+                        }
+                        let Some((last, prior)) = target.history.split_last() else {
+                            return false;
+                        };
+                        let Some(model) = entry_types.iter().find(|o| o.key == target.record.object) else {
+                            return false;
+                        };
+                        let previous = prior.last().map_or(&model.initial, |s| &s.state);
+                        // Only the original entry may read its direct targets. Passing
+                        // no entry types makes a further recheck fail closed.
+                        model.transitions.iter().any(|entry| {
+                            policy::entry_matches(
+                                entry.key == last.transition,
+                                entry.to == target.state,
+                                last.state == target.state,
+                            ) && enabled(entry, target, previous, model, instances, paused, &[])
+                        })
+                    }
+                })
+                .count();
+            policy::all_conditions(rules.len(), matched)
+        }
     };
-    policy::can_advance(step.from == item.state, condition_met)
+    policy::can_advance(step.from == state, condition_met)
 }
 
 impl Workspace {
@@ -207,7 +246,7 @@ impl Workspace {
         self.versions.iter().rev().find(|v| v.draft.is_some())
     }
 
-    // verus-boundary 7bebf06df0fef685cd9b41edfe32a2db3f3254f38120bc09a13012e23ccf96c2 mechanical: looks up the requested immutable version in the tenant document.
+    // verus-boundary 7bebf06df0fef685cd9b41edfe32a2db3f3254f38120bc09a13012e23ccf96c2 Resolve a version within this company.
     pub fn version(&self, id: i64) -> Outcome<&Version> {
         self.versions
             .iter()
@@ -234,7 +273,7 @@ impl Workspace {
         }
     }
 
-    // verus-boundary 89bb605f99527d2b0f09ebaf22b0680e68e6c7d7899332b66fa3188d756076c9 Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
+    // verus-boundary 25107335dc74c7651b0e08efbbed36884619a12711f412054d269006209b5a19 Maps the stored version and command to policy::next_revision, policy::claim_plan, policy::complete_plan, policy::graph_edit, policy::can_publish, policy::current_publication and policy::valid_reference before encoding the updated document.
     pub fn apply(&mut self, author: &str, command: Command) -> Outcome<Receipt> {
         let revision = policy::next_revision(self.revision, command.expected_revision)
             .ok_or(Failure::Conflict("revision_conflict"))?;
@@ -246,8 +285,9 @@ impl Workspace {
         let imported = matches!(command.change, Change::Import { .. });
         self.templates.guard(&command.change)?;
         match command.change {
-            Change::Market { action } => {
-                self.market_change(author, action, &mut receipt, crate::identity::now())?
+            Change::InstallWork { package } => return self.install_work(author, package),
+            Change::RequestWork { request } => {
+                self.request_work(author, request, &mut receipt, crate::identity::now())?
             }
             Change::Template { action } => self.template_change(author, action, &mut receipt)?,
             Change::Flow { action } => {
@@ -296,13 +336,12 @@ impl Workspace {
                 ) {
                     return Err(Failure::Conflict("plan_changed"));
                 }
-                let base = job.request.base.map(|n| self.version(n)).transpose()?;
-                let (definition, plan) = outline.compile(&job, &model, usage, base)?;
+                let (definition, plan) = outline.compile(&job, &model, usage)?;
                 let problems = validate(&definition);
                 if !problems.is_empty() {
                     return Err(Failure::Invalid(problems));
                 }
-                record(&definition, &plan.sample).map_err(Failure::Invalid)?;
+                plan.validate_sample(&definition)?;
                 self.plans
                     .iter_mut()
                     .find(|j| j.id == id)
@@ -331,12 +370,8 @@ impl Workspace {
                             .as_ref()
                             .ok_or(Failure::Conflict("not_generated"))?;
                         let job = self.work(&generated.generator, generated.request_id)?.job;
-                        let (definition, plan) = outline.compile(
-                            &job,
-                            &generated.model,
-                            generated.usage.clone(),
-                            Some(prior),
-                        )?;
+                        let (definition, plan) =
+                            outline.compile(&job, &generated.model, generated.usage.clone())?;
                         (definition, Some(base), Some(plan))
                     }
                     Change::Edit { base, definition } => {
@@ -369,7 +404,7 @@ impl Workspace {
                     return Err(Failure::Invalid(problems));
                 }
                 if let Some(p) = &plan {
-                    record(&definition, &p.sample).map_err(Failure::Invalid)?;
+                    p.validate_sample(&definition)?;
                 }
                 self.versions.push(Version {
                     plan,
@@ -389,11 +424,14 @@ impl Workspace {
                 {
                     return Err(Failure::Conflict("upgrade_required"));
                 }
-                if self
-                    .published()
-                    .is_some_and(|prior| !self.role_problems(prior, &source.definition).is_empty())
-                {
-                    return Err(Failure::Conflict("referenced_role"));
+                if let Some(prior) = self.published() {
+                    if let Some(problem) = self.role_problems(prior, &source.definition).first() {
+                        return Err(Failure::Conflict(match problem.code.as_str() {
+                            "handoffs_required" => "handoffs_required",
+                            "reads_required" => "reads_required",
+                            _ => "referenced_role",
+                        }));
+                    }
                 }
                 if !policy::can_publish(
                     source.draft.is_none(),
@@ -455,17 +493,23 @@ impl Workspace {
                     .position(|item| item.id == id)
                     .ok_or(Failure::Missing)?;
                 let item = &self.instances[index];
-                let step = self
-                    .version(item.version)?
-                    .definition
-                    .objects
+                let objects = &self.version(item.version)?.definition.objects;
+                let step = objects
                     .iter()
                     .find(|o| o.key == item.record.object)
                     .and_then(|object| {
-                        object
-                            .transitions
-                            .iter()
-                            .find(|t| t.key == transition && enabled(t, item))
+                        object.transitions.iter().find(|t| {
+                            t.key == transition
+                                && enabled(
+                                    t,
+                                    item,
+                                    &item.state,
+                                    object,
+                                    &self.instances,
+                                    &self.templates.paused,
+                                    objects,
+                                )
+                        })
                     })
                     .ok_or_else(|| {
                         Failure::Invalid(vec![issue("/transition", "transition_unavailable")])
@@ -487,11 +531,121 @@ impl Workspace {
         Ok(receipt)
     }
 
-    // verus-boundary d46785b6f54e5c3ba5373817ab983c62886f2ccc0b90cd38b60582f45ea5c5e8 Maps policy::open_plan to owned pending request ids, and policy::view_member to the rows and state counts.
-    pub fn snapshot(mut self, author: &str) -> BlueprintSnapshot {
-        let at = crate::identity::now();
-        let software = self.software_view(author, at);
-        let support = self.support_view(author, at);
+    // verus-boundary 5de5f652c34d9c75bfb49d553793962340b2393d0714460a9917fad986f66498 Resolve package-local graph references and extract entry facts for policy::package_format, policy::package_size, policy::empty_work_target and policy::portable_handoff. Stage existing commands privately before replacing the caller's workspace.
+    fn install_work(&mut self, author: &str, package: WorkPackage) -> Outcome<Receipt> {
+        if !policy::empty_work_target(
+            self.versions.len(),
+            self.workflows.versions.len(),
+            self.instances.len(),
+            self.workflows.runs.len(),
+            self.workflows.schedules.len(),
+        ) {
+            return Err(Failure::Conflict("work_package_conflict"));
+        }
+        let invalid = |path: String| {
+            Failure::Invalid(vec![issue(
+                format!("/change/package/{path}"),
+                "invalid_work_package",
+            )])
+        };
+        let steps = package.definition.handoffs.as_deref().unwrap_or_default();
+        let graphs: BTreeMap<_, _> = package.workflows.iter().map(|g| (&g.key, g)).collect();
+        let format = policy::package_format(
+            package.definition.reads.is_some(),
+            package.format == "orbit.work/1",
+            package.format == "orbit.work/2",
+        );
+        if !policy::package_size(format, package.workflows.len(), graphs.len(), steps.len()) {
+            return Err(invalid(if format { "workflows" } else { "format" }.into()));
+        }
+        let mut staged = self.clone();
+        let mut apply = |change| {
+            staged.apply(
+                author,
+                Command {
+                    expected_revision: staged.revision,
+                    change,
+                },
+            )
+        };
+        let rebase = |err, prefix: &str| match err {
+            Failure::Invalid(mut problems) => {
+                for p in &mut problems {
+                    p.path = format!(
+                        "/change/package/{prefix}{}",
+                        p.path.strip_prefix("/graph").unwrap_or(&p.path)
+                    );
+                }
+                Failure::Invalid(problems)
+            }
+            other => other,
+        };
+        let draft = apply(Change::Import {
+            definition: package.definition.clone(),
+        })
+        .map_err(|err| rebase(err, "definition"))?;
+        let mut upstream = BTreeMap::new();
+        for step in steps {
+            upstream.insert(&step.workflow, step.from_workflow.as_ref());
+        }
+        let mut used = BTreeSet::new();
+        for (i, step) in steps.iter().enumerate() {
+            let path = || format!("definition/handoffs/{i}");
+            let graph = graphs.get(&step.workflow).ok_or_else(|| invalid(path()))?;
+            let mut chain = BTreeSet::new();
+            let mut cursor = Some(&step.workflow);
+            while let Some(name) = cursor {
+                if !chain.insert(name) {
+                    break;
+                }
+                cursor = *upstream.get(name).ok_or_else(|| invalid(path()))?;
+            }
+            let entry = graph.node(&graph.entry).map_err(|_| invalid(path()))?;
+            let Action::Guild {
+                role,
+                parent,
+                blockers,
+                ..
+            } = &entry.action
+            else {
+                return Err(invalid(path()));
+            };
+            if !policy::portable_handoff(
+                used.insert(&step.workflow),
+                role == &step.role,
+                parent.is_none()
+                    && blockers.is_empty()
+                    && graph
+                        .nodes
+                        .iter()
+                        .all(|n| n.key == graph.entry || matches!(n.action, Action::Exit { .. })),
+                graph.triggers == [Trigger::Manual],
+                Self::reviewed_entry(graph, &step.skill, &step.skill_version).is_ok(),
+                cursor.is_none(),
+            ) {
+                return Err(invalid(path()));
+            }
+        }
+        for (i, graph) in package.workflows.into_iter().enumerate() {
+            let saved = apply(Change::Flow {
+                action: FlowAction::Save { base: None, graph },
+            })
+            .map_err(|err| rebase(err, &format!("workflows/{i}")))?;
+            apply(Change::Flow {
+                action: FlowAction::Publish {
+                    draft: saved.version,
+                },
+            })?;
+        }
+        let receipt = apply(Change::Publish {
+            draft: draft.version,
+        })?;
+        *self = staged;
+        Ok(receipt)
+    }
+
+    // verus-boundary dc7422bd44115d05056c8a2233c97a6ea02de693f22625f36149afe78637f41b Maps policy::open_plan to owned pending request ids, and policy::view_member to the rows and state counts.
+    pub fn snapshot(self, author: &str) -> BlueprintSnapshot {
         let published = self.published();
         let mut views = Vec::new();
         if let Some(version) = published {
@@ -528,8 +682,6 @@ impl Workspace {
             }
         }
         BlueprintSnapshot {
-            support,
-            software,
             revision: self.revision,
             pending_plans: self
                 .plans
@@ -544,11 +696,6 @@ impl Workspace {
                 .map(|p| p.id)
                 .collect(),
             published: published.map(|v| v.revision),
-            subscriptions: self.service_views(at),
-            services: self.services,
-            market: self.market,
-            sales: self.sales,
-            delivery: self.delivery,
             workflows: self.workflows,
             templates: self.templates,
             versions: self.versions,

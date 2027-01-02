@@ -431,8 +431,18 @@ pub async fn callback(
     cookie(&mut r, b.cookie(&purpose, "", 0));
     r
 }
-// verus-boundary f8cfe20f2015d869572db7c2aa127aa3841d89278dafb020a17becb27102ba62 Percent-encodes the current subject and passes the expected-subject header and actor facts to expected_account before mapping its result to HTTP.
+// verus-boundary dde458b7c38ab3364762ffe742653adc4f8c50ce2aa8b6a5b005c88e7b831fc6 Requires hosted NyxID for the optional account precondition on protected requests and delegates subject encoding to match_subject.
 fn expected(a: &App, h: &HeaderMap, subject: Option<&str>, proxy: bool) -> Result<()> {
+    match_subject(
+        a.browser.as_ref().is_some_and(Browser::hosted),
+        h,
+        subject,
+        proxy,
+    )
+}
+
+// verus-boundary 6f8b89c4ef0ac40d6dc5bdbfcf60093fc1dcd79dc25236eede72a6e950424ac3 Reads the expected account header, encodes the subject and maps the verified expected_account result to HTTP.
+fn match_subject(browser: bool, h: &HeaderMap, subject: Option<&str>, proxy: bool) -> Result<()> {
     let Some(value) = one(h, "x-chrono-expected-subject")? else {
         return Ok(());
     };
@@ -453,7 +463,7 @@ fn expected(a: &App, h: &HeaderMap, subject: Option<&str>, proxy: bool) -> Resul
             value == encoded
         }),
         proxy,
-        a.browser.as_ref().is_some_and(Browser::hosted),
+        browser,
     );
     if matches {
         Ok(())
@@ -528,7 +538,7 @@ pub async fn session(State(a): State<App>, h: HeaderMap) -> Result<Json<Value>> 
         json!({"enabled":a.browser.is_some(),"hostedNyxID":a.browser.as_ref().is_some_and(Browser::hosted),"user":s.map(|s|s.user)}),
     ))
 }
-// verus-boundary 55e198808e81fcd5fd7a135fc1320cf4f9e25e954f4f1c03b6bdbce988730ec0 Checks the HTTP origin and expected account, revokes the exact session grant in MongoDB and expires browser cookies.
+// verus-boundary 1754eec0de734850e295f566d9ac66f57603fa7ee41061b916dd77cd583fd0b7 Checks the origin and sealed browser subject, revokes that session grant in MongoDB and expires the browser cookies.
 pub async fn logout(State(a): State<App>, h: HeaderMap) -> Result<Response> {
     let mut r = Json(json!({"enabled":a.browser.is_some(),"user":null})).into_response();
     let session = a
@@ -538,8 +548,10 @@ pub async fn logout(State(a): State<App>, h: HeaderMap) -> Result<Response> {
     if let Some(b) = &a.browser {
         b.origin(&h)?;
     }
-    expected(
-        &a,
+    // Signing out removes this browser's own grant for any configured issuer.
+    // It does not confer hosted privileges. Still pin the subject across tabs.
+    match_subject(
+        a.browser.is_some(),
         &h,
         session.as_ref().map(|s| s.user.subject.as_str()),
         false,

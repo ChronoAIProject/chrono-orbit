@@ -51,6 +51,220 @@ fn entry(expected: i64, version: i64, title: &str) -> Command {
 }
 
 #[test]
+fn typed_transition_rules_require_every_field_on_the_original_publication() {
+    let mut definition = graph();
+    definition["objects"][0]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "key":"stage","label":"Stage","required":false,
+            "fieldType":{"kind":"choice","options":["green","amber","red"]}
+        }));
+    definition["objects"][0]["fields"][0]["required"] = json!(false);
+    let rule = json!({"kind":"choiceIn","field":"stage","options":["green","amber"]});
+    let present = json!({"kind":"fieldPresent","field":"title"});
+    let path = "/objects/0/transitions/0/when";
+    *definition.pointer_mut(path).unwrap() = json!({"kind":"allOf","rules":[present,rule]});
+    let mut w = Workspace::default();
+    for bad in [
+        json!([]),
+        json!([rule, rule]),
+        json!([{"kind":"fieldPresent","field":"other"}]),
+        json!([{"kind":"choiceIn","field":"title","options":["green"]}]),
+        json!([{"kind":"choiceIn","field":"stage","options":[]}]),
+        json!([{"kind":"choiceIn","field":"stage","options":["red","red"]}]),
+        json!([{"kind":"choiceIn","field":"stage","options":["unknown"]}]),
+    ] {
+        let mut broken = definition.clone();
+        broken.pointer_mut(path).unwrap()["rules"] = bad;
+        let Err(Failure::Invalid(errors)) = w.apply("a", draft(0, broken)) else {
+            panic!()
+        };
+        assert!(errors.contains(&issue(path, "invalid_transition")));
+        assert_eq!(w.revision, 0);
+    }
+    for bad in [
+        json!({"kind":"always"}),
+        json!({"kind":"allOf","rules":[present]}),
+        json!({"kind":"fieldPresent","field":"title","code":"true"}),
+        json!({"kind":"choiceIn","field":"stage","options":[true]}),
+    ] {
+        let mut broken = definition.clone();
+        broken.pointer_mut(path).unwrap()["rules"] = json!([bad]);
+        assert!(serde_json::from_value::<Definition>(broken).is_err());
+    }
+    w.apply("a", draft(0, definition.clone())).unwrap();
+    w.apply("a", publish(1)).unwrap();
+    let mut pending = Vec::new();
+    for (values, allowed) in [
+        (json!({"stage":"green","title":"A"}), true),
+        (json!({"stage":"amber","title":"B"}), true),
+        (json!({"stage":"red","title":"C"}), false),
+        (json!({"stage":"green"}), false),
+        (json!({"title":"D"}), false),
+    ] {
+        let record = json!({"object":"brief","values":values});
+        let pre: Scenario = serde_json::from_value(json!({"definition":definition,"sample":record,
+            "budgetMinor":1,"estimatedMinor":1,"stepLimit":2}))
+        .unwrap();
+        let result = preview::simulate(pre).unwrap();
+        assert_eq!(
+            result.status,
+            if allowed { "completed" } else { "rejected" }
+        );
+        let cmd: Command = serde_json::from_value(json!({"expectedRevision":w.revision,
+            "change":{"kind":"create","version":2,"record":record}}))
+        .unwrap();
+        pending.push((w.apply("a", cmd).unwrap().instance.unwrap(), allowed));
+    }
+    definition.pointer_mut(path).unwrap()["rules"][1]["options"] = json!(["red"]);
+    w.apply("a", draft(w.revision, definition)).unwrap();
+    w.apply("a", publish(w.revision)).unwrap();
+    let mut w: Workspace =
+        mongodb::bson::deserialize_from_document(mongodb::bson::serialize_to_document(&w).unwrap())
+            .unwrap();
+    for (id, allowed) in pending {
+        let before = snapshot(&w);
+        let result = w.apply(
+            "a",
+            Command {
+                expected_revision: w.revision,
+                change: Change::Advance {
+                    id,
+                    transition: "review".into(),
+                },
+            },
+        );
+        if allowed {
+            assert_eq!(result.unwrap().version, 2);
+        } else {
+            assert!(matches!(result, Err(Failure::Invalid(_))));
+            assert_eq!(snapshot(&w), before);
+        }
+    }
+}
+
+#[test]
+fn reference_state_requires_the_current_unique_target_in_the_same_publication() {
+    let mut d = graph();
+    let mut source = d["objects"][0].clone();
+    source["key"] = json!("source");
+    source["fields"] = json!([source["fields"][0]]);
+    source["states"][1]["terminal"] = json!(false);
+    source["states"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"key":"removed","terminal":true}));
+    source["transitions"].as_array_mut().unwrap().push(json!({
+        "key":"withdraw","from":"delivered","to":"removed","when":{"kind":"always"}
+    }));
+    d["objects"].as_array_mut().unwrap().push(source);
+    d["objects"][0]["fields"][1]["fieldType"]["object"] = json!("source");
+    let path = "/objects/0/transitions/0/when";
+    let check = json!({"kind":"referenceStateIn","field":"parent","states":["delivered"]});
+    *d.pointer_mut(path).unwrap() = json!({"kind":"allOf","rules":[check]});
+    let mut dependent = d["objects"][0].clone();
+    dependent["key"] = json!("dependent");
+    dependent["fields"][1]["fieldType"]["object"] = json!("brief");
+    dependent["transitions"][0]["when"]["rules"][0]["recheckEntry"] = json!(true);
+    d["objects"].as_array_mut().unwrap().push(dependent);
+    let mut w = Workspace::default();
+    for (field, states) in [
+        ("title", json!(["delivered"])),
+        ("parent", json!([])),
+        ("parent", json!(["delivered", "delivered"])),
+        ("parent", json!(["unknown"])),
+    ] {
+        let mut invalid = d.clone();
+        let rule = &mut invalid.pointer_mut(path).unwrap()["rules"][0];
+        rule["field"] = json!(field);
+        rule["states"] = states;
+        let Err(Failure::Invalid(problems)) = w.apply("a", draft(0, invalid)) else {
+            panic!()
+        };
+        assert!(problems.contains(&issue(path, "invalid_transition")));
+    }
+    w.apply("a", draft(0, d.clone())).unwrap();
+    w.apply("a", publish(1)).unwrap();
+    let create = |w: &mut Workspace, record: Value| {
+        let cmd = serde_json::from_value(json!({"expectedRevision":w.revision,
+            "change":{"kind":"create","version":2,"record":record}}))
+        .unwrap();
+        w.apply("a", cmd).unwrap().instance.unwrap()
+    };
+    let root = create(&mut w, json!({"object":"source","values":{"title":"A"}}));
+    let record = json!({"object":"brief","values":{"title":"B","parent":root}});
+    let sample = serde_json::from_value(json!({"definition":d,"sample":record,
+        "budgetMinor":1,"estimatedMinor":1,"stepLimit":2}))
+    .unwrap();
+    let preview = preview::simulate(sample).unwrap();
+    assert_eq!(preview.status, "rejected");
+    assert_eq!(preview.problems[0].code, "missing_sample_target");
+    let first = create(&mut w, record.clone());
+    let second = create(&mut w, record);
+    let absent = create(&mut w, json!({"object":"brief","values":{"title":"C"}}));
+    let advance = |w: &mut Workspace, id: &str, name: &str| {
+        w.apply(
+            "a",
+            Command {
+                expected_revision: w.revision,
+                change: Change::Advance {
+                    id: id.into(),
+                    transition: name.into(),
+                },
+            },
+        )
+    };
+    let rejected = |w: &mut Workspace, id: &str| {
+        let before = snapshot(w);
+        assert!(matches!(advance(w, id, "review"), Err(Failure::Invalid(_))));
+        assert_eq!(snapshot(w), before);
+    };
+    rejected(&mut w, &absent);
+    rejected(&mut w, &first);
+    advance(&mut w, &root, "review").unwrap();
+    let mut w: Workspace =
+        mongodb::bson::deserialize_from_document(mongodb::bson::serialize_to_document(&w).unwrap())
+            .unwrap();
+    for fault in ["missing", "duplicate", "paused", "version", "object"] {
+        let mut broken = w.clone();
+        match fault {
+            "missing" => {
+                broken.instances.remove(0);
+            }
+            "duplicate" => broken.instances.push(broken.instances[0].clone()),
+            "paused" => broken.templates.paused.push(root.clone()),
+            "version" => broken.instances[0].version += 1,
+            "object" => broken.instances[0].record.object = "brief".into(),
+            _ => unreachable!(),
+        }
+        rejected(&mut broken, &first);
+    }
+    advance(&mut w, &first, "review").unwrap();
+    let last = create(
+        &mut w,
+        json!({"object":"dependent","values":{"title":"D","parent":first}}),
+    );
+    advance(&mut w.clone(), &last, "review").unwrap();
+    for fault in ["missing", "step", "state", "paused"] {
+        let mut broken = w.clone();
+        match fault {
+            "missing" => broken.instances[1].history.clear(),
+            "step" => broken.instances[1].history[0].transition = "other".into(),
+            "state" => broken.instances[1].history[0].state = "other".into(),
+            "paused" => broken.templates.paused.push(root.clone()),
+            _ => unreachable!(),
+        }
+        rejected(&mut broken, &last);
+    }
+    advance(&mut w, &root, "withdraw").unwrap();
+    rejected(&mut w, &second);
+    rejected(&mut w, &last);
+    assert_eq!(w.instances[1].state, "delivered");
+    assert_eq!(w.instances[1].history.len(), 1);
+}
+
+#[test]
 fn invalid_graphs_report_the_offending_positions_before_any_publication() {
     let mut model = graph();
     model["objects"] = json!([]);
@@ -308,8 +522,7 @@ fn published_snapshot_survives_rejected_edits_and_old_instances_finish_on_the_ol
 
 pub(crate) fn scenario() -> Value {
     json!({"definition":graph(),"sample":{"object":"brief","values":{"title":"synthetic"}},
-        "budgetMinor":500,"estimatedMinor":500,"reviewer":"independent","qualification":true,
-        "requestedPermissions":["read"],"allowedPermissions":["read"],"stepLimit":3})
+        "budgetMinor":500,"estimatedMinor":500,"stepLimit":3})
 }
 
 #[test]
@@ -345,9 +558,6 @@ fn simulation_replays_without_writes_and_reports_resource_or_step_boundaries() {
     for (field, value, code) in [
         ("estimatedMinor", json!(501), "over_budget"),
         ("estimatedMinor", Value::Null, "cost_unknown"),
-        ("reviewer", Value::Null, "reviewer_missing"),
-        ("qualification", json!(false), "qualification_missing"),
-        ("requestedPermissions", json!(["send"]), "scope_too_broad"),
     ] {
         let mut input = scenario();
         input[field] = value;
@@ -356,6 +566,19 @@ fn simulation_replays_without_writes_and_reports_resource_or_step_boundaries() {
         assert_eq!(rejected["status"], "rejected");
         assert_eq!(rejected["problems"][0]["code"], code);
         assert_eq!(rejected["problems"][0]["path"], format!("/{field}"));
+    }
+    for field in [
+        "qualification",
+        "reviewer",
+        "requestedPermissions",
+        "allowedPermissions",
+    ] {
+        let mut input = scenario();
+        input[field] = json!(true);
+        assert!(
+            serde_json::from_value::<Scenario>(input).is_err(),
+            "{field}"
+        );
     }
     let mut input = scenario();
     input["definition"]["objects"][0]["transitions"]
@@ -400,53 +623,82 @@ async fn nyxid_catalog_and_router_expose_the_same_protected_blueprint_operations
     assert!(
         spec["components"]["schemas"]["BlueprintSnapshot"]["properties"]["operations"].is_null()
     );
-    // The subscription and regulated-service steps must never share an OpenAPI definition.
-    let schemas = &spec["components"]["schemas"];
-    assert!(schemas["ServiceStep"]["oneOf"].is_array());
-    assert!(schemas["RegulatedStep"]["enum"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("withdraw")));
-    assert!(schemas["ServiceEvent"]["properties"]["step"].is_object());
-    assert!(schemas["RegulatedEvent"]["properties"]["operation"].is_object());
+    for schema in [
+        "ServiceStep",
+        "RegulatedStep",
+        "ServiceEvent",
+        "RegulatedEvent",
+        "Inheritance",
+        "Succession",
+    ] {
+        assert!(
+            spec["components"]["schemas"].get(schema).is_none(),
+            "{schema}"
+        );
+    }
+    for (tail, method) in [
+        ("/desk", "get"),
+        ("/software", "post"),
+        ("/software/{order}", "get"),
+        ("/support", "post"),
+        ("/support/{order}", "get"),
+        ("/sales", "post"),
+        ("/editorial", "get"),
+        ("/editorial", "post"),
+        ("/consulting", "get"),
+        ("/consulting", "post"),
+        ("/regulated", "get"),
+        ("/regulated", "post"),
+        ("/incident", "get"),
+        ("/incident", "post"),
+        ("/quality", "get"),
+        ("/quality", "post"),
+        ("/privacy", "get"),
+        ("/privacy", "post"),
+        ("/integrity", "get"),
+        ("/integrity", "post"),
+        ("/improvement", "get"),
+        ("/improvement", "post"),
+        ("/improvement/preview", "post"),
+        ("/settlements", "get"),
+        ("/settlements", "post"),
+        ("/accounting", "get"),
+        ("/accounting", "post"),
+        ("/strategy", "get"),
+        ("/strategy", "post"),
+        ("/strategy/preview", "post"),
+        ("/reporting", "get"),
+        ("/reporting", "post"),
+        ("/reporting/preview", "post"),
+        ("/reporting/consolidation", "get"),
+        ("/lifecycle/relationship", "get"),
+    ] {
+        let template = format!("{root}{tail}");
+        assert!(
+            spec["paths"].get(&template).is_none(),
+            "{method} {template}"
+        );
+        let uri = template
+            .replace("{organization}", "10000000-0000-4000-8000-000000000001")
+            .replace("{order}", "1");
+        let request = Request::builder()
+            .method(method.to_ascii_uppercase().as_str())
+            .uri(uri)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            routes.clone().oneshot(request).await.unwrap().status(),
+            StatusCode::NOT_FOUND,
+            "{method} {template}"
+        );
+    }
     for (tail, method, operation) in [
         ("", "get", "getOrbitBlueprint"),
         ("", "post", "commitOrbitBlueprint"),
         ("/preview", "post", "previewOrbitBlueprint"),
         ("/flows/preview", "post", "previewOrbitFlow"),
-        ("/desk", "get", "getOrbitDesk"),
-        ("/software", "post", "commitOrbitSoftware"),
-        ("/software/{order}", "get", "getOrbitSoftware"),
-        ("/support", "post", "commitOrbitSupport"),
-        ("/support/{order}", "get", "getOrbitSupport"),
-        ("/sales", "post", "commitOrbitSales"),
-        ("/editorial", "get", "getOrbitEditorial"),
-        ("/editorial", "post", "commitOrbitEditorial"),
-        ("/consulting", "get", "getOrbitConsulting"),
-        ("/consulting", "post", "commitOrbitConsulting"),
-        ("/regulated", "get", "getOrbitRegulated"),
-        ("/regulated", "post", "commitOrbitRegulated"),
         ("/lifecycle", "get", "getOrbitLifecycle"),
-        ("/lifecycle/relationship", "get", "getOrbitRelationship"),
         ("/lifecycle", "post", "commitOrbitLifecycle"),
-        ("/incident", "get", "getOrbitIncident"),
-        ("/incident", "post", "commitOrbitIncident"),
-        ("/quality", "get", "getOrbitQuality"),
-        ("/quality", "post", "commitOrbitQuality"),
-        ("/privacy", "get", "getOrbitPrivacy"),
-        ("/privacy", "post", "commitOrbitPrivacy"),
-        ("/integrity", "get", "getOrbitIntegrity"),
-        ("/integrity", "post", "commitOrbitIntegrity"),
-        ("/improvement", "get", "getOrbitImprovement"),
-        ("/improvement", "post", "commitOrbitImprovement"),
-        ("/improvement/preview", "post", "previewOrbitImprovement"),
-        ("/settlements", "get", "getOrbitSettlements"),
-        ("/settlements", "post", "commitOrbitSettlements"),
-        ("/accounting", "get", "getOrbitAccounting"),
-        ("/accounting", "post", "commitOrbitAccounting"),
-        ("/strategy", "get", "getOrbitStrategy"),
-        ("/strategy", "post", "commitOrbitStrategy"),
-        ("/strategy/preview", "post", "previewOrbitStrategy"),
         ("/controls", "get", "getOrbitControls"),
         ("/controls", "post", "commitOrbitControls"),
         ("/governance", "get", "getOrbitGovernance"),
@@ -459,7 +711,6 @@ async fn nyxid_catalog_and_router_expose_the_same_protected_blueprint_operations
         assert_eq!(spec["paths"][&path][method]["operationId"], operation);
         let uri = path
             .replace("{organization}", "10000000-0000-4000-8000-000000000001")
-            .replace("{order}", "1")
             .replace("{id}", "1")
             .replace("{key}", "test-key");
         let req = Request::builder()

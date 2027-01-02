@@ -276,15 +276,12 @@ impl TemplateBook {
     pub(super) fn retired(&self, v: i64) -> bool {
         self.retired.iter().any(|r| r.version == v)
     }
-    // verus-boundary fe12ffdde6a3f9d748265be611bbc08bd34de2eb33d948ed86df7b7eade8e109 Projects the active checkpoint, paused record and action for policy::during_upgrade and performs version retirement lookups.
+    // verus-boundary 3fb82e879557ce074a8bae227eaf174e6d340b5d9455ceb459af2a3bd2a3ca1a Projects the active checkpoint, paused record and action for policy::during_upgrade and performs version retirement lookups.
     pub(super) fn guard(&self, change: &Change) -> Outcome<()> {
         let job = self.open_job();
         let active = job.is_some_and(|j| j.phase == Phase::Active);
         let (paused, new_record, keep) = match change {
-            Change::Template { .. }
-            | Change::Market {
-                action: super::MarketAction::Consent { until: None, .. },
-            } => return Ok(()),
+            Change::Template { .. } => return Ok(()),
             Change::Flow { action }
                 if job.is_none() || !matches!(action, FlowAction::Publish { .. }) =>
             {
@@ -344,9 +341,15 @@ impl Workspace {
         false
     }
 
-    // verus-boundary c427a49d1bff976354bcad44a96f23b11fe92c1f318163c8e2f99624134c9938 Indexes transitive published dependencies and live run stacks for policy::role_preserved.
+    // verus-boundary 922340b6c30578388b87376358ab110e4e37b92533d49edbefdcfb23d3ebb70a Indexes transitive published dependencies and live run stacks for policy::role_preserved, preserving explicit handoffs and read declarations with policy::handoff_required.
     pub(super) fn role_problems(&self, prior: &Version, next: &Definition) -> Vec<UpgradeProblem> {
         let mut problems = vec![];
+        if !policy::handoff_required(prior.definition.handoffs.is_some(), next.handoffs.is_some()) {
+            problems.push(problem("/handoffs", "handoffs_required", vec![], vec![]));
+        }
+        if !policy::handoff_required(prior.definition.reads.is_some(), next.reads.is_some()) {
+            problems.push(problem("/reads", "reads_required", vec![], vec![]));
+        }
         for role in &prior.definition.roles {
             let removed = !next.roles.contains(role);
             if !removed {
@@ -378,7 +381,7 @@ impl Workspace {
             let plan = prior
                 .plan
                 .as_ref()
-                .is_some_and(|p| p.outline.operator == *role || p.outline.reviewer == *role);
+                .is_some_and(|p| p.outline.definition.roles.contains(role));
             if !policy::role_preserved(removed, !runs.is_empty(), active || plan) {
                 let rows = self
                     .instances
@@ -462,7 +465,7 @@ impl Workspace {
         }
     }
 
-    // verus-boundary a86f72563b0281bd25a847144c77227e29450859b927acf6316ac37f5b6f48f9 Maps the three immutable revisions to policy::upgrade_source, policy::merge_side and policy::valid_reference over the projected inventory.
+    // verus-boundary 63c9858186ac95340fb2df15c92ae1073576dc0692894e0e6f48c45470fdfb38 Maps the three immutable revisions to policy::upgrade_source, policy::direct_edit, policy::merge_side and policy::valid_reference over the projected inventory.
     pub(super) fn upgrade_report(&self, plan: &UpgradePlan) -> Outcome<UpgradeReport> {
         let local = self.published().ok_or(Failure::Conflict("not_published"))?;
         let base = self.version(plan.base)?;
@@ -483,7 +486,18 @@ impl Workspace {
         ) {
             return Err(Failure::Conflict("upgrade_source_changed"));
         }
-        let [a, b, c] = [base, local, target]
+        // An edit made directly against this publication has only one branch.
+        // Its immutable parent is the merge base. Independent imports and edits
+        // from older revisions still require the full three-way comparison.
+        let ancestor = if policy::direct_edit(
+            target.source == "manual",
+            target.parent == Some(local.revision),
+        ) {
+            local
+        } else {
+            base
+        };
+        let [a, b, c] = [ancestor, local, target]
             .map(|v| serde_json::to_value(&v.definition).expect("serializable definition"));
         let mut changes = vec![];
         let merged =

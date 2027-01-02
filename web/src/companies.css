@@ -1,8 +1,3 @@
-.capacity-panel .employee-fields { border: 0; padding: 0; }
-.capacity-panel .employee-fields legend { font-weight: 650; padding: 0; }
-.capacity-balances { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(265px, 100%), 1fr)); gap: 12px; }
-.capacity-result { margin-block: 16px; padding: 14px; border-inline-start: 3px solid var(--text-accent); background: var(--panel); }
-.capacity-gap, .capacity-result [role=alert] { font-weight: 650; color: var(--danger, #bb432c); }
 .skill-panel pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 .skill-panel .staff-summary input[type=file] { max-width: 100%; overflow: hidden; }
 .skill-panel .employee-fields { gap: 14px; }
@@ -24,13 +19,6 @@
   .memory-work .memory-fields > form { grid-template-columns: auto 1fr; }
   .memory-work .memory-fields > form > label { grid-column: 1 / -1; }
 }
-.perf-details { margin-block-end: 12px; }
-.perf-panel .chart-entry { grid-template-columns: repeat(auto-fit, minmax(min(228px, 100%), 1fr)); }
-.perf-panel .perf-conflict { grid-template-columns: auto 1fr; align-items: center; margin-bottom: 12px; }
-.perf-panel .perf-conflict input { width: 20px; height: 20px; accent-color: var(--text-accent); }
-.perf-period { padding-top: 10px; }
-.perf-result { margin-top: 12px; }
-.perf-result pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 .duty-details { margin-block: 12px; border-block: 1px solid var(--line); padding-block: 16px; }
 .duty-panel > label.chart-entry, .duty-close .chart-entry { grid-template-columns: 1fr; }
 .duty-panel .duty-schedule { grid-template-columns: repeat(auto-fit, minmax(min(235px, 100%), 1fr)); }
@@ -198,3 +186,47 @@ main.companies[tabindex="-1"]:focus { outline: none; }
 .dispatch-delivery { overflow-wrap: anywhere; }
 .dispatch-delivery section { padding-block: 0.75rem; border-top: 1px solid currentColor; }
 .dispatch-delivery section > p { white-space: pre-wrap; line-height: 1.65; }
+
+.org-map { min-width: 0; margin-block: 18px; color: var(--text-accent); display:flex; flex-direction:column; }
+.org-mode { display:inline-flex; gap:2px; background:#f2f3f8; border-radius:9px; padding:3px; }
+.org-map > .org-mode { align-self:flex-end; margin-bottom:10px; order:-2; }
+.orbit-site .org-mode[role=group] button:not(.primary-button) { background:none; display:inline-flex; cursor:pointer; align-items:center; gap:6px; padding:6px 12px; border-radius:6px; border:0; color:#585d6c; font:500 13px/1.4 var(--font); }
+.orbit-site .org-mode[role=group] button[aria-pressed=true]:not(.primary-button) { color:var(--text-accent); background:white; box-shadow:0 1px 4px #1c1a3f1f; font-weight:650; }
+.org-scroll { overflow: auto; max-height: 540px; border-radius: 14px; border: 1px solid var(--line); background: radial-gradient(var(--line) 1px, transparent 1px) center/16px 16px; padding: 18px 4px; }
+.org-stage { position: relative; margin: auto; }
+.org-stage > svg { position: absolute; inset: 0; }
+.org-stage button { position: absolute; transform: translate(-50%,-50%); display: grid; align-content: center; gap: 4px; width: 140px; height: 68px; font: inherit; background: var(--panel); color: var(--fg); border: 1px solid var(--line); border-radius: 12px; cursor: pointer; }
+.org-stage button:is(:hover, [aria-pressed=true]) { border-color: currentColor; color: var(--text-accent); box-shadow: 0 1px 6px #0001; }
+.org-stage button > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.org-stage small { color: var(--muted); }
+.org-stage button:not(.primary-button) { grid-template-columns:minmax(0,1fr); justify-items:stretch; padding:7px; }
+.org-map .org-stage .org-role { color:var(--text-accent); font-size:12px; font-weight:600; }
+.org-group { font-size:11px; color:#525b72; background:#eef1f6; border-radius:5px; padding:3px 4px; margin-block:3px; }
+.org-group[data-assigned] { color:#086858; background:#dff5ed; }
+.org-stage button .org-duty { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; white-space:normal; font-size:12px; line-height:1.45; color:var(--muted); overflow-wrap:anywhere; }
+.org-connections { order:-1; padding: 4px 0 10px; line-height: 1.6; overflow-wrap: anywhere; color: var(--fg); }
+.org-connections > details { display:inline-block; margin-top:3px; }
+.org-connections > div { padding:9px 12px; margin-top:6px; border-left:3px solid var(--accent); background:var(--wash); border-radius:5px; font-size:13px; }
+.org-connections > div > span { display:block; font-size:12px; font-weight:600; color:var(--text-accent); }
+.org-connections details { font-size:12px; color:var(--muted); }
+
+.orbit-site .companies { padding-top:30px; }
+.orbit-site .companies h1 { font-size:clamp(24px,3vw,30px); letter-spacing:-.025em; }
+.company-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:14px; margin:26px 0; }
+.company-heading > div:first-child { min-width:0; display:flex; flex-wrap:wrap; align-items:center; gap:14px; }
+.company-heading h1 { margin:0; }
+.company-heading small { background:#f1effe; color:var(--text-accent); border-radius:5px; padding:4px 9px; font-weight:550; }
+.company-heading .primary-button { display:inline-flex; align-items:center; gap:7px; }
+.company-modules { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start; gap:14px; }
+.company-modules > details { min-width:0; margin:0; scroll-margin-top:calc(var(--bar) + 14px); }
+.company-modules > details[open] { grid-column:1/-1; }
+.company-modules > details > summary { font-size:15px; font-weight:560; }
+.company-modules > details > summary svg:first-child { color:var(--accent); background:var(--wash); padding:8px; border-radius:9px; width:36px; height:36px; flex:none; }
+.company-modules > details > summary svg:last-child { color:var(--muted); flex:none; }
+.company-modules > details:not([open]):hover { border-color:var(--text-accent); }
+.company-modules .budget { padding:18px 0 0; margin-top:14px; border-top:1px solid var(--line); }
+.company-modules .budget h2 { font-size:18px; }
+@media(max-width:760px) {
+  .company-modules { grid-template-columns:minmax(0,1fr); gap:10px; }
+  .company-modules > details { padding:13px; }
+}

@@ -16,8 +16,6 @@ pub(super) struct MemoryAccess {
     appointment: String,
     profile_version: i64,
     project: Option<String>,
-    /// Reserved. No current authority proves customer rights.
-    customer: Option<String>,
 }
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -217,7 +215,7 @@ impl Reader<'_> {
         )
         .await
     }
-    // verus-boundary c9ee51de8867e8bf0677980dec43249e4b087ea027ff3734e85b81f63c1dd7bd Personal Guild operations are never attempted with a delegated grant. Only withdrawal and revocation can narrow local permissions without reading a fact.
+    // verus-boundary def5b5b174f476389a5f700aef2ed5e3417ca2c8518f73c52830e8ce0c51b330 Personal Guild operations are never attempted with a delegated grant. Only withdrawal and revocation can narrow local permissions without reading a fact.
     async fn authorize(&self, journal: &Journal, restrict: bool, grant: bool) -> Result<()> {
         let book = &self.book;
         let a = book
@@ -231,9 +229,7 @@ impl Reader<'_> {
             return Err(STALE);
         }
         if !rule::context(
-            self.access.customer.is_none(),
             self.staff.eligible(book, p, a, now),
-            true,
             !book.duty.frozen(self.agent),
             self.access.project.is_some() && !grant,
             journal.authorized(self, now),
@@ -295,9 +291,9 @@ impl Reader<'_> {
             .await?
             .unwrap_or_default())
     }
-    // verus-boundary 786c99d3a1e7f8888691a277c788fe0f64fc456df0001e43e03d3b0d4ba1cadd A package for another appointment needs a signed-off knowledge entry that names this package and its source worker.
+    // verus-boundary b9c40ecb98ba980c45d6798d5bce0aa3fd9fc793903ac5f78e8233a0627a3280 A package for another appointment needs a signed-off knowledge entry that names this package and its source worker.
     fn permits(&self, p: &Package) -> bool {
-        let partition = p.access.project == self.access.project && p.access.customer.is_none();
+        let partition = p.access.project == self.access.project;
         let same = p.agent == self.agent && p.access.appointment == self.access.appointment;
         if rule::handover(partition, same, false, false, false) {
             return true;
@@ -311,7 +307,7 @@ impl Reader<'_> {
     }
 }
 impl<'a> Reader<'a> {
-    // verus-boundary 5b2a59fa0c2ff11ef761ff52cc0cee730c558eaba776288f4aff85132c128f47 Resolve the requested term under the caller's current organization account; a syntactically correct employee ID is never a grant.
+    // verus-boundary 8ff88d1726f5930d025fb65dc9a3cd6963016d145f790364e1f394005a9cb9eb Resolve the requested term under the caller's current organization account; a syntactically correct employee ID is never a grant.
     async fn open(
         app: &'a App,
         account: &'a CompanyAccount,
@@ -319,12 +315,6 @@ impl<'a> Reader<'a> {
         access: &'a MemoryAccess,
     ) -> Result<Self> {
         let (org, ws, agent) = target;
-        if access.customer.is_some() {
-            return Err(ApiError(
-                StatusCode::FORBIDDEN,
-                "memory_customer_unverified",
-            ));
-        }
         if !guild::employee_ids(ws, agent)
             || !canonical_uuid(access.appointment.as_bytes())
             || access
@@ -777,11 +767,11 @@ pub(super) async fn update(
     r.write(&input).await.map(Json)
 }
 
-/// Filter before matching or reloading a package. Requires personal Guild eligibility. Customer contexts are unavailable.
+/// Filter before matching or reloading a package. Requires personal Guild eligibility. Only declared internal scopes are accepted.
 #[utoipa::path(post,path="/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/memory/context",operation_id="getEmployeeMemoryContext",
  security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String,Path),("workspace"=String,Path),("agent"=String,Path)),request_body=MemoryQuery,
  responses((status=200,body=MemoryView),(status=401,description="Sign in"),(status=403,description="Unconfirmed access or no personal grant"),(status=404,description="Unavailable"),(status=409,description="Stale revision, profile or staff"),(status=422,description="Invalid input"),(status=503,description="Unconfirmed, retain original request")))]
-// verus-boundary 361bfb53f8a2ffaad9bfc30e7f5b23dd5eed6e9eae8b7fdeba4075c871c42c10 Filter before matching or reloading a package. Requires personal Guild eligibility. Customer contexts are unavailable.
+// verus-boundary 361bfb53f8a2ffaad9bfc30e7f5b23dd5eed6e9eae8b7fdeba4075c871c42c10 Filter before matching or reloading a package. Requires personal Guild eligibility. Only declared internal scopes are accepted.
 pub(super) async fn context(
     State(app): State<App>,
     headers: HeaderMap,

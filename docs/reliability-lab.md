@@ -2,7 +2,34 @@
 
 **English** · [简体中文](reliability-lab.zh.md) · [Acceptance criteria](../spec/catalog.json)
 
+## Use the local Codex API key in an existing isolated project
+
+Use a dedicated local Docker engine with synthetic work only. Verify the private NyxBot service, owner and service address in the shared network first. Keep its port unpublished. Worker identity, tool grants and publication approval remain separate.
+
+Under the original `APP_DEV_PORT_BASE`, put the six non-secret settings in `.chrono-harness/state/app-dev/$APP_DEV_PORT_BASE/nyxbot.json`. Substitute the verified local image ID, approved model and registered service settings. The exercised NyxAgent source revision was `8ff25cbdd82ead0607a8f9e9510cb9ebc4e961a8`. The HTTPS URL must match the named provider in the local Codex configuration exactly. This entry point supports double-quoted top-level `model_provider` and the corresponding `[model_providers.…]` section.
+
+```json
+{"image":"sha256:<64 hex digits>","model":"<approved model>","reasoningEffort":"high","baseUrl":"https://provider.example/","slug":"<registered slug>","port":8495}
+```
+
+Set `reasoningEffort` to a supported level of `low`, `medium` or `high`. For existing installations, add the current value first. Preserve the original receipts before stopping and restarting with a different policy. Readiness confirms the configured policy. Verify the accepted model and usage against the turn receipt.
+
+```sh
+mise run app-dev model-up
+mise run app-dev model-check
+```
+
+On initial startup or after a stop or restart, `model-up` reads `OPENAI_API_KEY` once from `~/.codex/auth.json` and streams it into the container over stdin. A running service is checked in place. Keep the original ID if startup is uncertain. These commands verify configuration and readiness only. Verify actual model calls against the work item, employee, skill, response and independent review.
+
+Sessions live in memory and end on restart. Reconcile pending requests by their original IDs. For key rotation or shutdown, collect outstanding receipts and run `mise run app-dev model-down` to stop and remove the verified container. Project `down` and `purge` also stop it first. Keep the key out of configuration, images, environment files, work items and logs.
+
 ## Reproduce a local Guild work item
+
+In local Compose, the MongoDB 7 replica shared by Orbit and the identity service uses a 10 ms journal commit interval. Shorter batches reduce waiting during sequential authorization checks and may increase disk syncs. Each delivery read still checks the current identity, organization and workspace. Record the interval, concurrency and raw timings when comparing runs. Measure delivery reads separately from model calls.
+
+The local web proxy spaces reads of deliveries, employee service grants and profiles across tabs using `APP_DEV_DELIVERY_INTERVAL_MS`. The first read starts immediately. Compose sets 700 ms to accommodate multiple live checks against the identity service's default 10 requests per second. A projected wait over three seconds returns 429. Disconnecting drops a queued read. In-flight requests can still complete. The page neither retries nor caches drafts. Measure click to complete response, including waiting time, and report all failures. Without this setting the proxy forwards immediately. Direct API clients and other operations retain their existing limits.
+
+For local development, place a credential-free directory at `$APP_DEV_STATE/team/<organization UUID>.json`. See `Directory` in `web/src/team.ts`. Mount only that directory, outside public assets. Access requires a live company administrator matching the subject, issuer, organization and chart version. Match staff by ID. Display roles confer no dispatch authority. Service names describe only matching operation IDs from the same connection. Independent read receipts record the observed scope, time and expiry and require a matching roster and mapping revision. Model settings refer to an approved submission in the same workspace. Regenerate the directory after reviewing changes to the chart. Without a local directory the page uses verified rosters and employee records. Simple mode opens first. Detailed mode adds duties, timestamps and access status.
 
 Use a dedicated local Docker context with seven free contiguous ports, loopback only. Use a Docker Compose version with optional env files, Buildx, openssl 3+, curl, jq, Git, tar, shasum, lsof and timeout. The [Compose manifest](../infra/local/compose.yaml) pins NyxID 0.81.0 and Guild 1.0.0. Guild needs linux/amd64 support, its own MongoDB 8 replica set and Valkey 8 with TLS. The isolated NyxID development proxy can reach services in its loopback namespace. Use synthetic accounts only.
 
@@ -60,6 +87,12 @@ On the dedicated cluster, follow the steps below through `lab-guild-connect`, th
 ### Exercise company operations on the isolated project
 
 For a compatible web-only change, set a new full `APP_DEV_REVISION` and run `mise run app-dev web-only`. This recreates just Web while preserving API containers, identity and volumes. Record both revisions. A mixed deployment cannot establish single-release acceptance.
+
+Fixed revisions verify the Web sources, guides and locale file visible to the running engine. Engines without shared host directories receive those three inputs from the commit on first use. Conflicting copies stop the launch. Temporary archives are removed on exit. Web keeps its read-only mounts.
+
+**Protect running databases.** Before building on the same engine, `up` and `check` require at least 4 GiB available on the MongoDB data volume. A cold build once exhausted a shared disk with about 3.1 GiB free after the build. The check estimates space at one point in time. Concurrent writes can consume the remaining space.
+
+For tight disks, set `APP_DEV_BUILD_CONTEXT` on the same command to a trusted local Docker context on a separate engine and disk with the same architecture. Only local Unix sockets are accepted. The company stays on its original engine. After compilation, the importer requires room for three copies of the uncompressed final archive. It removes the temporary archive on exit. A failed build never falls back to the running engine. After a disk-full error, stop the competing workload and verify the original engine, project and volume. Once space is available, recover through the same entry point and compare the company snapshot. Preserve volumes and other workspaces' images.
 
 By default only Board proves a person is present. Before opting in on a fresh, dedicated installation, verify the [interactive client contract](https://github.com/ChronoAIProject/chrono-guild/blob/v1.0.0/spec/security.md#what-proves-that-a-person-is-there). Orbit must use the person's authorization code grant only on their current request, with a separate callback and S256 PKCE. Never retain or use a refresh credential, even if issued. Exclude offline, proxy and background use. Keep the default if any of this is unknown.
 

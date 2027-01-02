@@ -92,7 +92,7 @@ async fn prepare(app: &App, founder: &HeaderMap) {
     let object = |name: &str| doc! {"key":name,"label":name,"initial":"waiting","fields":[],"transitions":[{"key":"run","from":"waiting","to":"done","when":{"kind":"always"}}]};
     let definition = doc! {"objects":[object("position"),object("review")],"edges":[],"views":[]};
     app.store.durable_collection("orbitBlueprints").insert_one(doc!{
-        "_id":{"issuer":ISSUER,"organization":A},"revision":2_i64,
+        "_id":{"issuer":ISSUER,"organization":A},"revision":2_i64,"receipts":[],
         "versions":[{"revision":1_i64,"draft":null,"source":"manual","namespace":"stable","definition":&definition},
             {"revision":2_i64,"draft":1_i64,"source":"published","namespace":"stable","definition":&definition}]
     }).await.unwrap();
@@ -185,10 +185,12 @@ async fn launch_requires_the_current_person_and_recovers_lost_workspace_by_owner
     assert_eq!(ready["state"], "ready");
     assert_eq!(ready["workspaceId"], WORKSPACE);
     assert_eq!(ready["instances"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        ready["firstTask"]["instanceId"],
-        ready["instances"][0]["id"]
-    );
+    assert!(ready.get("firstTask").is_none());
+    assert!(ready["instances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["workspaceId"] == WORKSPACE));
     assert_eq!(state.lock().unwrap().create_count, 1);
     assert_eq!(
         ready,
@@ -411,7 +413,7 @@ async fn launch_recovers_pre_send_crash_with_original_bytes_and_reconciles_insta
         .unwrap();
     let recovered = expect(&app, M::PUT, &confirm, &founder, command(), 200).await;
     assert_eq!(ready["instances"], recovered["instances"]);
-    assert_eq!(ready["firstTask"], recovered["firstTask"]);
+    assert!(recovered.get("firstTask").is_none());
     assert_eq!(state.lock().unwrap().create_count, 1);
     app.store.db.drop().await.unwrap();
 }

@@ -14,11 +14,11 @@ import type { Device, ExamplePortal } from './examplePortalTools'
 import { Assistant } from './Assistant'
 import { Discussions } from './DiscussionsPage'
 import { BlueprintPage } from './blueprint/BlueprintPage'
-import { Workflow } from 'lucide-react'
+import { Orbit, Workflow } from 'lucide-react'
 import { DeveloperCenter } from './DeveloperCenter'
 import { configFile, isAppConfig, storedDraft } from './config'
 import type { AppConfig } from './config'
-import { isDeveloperTopic, isPortalPath, languageLocation, navigateTo, navigationEvent, pageHref, resolveRoute } from './locale'
+import { isDeveloperTopic, isPortalPath, languageLocation, navigateTo, navigationEvent, pageHref, resolveRoute, takeDeskReturn } from './locale'
 import type { Locale, Page } from './locale'
 import { resourceLinks, messages } from './messages'
 import './styles.css'
@@ -41,7 +41,11 @@ function readRoute() {
   let saved: string | null = null
   try { saved = localStorage.getItem(languageKey) } catch { /* Explicit language URLs also work without storage. */ }
   const url = new URL(location.href)
-  const route = resolveRoute(url, saved)
+  let route = resolveRoute(url, saved)
+  // Keep explicit template previews and published deep links available.
+  if (route.page === 'overview' && !url.search && !url.hash) {
+    route = resolveRoute(new URL(pageHref(route.locale, 'blueprint') + '?studio=1', url), saved)
+  }
   const target = '/' + route.locale + route.suffix
   if (new URL(target, url).href !== url.href) history.replaceState(history.state, '', target)
   document.documentElement.lang = route.locale
@@ -58,11 +62,23 @@ function Application() {
   const [error, setError] = useState<ConfigError | null>(null)
   const [attempt, setAttempt] = useState(0)
   const t = messages(locale, 'shell')
-  const shell = useAccountShell(page, locale, base)
+  const desk = page === 'blueprint' && new URLSearchParams(location.search).get('studio') === '1'
+  const orbit = page === 'companies' || page === 'blueprint' || page === 'account' || page === 'admin' ||
+    page === 'permission-guide' || page === 'discussions'
+  const shell = useAccountShell(page, locale, base, !desk)
   const { account, subject, serviceChat } = shell
   const topic = isDeveloperTopic(page) ? page : undefined
   const section = topic ? 'developers' : page
-  const title = shell.title ?? (topic ? messages(locale, 'developers')[topic] : t[page])
+  const initialRoute = useRef(location.href)
+  useEffect(() => {
+    if (!initialRoute.current || (!account.session && !account.error && !account.leaving)) return
+    const sameDocument = initialRoute.current === location.href
+    initialRoute.current = ''
+    const target = takeDeskReturn(new URL(location.href), sameDocument && !account.leaving ? subject : null)
+    if (target) location.replace(target)
+  }, [account.session, account.error, account.leaving, subject])
+
+  const title = desk ? messages(locale, 'blueprint').studioTitle : shell.title ?? (topic ? messages(locale, 'developers')[topic] : t[page])
   const previousPage = useRef(page)
   const links = resourceLinks(locale)
   const [device, setDevice] = useState<Device>('desktop')
@@ -83,8 +99,8 @@ function Application() {
   }, [])
 
   useEffect(() => {
-    document.title = title + ' · ' + (base?.name ?? t.portal)
-  }, [title, t.portal, base?.name])
+    document.title = title + ' · ' + (orbit ? 'Orbit' : base?.name ?? t.portal)
+  }, [title, t.portal, base?.name, orbit])
 
   useEffect(() => {
     if (previousPage.current !== page && section === 'developers') {
@@ -178,7 +194,7 @@ function Application() {
   const theme = (page === 'studio' ? draft : base)?.theme ?? 'nyx'
   useLayoutEffect(() => { document.documentElement.dataset.theme = theme }, [theme])
 
-  return <div className="site" onClick={event => {
+  return <div className={orbit ? 'site orbit-site' : 'site'} onClick={event => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     const link = event.target instanceof Element ? event.target.closest('a[href]') : null
     if (!(link instanceof HTMLAnchorElement) || link.hasAttribute('download') || (link.target && link.target !== '_self')) return
@@ -189,13 +205,15 @@ function Application() {
     navigateTo(link.pathname + link.search + link.hash)
   }}>
     <header className="topbar portal-header"><div className="topbar-inner">
+      {orbit ? <a className="orbit-brand" href={pageHref(locale, 'blueprint') + '?studio=1'}>
+        <Orbit size={29} strokeWidth={2.2} />Orbit</a> : <>
       <a className="brand portal-brand" href={pageHref(locale, 'overview')} aria-label={t.home}><span className="brand-mark"><Command size={21} strokeWidth={2.4} /></span><span>chrono</span><span className="portal-label">{t.portal}</span></a>
       <nav className="main-nav" aria-label={t.nav}>
         {pages.map(({ id, icon: Icon }) => <a key={id} className={section === id ? 'active' : ''} aria-current={section === id ? 'page' : undefined} href={pageHref(locale, id)}><Icon size={15} aria-hidden="true" />{t[id]}</a>)}
-      </nav>
+      </nav></>}
       {/* Let the destination heading keep focus when a menu item changes the page or section. */}
       <div className="portal-tools" key={page + location.hash}>
-        <a className="docs-link" href={links.docs} aria-label={t.docs} target="_blank" rel="noreferrer"><BookOpen size={15} /><span>{t.docs}</span><ArrowUpRight size={13} /></a>
+        {!orbit && <a className="docs-link" href={links.docs} aria-label={t.docs} target="_blank" rel="noreferrer"><BookOpen size={15} /><span>{t.docs}</span><ArrowUpRight size={13} /></a>}
         <LanguageSwitcher locale={locale} label={t.language} onSelect={selectLanguage} />
         {shell.menu}
       </div>
@@ -203,7 +221,7 @@ function Application() {
     {shell.content ?? (page === 'discussions' ? <Discussions key={account.lastConfirmedSubject} locale={locale} pathname={location.pathname}
       sessionNotice={account.leaving ? 'signingOut' : account.session ? '' : account.error || 'checking'} />
       : page === 'companies' ? <CompaniesPage locale={locale} account={account} />
-      : page === 'blueprint' ? <BlueprintPage locale={locale} subject={account.leaving ? null : subject} hosted={account.session?.hostedNyxID === true} />
+      : page === 'blueprint' ? <BlueprintPage locale={locale} checking={account.leaving || (!account.session && !account.error)} subject={account.leaving ? null : subject} hosted={account.session?.hostedNyxID === true} />
       : section === 'developers' ? <DeveloperCenter locale={locale} topic={topic} onLanguage={selectLanguage} />
       : error !== null ? <main className="shell state-panel" role="alert"><CircleAlert size={25} /><h1>{t.unavailable}</h1>
         <p>{typeof error === 'number' ? t.http.replace('{status}', String(error)) : t[error]}</p>
@@ -211,8 +229,8 @@ function Application() {
       : !base || !draft ? <main className="shell state-panel" role="status">{t.loading}</main>
       : page === 'studio' ? <Studio locale={locale} draft={draft} update={select} reset={reset} device={device} setDevice={setDevice} notice={notice} download={download} />
       : <main className="shell overview"><div className="page-heading"><h2>{t.overview}</h2><span className="connected"><i />{t.connected}</span></div><AppPage config={base} locale={locale} /></main>)}
-    <footer className="footer"><span>{t.template}</span><a href={links.source} target="_blank" rel="noreferrer">{t.source} <ArrowUpRight size={12} /></a></footer>
-    {portal && (account.session || account.error) && <Assistant portal={portal}
+    {!orbit && <footer className="footer"><span>{t.template}</span><a href={links.source} target="_blank" rel="noreferrer">{t.source} <ArrowUpRight size={12} /></a></footer>}
+    {!orbit && portal && (account.session || account.error) && <Assistant portal={portal}
       key={JSON.stringify([subject, serviceChat])} subject={subject} service={serviceChat ? base?.agentService : undefined} />}
   </div>
 }

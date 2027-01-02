@@ -2,7 +2,34 @@
 
 [English](reliability-lab.md) · **简体中文** · [产品验收标准](../spec/catalog.zh.md)
 
+## 在已有的隔离环境中使用本机 Codex API Key
+
+这一步只启动本机 NyxBot 的模型服务。只在本人的专用 Docker 引擎和合成工作区使用。先核对已登记的私有服务、端口、服务标识和允许使用模型的本人。服务地址为共享网络内的 `http://localhost:<port>`，不要向宿主发布这个端口。工单身份、业务服务权限和发帖授权各自独立。
+
+在原 `APP_DEV_PORT_BASE` 对应的 `.chrono-harness/state/app-dev/$APP_DEV_PORT_BASE/nyxbot.json` 中只保存以下六项。将示例值换成当前受信配置。镜像使用已核对的本机 NyxAgent 镜像完整 ID，使用过的源码修订是 `8ff25cbdd82ead0607a8f9e9510cb9ebc4e961a8`。只支持 Codex 顶层 `model_provider` 和同名 `[model_providers.…]` 节中的双引号 HTTPS 地址。模型由本机指定，服务地址必须逐字相同。
+
+```json
+{"image":"sha256:<本机镜像的64位十六进制ID>","model":"<已核模型>","reasoningEffort":"high","baseUrl":"https://provider.example/","slug":"<已登记的服务标识>","port":8495}
+```
+
+`reasoningEffort` 选择模型支持的 `low`、`medium` 或 `high`。已有配置先补入当前实际值。策略变化时先保全运行回执，再按下述停机和启动流程切换。就绪只确认运行策略，模型接受的参数和本次用量须以调用原件另核。
+
+```sh
+mise run app-dev model-up
+mise run app-dev model-check
+```
+
+`model-up` 在首次启动、停止后启动或容器重启后，从 `~/.codex/auth.json` 读取一次 `OPENAI_API_KEY`，通过标准输入送入容器内存。已运行的服务只核对原容器、策略与就绪状态。检查失败时保留原编号和错误，排查后沿用同一入口。检查不会调用模型、发工单或增加权限。实际执行还要核对原工单、经办者、技能、模型回执和独立复核。
+
+服务会话在内存中。重启不会恢复对话。未知结果先按原请求号查证。需要换密钥或停机时，先收妥所有运行回执，再用 `mise run app-dev model-down` 停止并移除已核对的模型容器。项目的 `down` 和 `purge` 也会先停用它。不要把密钥写进上述配置、镜像、环境文件、工单或日志。
+
 ## 隔离 Compose 与正式 Guild 首单
+
+本机 Compose 中，Orbit 与身份服务共用的 MongoDB 7 每 10 毫秒提交一批日志。较短的间隔减少连续核权的等待，也可能增加磁盘同步次数。读取交付内容仍逐次核对当前身份、组织和工作区。对照性能时记录本机日志间隔、并发数和原始耗时，分别统计读稿和模型调用。
+
+本机网页按 `APP_DEV_DELIVERY_INTERVAL_MS` 间隔转交查稿、员工服务登记与员工档案的读取请求。首次立即转交，随后同一入口的所有标签页共用队列。按身份服务每秒 10 次的默认额度和一次查稿的多次实时核权，Compose 采用 700 毫秒。预计等待超过 3 秒时返回 429，取消后从队列移除。已发请求仍可能完成。页面不自动重试或缓存稿件。测量从点击到收完稿件的总时间，单列排队影响及所有失败。未设该值时不排队。直接 API 客户端和其他业务请求仍受各自原限额约束。
+
+本机开发环境可在 `$APP_DEV_STATE/team/<组织 UUID>.json` 放无密分工档案，格式见 `web/src/team.ts` 的 `Directory`。只挂载该目录，文件不能放入网站静态资源。访问需要当前公司管理员本人、签发方、组织和图版匹配。部门与员工均用编号关联，岗位说明不授予派工权。服务字典只解释本次授权回执同一连接中的操作编号。独立的读取凭据只记录已核操作、核验时间与有效期，名单与映射版本也须一致。模型标签关联同工作区已核准的经办运行。修改组织图后须重新核对并生成新版本档案。缺少档案时使用可核对的部门名单和员工登记。页面默认显示简单模式，切到详细可查看职责、时间和权限状态。
 
 开发者可在专用本机 Docker 引擎上复建两次。下例适用于 Apple Silicon、Linux 容器和可信的本地开发环境。需要 Docker Compose（支持可选 env_file）、Buildx、openssl 3 以上、jq、curl、lsof、shasum、timeout、Git 和 tar。镜像完整摘要见 [Compose](../infra/local/compose.yaml) 和 [API 构建文件](../infra/local/api.Dockerfile)。NyxID 0.81.0 和 Orbit 共用 MongoDB 7 的不同数据库，Orbit 另用 Redis。Guild 1.0.0 使用自己的 MongoDB 8.0.26 副本集、加密主密钥和只开放 TLS 的 Valkey 8.0.6。正式服务镜像只有 amd64，ARM 主机必须已具备兼容执行能力。Runner 在宿主运行。
 
@@ -80,6 +107,12 @@ mise run app-dev guild-recovery
 ### 在同一隔离项目联调公司
 
 仅改网页且已核对后端兼容时，设置新的完整 `APP_DEV_REVISION` 后执行 `mise run app-dev web-only`。它只复建 Web，保留运行中的 API、身份服务和卷。记录两端实际版本，不能把混合版本计作同版验收。
+
+固定版本在启动网页前核对运行引擎可见的网页、文档和语言文件。若引擎没有挂载宿主目录，首次启动从该提交传入这三项。已有文件不一致时停止，不覆盖旧目录。临时归档在退出时清除。运行中的网页仍使用原只读挂载。
+
+**保护运行中的数据库**　`up` 和 `check` 在构建前读取当前 MongoDB 数据卷的可用空间。曾有一次冷构建在共享引擎上耗尽空间，退出后只余约 3.1 GiB。同盘编译至少留 4 GiB。这是启动前估算，其他写入仍会影响结果。
+
+空间紧张时，给同一条命令设置 `APP_DEV_BUILD_CONTEXT`，值为另一台同架构、独立磁盘的本机 Docker 引擎的上下文名。仅接受可信本地 Unix 套接字。原引擎继续运行公司。编译结束后，运行端按未压缩成品包大小的三倍预检导入空间，再装载镜像。临时包退出时删除。构建失败不会回落到原引擎。若已有磁盘写满错误，先停止产生占用的操作，核对原引擎、项目和卷，在有空间后用原入口恢复并比对公司快照。不要清卷或清理其他工作区的镜像。
 
 默认只有 Board 能向 Guild 证明本人在场。联调开办时只在新建的专属实例按[官方条件](https://github.com/ChronoAIProject/chrono-guild/blob/v1.0.0/spec/security.md#what-proves-that-a-person-is-there)追加 Orbit。先核对候选仅在用户当前请求中使用本人授权码登录，独立回调、PKCE S256、无自动续签、离线使用、代理代办或后台用令牌。即使提供方返回刷新凭据，应用也不得保存或使用它。未证实这些条件时保持默认。
 

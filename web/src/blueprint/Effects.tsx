@@ -59,7 +59,7 @@ export function Effects({ t,run,item,submit }:{
       submit({kind:'compensate',key,reason:String(new FormData(e.currentTarget).get('reason')).trim()})
     }}>
       <label>{t.effectReason}<input name="reason" required/></label>
-      <button>{provider==='syntheticPublication'?t.effectCorrect:t.effectUndo}</button>
+      <button>{provider==='localCorrection'?t.effectCorrect:t.effectUndo}</button>
     </form>}
   </section>
 }

@@ -15,7 +15,6 @@ export type Launch = {
   plan: { namespace: string; companyLimit: number; available: number; currency: string
     resources: { key: string; label: string; initial: string; transitions: string[] }[] }
   instances: { id: string; workspaceId: string; object: string; state: string }[]
-  firstTask: { id: string; instanceId: string; assignedTo: string; state: string } | null
 }
 
 function positive(n: number) { return Number.isSafeInteger(n) && n > 0 }
@@ -55,7 +54,7 @@ export async function launch(company: CompanyDetail, signal: AbortSignal, action
       !positive(row.plan.available) || row.plan.available > row.plan.companyLimit ||
       (expected && Object.keys(expected).some(field => expected[field as keyof LaunchInput] !== row.input[field as keyof LaunchInput])) ||
       (row.state === 'ready' && (!row.sent || !row.workspaceId || !/^wsp_[0-7][0-9a-hjkmnp-tv-z]{25}$/.test(row.workspaceId) ||
-       row.firstTask?.assignedTo !== row.input.subject || row.instances[0]?.id !== row.firstTask.instanceId ||
+       row.instances.some(r => !r.id) ||
        row.instances.length !== row.plan.resources.length ||
        row.instances.some((r, i) => r.workspaceId !== row.workspaceId || r.object !== row.plan.resources[i].key)))) {
     throw new CompanyError(503, 'launch_unconfirmed')

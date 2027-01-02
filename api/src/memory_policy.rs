@@ -3,17 +3,10 @@
 use vstd::prelude::*;
 
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
-  ok == (internal && appointment && published && employed && (!project || granted))
+  ok == (appointment && employed && (!project || granted))
 ))]
-pub fn context(
-    internal: bool,
-    appointment: bool,
-    published: bool,
-    employed: bool,
-    project: bool,
-    granted: bool,
-) -> bool {
-    internal && appointment && published && employed && (!project || granted)
+pub fn context(appointment: bool, employed: bool, project: bool, granted: bool) -> bool {
+    appointment && employed && (!project || granted)
 }
 #[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
   ok == (same_partition && ((scope==0 && same_employee) || (scope==1 && same_position) || (scope==2 && project) || scope==3))

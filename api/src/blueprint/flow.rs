@@ -1,6 +1,5 @@
 use super::{
     decision::DecisionTable,
-    desk::{DeskBook, DeskRequest},
     effect::{EffectIntent, EffectRequest},
     execution::*,
     model::{identifier, instance_id, issue, keys, label},
@@ -16,8 +15,6 @@ use utoipa::ToSchema;
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq, Default)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct FlowBook {
-    #[serde(default)]
-    pub desk: DeskBook,
     #[serde(default)]
     pub effects: Vec<EffectIntent>,
     pub versions: Vec<FlowVersion>,
@@ -136,6 +133,10 @@ pub enum Action {
     },
     Guild {
         role: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        assignee_node: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reviewer_node: Option<String>,
         goal: String,
         acceptance: String,
         parent: Option<String>,
@@ -160,9 +161,6 @@ pub enum Action {
     rename_all_fields = "camelCase"
 )]
 pub enum FlowAction {
-    Desk {
-        request: DeskRequest,
-    },
     Effect {
         request: EffectRequest,
     },
@@ -229,7 +227,7 @@ impl FlowGraph {
                 .all(|key| input.values.get(key).is_some_and(|s| label(s))),
         )
     }
-    // verus-boundary 9f925d2223e6a7fe11428c33916430cd100b37e750186653079adfbb422046f6 Indexes node references and computes graph reachability and termination for policy::path_problem, policy::flow_limits, policy::join_possible and policy::deadline_valid.
+    // verus-boundary 58d4fe135b8cca793941ff176a015156f95c69acac3482cba4d27fe238a06b64 Indexes node references and computes graph reachability and termination for policy::path_problem, policy::flow_limits, policy::join_possible and policy::deadline_valid.
     pub(super) fn validate_flow(&self, versions: &[FlowVersion]) -> Outcome<()> {
         let mut errors = vec![];
         let mut error = |path: &str, code| errors.push(issue(format!("/graph/{path}"), code));
@@ -384,6 +382,8 @@ impl FlowGraph {
                 }
                 Action::Guild {
                     role,
+                    assignee_node,
+                    reviewer_node,
                     goal,
                     acceptance,
                     parent,
@@ -395,6 +395,11 @@ impl FlowGraph {
                     canceled,
                     timeout,
                 } => {
+                    if !matches!((assignee_node, reviewer_node), (None, None))
+                        && !matches!((assignee_node,reviewer_node),(Some(a),Some(r)) if identifier(a) && identifier(r) && a!=r)
+                    {
+                        invalid("reviewerNode", "invalid_dispatch")
+                    }
                     if !label(role)
                         || !label(goal)
                         || !label(acceptance)
@@ -492,7 +497,7 @@ impl FlowBook {
         }
         Ok(g)
     }
-    // verus-boundary c163c629951b1c5a107fe0978045dab819141ef8bf49717a34256fcff267a1a4 Decodes the action and extracts revision, input and sequence facts for policy::can_publish, policy::daily_allowed, policy::accept_trigger and the pinned interpreter.
+    // verus-boundary 666c21cce56f24027f08d0893cbfd9f2a7c0cb6cd7b0b0eddefcba1bc1d84001 Decodes the action and extracts revision, input and sequence facts for policy::can_publish, policy::daily_allowed, policy::accept_trigger and the pinned interpreter.
     pub(super) fn change(
         &mut self,
         author: &str,
@@ -502,7 +507,6 @@ impl FlowBook {
     ) -> Outcome<()> {
         let revision = receipt.revision;
         match action {
-            FlowAction::Desk { request } => self.desk_change(author, request, receipt, now)?,
             FlowAction::Effect { request } => self.effect_request(author, request, receipt, now)?,
             FlowAction::Save { base, graph } => {
                 graph.validate_flow(&self.versions)?;

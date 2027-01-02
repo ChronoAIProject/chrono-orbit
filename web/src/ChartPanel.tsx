@@ -1,3 +1,4 @@
+import { ChartMap } from "./ChartMap"
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, Network, Plus, Trash2 } from 'lucide-react'
 import { CompanyError } from './companies'
@@ -6,11 +7,18 @@ import { ChartProblem, localDate, organizationChart, unix } from './chart'
 import type { Chart, ChartEdit, ChartView } from './chart'
 
 type Props = { company: CompanyDetail; t: Record<string, string>; reload: () => void }
-const empty: Chart = { nodeKinds: [], nodes: [], relations: [], edges: [], agreements: [] }
+const empty: Chart = { nodeKinds: [], nodes: [], relations: [], edges: [] }
 const lifetime = { from: 0, until: null }
 type Group = keyof Chart
 
 export function ChartPanel({ company, t, reload }: Props) {
+  const panel = useRef<HTMLDetailsElement>(null)
+  useEffect(() => {
+    if (location.hash === '#chart' && panel.current) {
+      panel.current.open = true
+      panel.current.scrollIntoView({block:'start'})
+    }
+  }, [])
   const [view, setView] = useState<ChartView>()
   const [chart, setChart] = useState(empty)
   const [at, setAt] = useState('')
@@ -110,7 +118,6 @@ export function ChartPanel({ company, t, reload }: Props) {
           {field('kind', t.chartKind, chart.relations.map(r => r.kind))}
           {field('source', t.chartSource, nodes)}{field('target', t.chartTarget, nodes)}
         </>}
-        {'peer' in record && field('peer', t.chartPeer)}
         {'scope' in record && field('scope', t.chartScope)}
         {'from' in record && (['from', 'until'] as const).map(k =>
           <label key={k}>{k === 'from' ? t.chartFrom : t.chartUntil}
@@ -130,7 +137,7 @@ export function ChartPanel({ company, t, reload }: Props) {
       {chart[group].map((_, i) => render(group, i))}
     </section>
 
-  return <details className="employee-keys chart-panel" aria-busy={busy} onToggle={event => {
+  return <details id="chart" ref={panel} className="employee-keys chart-panel" aria-busy={busy} onToggle={event => {
     if (event.target === event.currentTarget && event.currentTarget.open && !view && !pending) void run()
   }}>
     <summary><Network size={19} />{t.chartTitle}<ChevronDown size={18} /></summary>
@@ -143,12 +150,12 @@ export function ChartPanel({ company, t, reload }: Props) {
       <div className="chart-slice">
         <h3>{t.chartActive} {view.version ? '#' + view.version : '—'} · {new Date(view.at * 1000).toLocaleString()}</h3>
         {view.active ? <>
+          <ChartMap chart={view.active} t={t} />
           {view.active.nodes.map(n => <article key={n.id}>
             <div><strong>{n.label}</strong> <code>{n.kind} · {n.id}</code></div>
             {view.active?.edges.filter(e => e.source === n.id).map(e =>
               <p key={e.id}>{e.label && <strong>{e.label} · </strong>}{e.kind} → {nodeNames.get(e.target)} · {e.scope}</p>)}
           </article>)}
-          {view.active.agreements.map(a => <p key={a.peer + a.id}>{a.scope} · {a.id} · <code>{a.peer}</code></p>)}
         </> : <p>{t.chartNone}</p>}
         {view.schedule.map(v => <p key={v.version}>#{v.version} · {new Date(v.effectiveAt * 1000).toLocaleString()}</p>)}
       </div>
@@ -160,7 +167,6 @@ export function ChartPanel({ company, t, reload }: Props) {
           {section('nodes', t.chartNodes, c => c.nodes.push({ id: '', label: '', kind: c.nodeKinds[0] ?? '', ...lifetime }))}
           {section('relations', t.chartRelations, c => c.relations.push({ kind: '', acyclic: true, maxOutgoing: null, maxIncoming: null }))}
           {section('edges', t.chartEdges, c => c.edges.push({ id: '', source: '', target: '', kind: c.relations[0]?.kind ?? '', scope: '', ...lifetime }))}
-          {section('agreements', t.chartAgreements, c => c.agreements.push({ id: '', peer: '', scope: '', ...lifetime }))}
           <div className="company-actions">
             <button className="primary-button" disabled={!dirty}>{t.chartSave}</button>
             <button type="button" className="company-link" onClick={() => void run(undefined, true)}>{t.chartReset}</button>

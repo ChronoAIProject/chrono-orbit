@@ -1,0 +1,3365 @@
+{
+  "format": "orbit.work/2",
+  "definition": {
+    "reads": [
+      {
+        "key": "owned_public",
+        "label": "自有时间线 · 公开读数",
+        "role": "p0",
+        "service": "public_feed",
+        "operation": "list_by_author",
+        "view": "source_entries",
+        "limit": 25,
+        "fields": [
+          "record_key", "revision_tag", "source_id", "source_stamp", "origin_ref", "thread_id",
+          "observed_at", "origin_at", "sample_value", "read_unit", "funding", "reach_count",
+          "save_count", "reply_count", "repost_count", "quote_count", "coverage", "qualifiers",
+          "kind", "post_kind", "activity", "related_source_id"
+        ],
+        "choices": [
+          {"field":"kind","options":["owned","reply","repost"]},
+          {"field":"activity","options":["original","quote","reply","repost"]},
+          {"field":"read_unit","options":["public"]},
+          {"field":"funding","options":["unknown"]}
+        ]
+      },
+      {
+        "key": "peer_activity",
+        "label": "同行动态 · 含回复和转发",
+        "role": "p0",
+        "service": "public_feed",
+        "operation": "list_by_author",
+        "view": "source_entries",
+        "limit": 5,
+        "fields": [
+          "record_key", "revision_tag", "source_id", "source_stamp", "origin_ref", "thread_id",
+          "observed_at", "origin_at", "sample_value", "read_unit", "funding", "reach_count",
+          "save_count", "reply_count", "repost_count", "quote_count", "coverage", "qualifiers",
+          "kind", "review_scope", "activity", "related_source_id"
+        ],
+        "choices": [
+          {"field":"kind","options":["peer"]},
+          {"field":"activity","options":["original","quote","reply","repost"]},
+          {"field":"read_unit","options":["public"]},
+          {"field":"funding","options":["unknown"]}
+        ]
+      },
+      {
+        "key": "peer_sample",
+        "label": "同行取样 · 仅原创和引用",
+        "role": "p0",
+        "service": "public_feed",
+        "operation": "list_by_author",
+        "view": "source_entries",
+        "limit": 25,
+        "fields": [
+          "record_key", "revision_tag", "source_id", "source_stamp", "origin_ref", "thread_id",
+          "observed_at", "origin_at", "sample_value", "read_unit", "funding", "reach_count",
+          "save_count", "reply_count", "repost_count", "quote_count", "coverage", "qualifiers",
+          "kind", "review_scope", "activity", "related_source_id", "post_kind"
+        ],
+        "choices": [
+          {"field":"kind","options":["peer"]},
+          {"field":"activity","options":["original","quote"]},
+          {"field":"post_kind","options":["original","quote"]},
+          {"field":"read_unit","options":["public"]},
+          {"field":"funding","options":["unknown"]}
+        ]
+      },
+      {
+        "key": "owned_single",
+        "service": "public_feed",
+        "operation": "get_by_id",
+        "label": "自有单帖 · 按原编号查回",
+        "role": "p0",
+        "view": "source_entries",
+        "limit": 1,
+        "fields": [
+          "record_key",
+          "revision_tag",
+          "source_id",
+          "source_stamp",
+          "origin_ref",
+          "thread_id",
+          "observed_at",
+          "origin_at",
+          "sample_value",
+          "read_unit",
+          "funding",
+          "reach_count",
+          "save_count",
+          "reply_count",
+          "repost_count",
+          "quote_count",
+          "coverage",
+          "qualifiers",
+          "kind",
+          "post_kind",
+          "activity",
+          "related_source_id"
+        ],
+        "choices": [
+          {"field":"kind","options":["owned"]},
+          {"field":"activity","options":["original","quote"]},
+          {"field":"post_kind","options":["original","quote"]},
+          {"field":"read_unit","options":["public"]},
+          {"field":"funding","options":["unknown"]}
+        ]
+      },
+      {
+        "key": "direct_quotes",
+        "service": "public_feed",
+        "operation": "list_quotes",
+        "label": "直接引用 · 核对署名与父帖",
+        "role": "p0",
+        "view": "source_entries",
+        "limit": 10,
+        "fields": [
+          "record_key",
+          "revision_tag",
+          "source_id",
+          "origin_ref",
+          "thread_id",
+          "observed_at",
+          "origin_at",
+          "sample_value",
+          "read_unit",
+          "funding",
+          "reach_count",
+          "save_count",
+          "reply_count",
+          "repost_count",
+          "quote_count",
+          "coverage",
+          "qualifiers",
+          "kind",
+          "activity",
+          "related_source_id",
+          "review_scope",
+          "source_stamp"
+        ],
+        "choices": [
+          {"field":"kind","options":["quote"]},
+          {"field":"activity","options":["quote"]},
+          {"field":"read_unit","options":["public"]},
+          {"field":"funding","options":["unknown"]}
+        ]
+      },
+      {
+        "key": "discussion_replies",
+        "service": "public_feed",
+        "operation": "search_recent",
+        "label": "近期讨论 · 查同一对话的回复",
+        "role": "p0",
+        "view": "source_entries",
+        "limit": 10,
+        "fields": [
+          "record_key",
+          "revision_tag",
+          "source_id",
+          "origin_ref",
+          "thread_id",
+          "observed_at",
+          "origin_at",
+          "sample_value",
+          "read_unit",
+          "funding",
+          "reach_count",
+          "save_count",
+          "reply_count",
+          "repost_count",
+          "quote_count",
+          "coverage",
+          "qualifiers",
+          "kind",
+          "activity",
+          "related_source_id",
+          "review_scope",
+          "source_stamp"
+        ],
+        "choices": [
+          {"field":"kind","options":["discussion"]},
+          {"field":"activity","options":["reply"]},
+          {"field":"read_unit","options":["public"]},
+          {"field":"funding","options":["unknown"]}
+        ]
+      },
+      {
+        "key": "plain_reposts",
+        "service": "public_feed",
+        "operation": "list_reposts",
+        "label": "普通转发 · 核对转发动作",
+        "role": "p0",
+        "view": "source_entries",
+        "limit": 10,
+        "fields": [
+          "record_key",
+          "revision_tag",
+          "source_id",
+          "origin_ref",
+          "thread_id",
+          "observed_at",
+          "origin_at",
+          "sample_value",
+          "read_unit",
+          "funding",
+          "reach_count",
+          "save_count",
+          "reply_count",
+          "repost_count",
+          "quote_count",
+          "coverage",
+          "qualifiers",
+          "kind",
+          "activity",
+          "related_source_id",
+          "review_scope",
+          "source_stamp"
+        ],
+        "choices": [
+          {"field":"kind","options":["repost"]},
+          {"field":"activity","options":["repost"]},
+          {"field":"read_unit","options":["public"]},
+          {"field":"funding","options":["unknown"]}
+        ]
+      },
+      {
+        "key": "repost_account",
+        "service": "public_feed",
+        "operation": "list_repost_accounts",
+        "label": "转发账号 · 查对已读动作的署名",
+        "role": "p0",
+        "view": "source_entries",
+        "limit": 1,
+        "fields": [
+          "record_key",
+          "revision_tag",
+          "source_id",
+          "kind",
+          "origin_ref",
+          "related_source_id",
+          "source_stamp",
+          "observed_at",
+          "coverage",
+          "sample_value",
+          "review_scope",
+          "qualifiers"
+        ],
+        "choices": [{"field":"kind","options":["contributor"]}]
+      },
+      {
+        "key": "selected_material",
+        "label": "指定原文 · 核对素材依据",
+        "role": "p0",
+        "service": "public_feed",
+        "operation": "list_by_author",
+        "view": "source_brief",
+        "limit": 1,
+        "fields": ["observation", "origin", "audience", "constraint"],
+        "choices": [],
+        "links": [
+          {"edge":"material_basis","view":"evidence_sets","state":"collected"},
+          {"edge":"chosen_entry","view":"source_entries","state":"logged",
+            "memberOf":{"group":"material_basis","edge":"snapshot_member","fields":["source_id","sample_value","origin_at"]}}
+        ]
+      }
+    ],
+    "roles": [
+      "p0"
+    ],
+    "objects": [
+      {
+        "key": "material",
+        "label": "运营素材",
+        "fields": [
+          {
+            "key": "observation",
+            "label": "素材内容",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "origin",
+            "label": "出处与观察范围",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "audience",
+            "label": "希望触达的读者",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "constraint",
+            "label": "表达边界",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "internal_note",
+            "label": "内部备注（不交给本次工作）",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          }
+        ],
+        "initial": "ready",
+        "states": [
+          {
+            "key": "ready",
+            "terminal": true
+          }
+        ],
+        "transitions": []
+      },
+      {
+        "key": "angle",
+        "label": "选题研判",
+        "fields": [
+          {
+            "key": "reader_need",
+            "label": "读者需求与疑问",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "approach",
+            "label": "建议角度与理由",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "support",
+            "label": "可引用的观察及出处",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "limits",
+            "label": "表达边界与待核事项",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          }
+        ],
+        "initial": "ready",
+        "states": [
+          {
+            "key": "ready",
+            "terminal": true
+          }
+        ],
+        "transitions": []
+      },
+      {
+        "key": "draft",
+        "label": "内部内容草稿",
+        "fields": [
+          {
+            "key": "headline",
+            "label": "拟题",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "copy",
+            "label": "内部草稿或待补材料说明",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "basis",
+            "label": "依据与适用范围",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "checks",
+            "label": "仍待人工或独立来源核实之处",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          }
+        ],
+        "initial": "ready",
+        "states": [
+          {
+            "key": "ready",
+            "terminal": true
+          }
+        ],
+        "transitions": []
+      },
+      {
+        "key": "source_entry",
+        "label": "来源与读数",
+        "fields": [
+          {
+            "key": "record_key",
+            "label": "记录标识",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "revision_tag",
+            "label": "内容修订",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "source_id",
+            "label": "原来源稳定编号",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "kind",
+            "label": "来源类别",
+            "required": true,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "owned",
+                "peer",
+                "discussion",
+                "reply",
+                "quote",
+                "repost",
+                "contributor",
+                "promotion",
+                "observation",
+                "channel_intent",
+                "channel_observation",
+                "customer_feedback",
+                "campaign",
+                "sync_receipt",
+                "interaction",
+                "interaction_read"
+              ]
+            }
+          },
+          {
+            "key": "origin_ref",
+            "label": "原文地址或本机原件引用",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "related_source_id",
+            "label": "父帖、被引对象或回执原编号",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "channel_request_key",
+            "label": "渠道请求关联号（只记录）",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "channel_scope",
+            "label": "受核渠道、操作者与工作区引用（只记录）",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "source_stamp",
+            "label": "原件修订、摘要或不可变定位",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "observed_at",
+            "label": "实际采样时间",
+            "required": true,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "valid_until",
+            "label": "证据有效至",
+            "required": false,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "coverage",
+            "label": "来源状态",
+            "required": true,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "complete",
+                "partial",
+                "truncated",
+                "missing",
+                "late",
+                "expired",
+                "unconfirmed"
+              ]
+            }
+          },
+          {
+            "key": "sample_value",
+            "label": "原文、选取字段或读数",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "metrics",
+            "label": "实际值、单位、分子／分母及缺值",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "qualifiers",
+            "label": "作者、语言、付费、归因及限制",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "prior_read",
+            "label": "上次同来源读数",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "source_entry"
+            }
+          },
+          {
+            "key": "reach_count",
+            "label": "曝光次数",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "save_count",
+            "label": "收藏次数",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "reply_count",
+            "label": "回复次数",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "quote_count",
+            "label": "引用次数",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "slot_ref",
+            "label": "对应排期",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "plan_slot"
+            }
+          },
+          {
+            "key": "origin_at",
+            "label": "原文发表或渠道回执时间",
+            "required": false,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "post_kind",
+            "label": "实际发布类型",
+            "required": false,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "original",
+                "quote"
+              ]
+            }
+          },
+          {
+            "key": "funding",
+            "label": "推广核查",
+            "required": false,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "natural",
+                "paid",
+                "unknown"
+              ]
+            }
+          },
+          {
+            "key": "read_unit",
+            "label": "计量口径",
+            "required": false,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "organic",
+                "public"
+              ]
+            }
+          },
+          {
+            "key": "organic_count",
+            "label": "自然曝光次数",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "review_scope",
+            "label": "互动复盘批次",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "thread_id",
+            "label": "所在对话的来源编号",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "repost_count",
+            "label": "转发次数",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "activity",
+            "label": "互动分类",
+            "required": false,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "original",
+                "quote",
+                "reply",
+                "repost",
+                "own_thread",
+                "reply_to_quote",
+                "reply_in_quote",
+                "reply_with_root",
+                "repost_quote"
+              ]
+            }
+          }
+        ],
+        "initial": "logged",
+        "states": [
+          {
+            "key": "logged",
+            "terminal": false
+          },
+          {
+            "key": "checked",
+            "terminal": false
+          },
+          {
+            "key": "stale",
+            "terminal": true
+          },
+          {
+            "key": "kept",
+            "terminal": true
+          }
+        ],
+        "transitions": [
+          {
+            "key": "check",
+            "from": "logged",
+            "to": "checked",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "fieldPresent",
+                  "field": "source_stamp"
+                },
+                {
+                  "kind": "choiceIn",
+                  "field": "coverage",
+                  "options": [
+                    "complete",
+                    "partial"
+                  ]
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "sample_value"
+                }
+              ]
+            }
+          },
+          {
+            "key": "flag",
+            "from": "logged",
+            "to": "stale",
+            "when": {
+              "kind": "always"
+            }
+          },
+          {
+            "key": "invalidate",
+            "from": "checked",
+            "to": "stale",
+            "when": {
+              "kind": "always"
+            }
+          },
+          {
+            "key": "retain",
+            "from": "checked",
+            "to": "kept",
+            "when": {
+              "kind": "always"
+            }
+          }
+        ]
+      },
+      {
+        "key": "evidence_set",
+        "label": "采样与证据快照",
+        "fields": [
+          {
+            "key": "record_key",
+            "label": "记录标识",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "revision_tag",
+            "label": "内容修订",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "window_start",
+            "label": "窗口起点（含）",
+            "required": true,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "window_end",
+            "label": "窗口终点（不含）",
+            "required": true,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "source_scope",
+            "label": "来源、已选范围及采样规则",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "unit",
+            "label": "计数单位",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "sampled_at",
+            "label": "采样完成时间",
+            "required": true,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "valid_until",
+            "label": "有效至",
+            "required": false,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "coverage",
+            "label": "覆盖情况",
+            "required": true,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "complete",
+                "partial",
+                "truncated",
+                "missing",
+                "late",
+                "expired",
+                "unconfirmed"
+              ]
+            }
+          },
+          {
+            "key": "coverage_note",
+            "label": "总量、页数、缺页或迟到说明",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "manifest_ref",
+            "label": "冻结清单引用（记录逐条来源、修订或已获准比对表示）",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "previous_set",
+            "label": "上一次快照",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "evidence_set"
+            }
+          },
+          {
+            "key": "change_note",
+            "label": "对照结果与改换原因",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          }
+        ],
+        "initial": "collected",
+        "states": [
+          {
+            "key": "collected",
+            "terminal": false
+          },
+          {
+            "key": "pinned",
+            "terminal": false
+          },
+          {
+            "key": "invalidated",
+            "terminal": true
+          },
+          {
+            "key": "superseded",
+            "terminal": true
+          },
+          {
+            "key": "incomplete",
+            "terminal": true
+          }
+        ],
+        "transitions": [
+          {
+            "key": "pin",
+            "from": "collected",
+            "to": "pinned",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "fieldPresent",
+                  "field": "manifest_ref"
+                },
+                {
+                  "kind": "choiceIn",
+                  "field": "coverage",
+                  "options": [
+                    "complete"
+                  ]
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "valid_until"
+                }
+              ]
+            }
+          },
+          {
+            "key": "flag_gap",
+            "from": "collected",
+            "to": "incomplete",
+            "when": {
+              "kind": "always"
+            }
+          },
+          {
+            "key": "invalidate",
+            "from": "pinned",
+            "to": "invalidated",
+            "when": {
+              "kind": "always"
+            }
+          },
+          {
+            "key": "supersede",
+            "from": "pinned",
+            "to": "superseded",
+            "when": {
+              "kind": "always"
+            }
+          }
+        ]
+      },
+      {
+        "key": "editorial_case",
+        "label": "选题与审稿台帐",
+        "fields": [
+          {
+            "key": "record_key",
+            "label": "记录标识",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "revision_tag",
+            "label": "内容修订",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "title",
+            "label": "拟题或待核事项",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "account_scope",
+            "label": "账号与受众范围（说明，非授权）",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "action_kind",
+            "label": "拟议动作",
+            "required": true,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "original",
+                "reply",
+                "quote",
+                "repost",
+                "correction",
+                "withdrawal",
+                "no_action"
+              ]
+            }
+          },
+          {
+            "key": "draft_ref",
+            "label": "草稿或实际获批产物的原编号引用",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "copy_en",
+            "label": "英文稿",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "reason_zh",
+            "label": "中文理由／可核主张与出处",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "risks",
+            "label": "风险与表达限制",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "signal",
+            "label": "读者动作与评估信号",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "attribution",
+            "label": "署名或读者贡献",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "media_note",
+            "label": "拟用媒体及来源",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "source_set",
+            "label": "本版证据快照",
+            "required": true,
+            "fieldType": {
+              "kind": "reference",
+              "object": "evidence_set"
+            }
+          },
+          {
+            "key": "target_source",
+            "label": "目标原文／父帖",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "source_entry"
+            }
+          },
+          {
+            "key": "previous_case",
+            "label": "上一个稿件版本",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "editorial_case"
+            }
+          },
+          {
+            "key": "fact_check",
+            "label": "事实核对意见及独立依据",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "expression_check",
+            "label": "表达核对意见及独立依据",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "private_note",
+            "label": "单稿私有批注（同公司记录管理员可读）",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          }
+        ],
+        "initial": "registered",
+        "states": [
+          {
+            "key": "registered",
+            "terminal": false
+          },
+          {
+            "key": "facts_checked",
+            "terminal": false
+          },
+          {
+            "key": "expression_checked",
+            "terminal": false
+          },
+          {
+            "key": "approved_internal",
+            "terminal": false
+          },
+          {
+            "key": "held",
+            "terminal": false
+          },
+          {
+            "key": "revision_needed",
+            "terminal": true
+          },
+          {
+            "key": "revoked",
+            "terminal": true
+          },
+          {
+            "key": "superseded",
+            "terminal": true
+          },
+          {
+            "key": "closed",
+            "terminal": true
+          }
+        ],
+        "transitions": [
+          {
+            "key": "check_facts",
+            "from": "registered",
+            "to": "facts_checked",
+            "when": {
+              "kind": "fieldPresent",
+              "field": "fact_check"
+            }
+          },
+          {
+            "key": "check_expression",
+            "from": "facts_checked",
+            "to": "expression_checked",
+            "when": {
+              "kind": "fieldPresent",
+              "field": "expression_check"
+            }
+          },
+          {
+            "key": "record_approval",
+            "from": "expression_checked",
+            "to": "approved_internal",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "choiceIn",
+                  "field": "action_kind",
+                  "options": [
+                    "original"
+                  ]
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "copy_en"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "fact_check"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "expression_check"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "reason_zh"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "signal"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "risks"
+                },
+                {
+                  "kind": "referenceStateIn",
+                  "field": "source_set",
+                  "states": [
+                    "pinned"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "key": "hold",
+            "from": "registered",
+            "to": "held",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "fieldPresent",
+                  "field": "reason_zh"
+                }
+              ]
+            }
+          },
+          {
+            "key": "hold_checked",
+            "from": "expression_checked",
+            "to": "held",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "fieldPresent",
+                  "field": "reason_zh"
+                }
+              ]
+            }
+          },
+          {
+            "key": "request_changes",
+            "from": "expression_checked",
+            "to": "revision_needed",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "fieldPresent",
+                  "field": "reason_zh"
+                }
+              ]
+            }
+          },
+          {
+            "key": "return_registered",
+            "from": "registered",
+            "to": "revision_needed",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "fieldPresent",
+                  "field": "reason_zh"
+                }
+              ]
+            }
+          },
+          {
+            "key": "reopen",
+            "from": "held",
+            "to": "registered",
+            "when": {
+              "kind": "always"
+            }
+          },
+          {
+            "key": "revoke",
+            "from": "approved_internal",
+            "to": "revoked",
+            "when": {
+              "kind": "always"
+            }
+          },
+          {
+            "key": "supersede",
+            "from": "approved_internal",
+            "to": "superseded",
+            "when": {
+              "kind": "always"
+            }
+          },
+          {
+            "key": "close",
+            "from": "approved_internal",
+            "to": "closed",
+            "when": {
+              "kind": "always"
+            }
+          },
+          {
+            "key": "close_draft",
+            "from": "registered",
+            "to": "closed",
+            "when": {
+              "kind": "always"
+            }
+          },
+          {
+            "key": "close_hold",
+            "from": "held",
+            "to": "closed",
+            "when": {
+              "kind": "always"
+            }
+          },
+          {
+            "key": "approve_response",
+            "from": "expression_checked",
+            "to": "approved_internal",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "choiceIn",
+                  "field": "action_kind",
+                  "options": [
+                    "reply",
+                    "quote",
+                    "correction"
+                  ]
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "copy_en"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "fact_check"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "expression_check"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "reason_zh"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "signal"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "risks"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "attribution"
+                },
+                {
+                  "kind": "referenceStateIn",
+                  "field": "source_set",
+                  "states": [
+                    "pinned"
+                  ]
+                },
+                {
+                  "kind": "referenceStateIn",
+                  "field": "target_source",
+                  "states": [
+                    "checked"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "key": "approve_reference",
+            "from": "expression_checked",
+            "to": "approved_internal",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "choiceIn",
+                  "field": "action_kind",
+                  "options": [
+                    "repost",
+                    "withdrawal"
+                  ]
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "fact_check"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "expression_check"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "reason_zh"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "attribution"
+                },
+                {
+                  "kind": "referenceStateIn",
+                  "field": "source_set",
+                  "states": [
+                    "pinned"
+                  ]
+                },
+                {
+                  "kind": "referenceStateIn",
+                  "field": "target_source",
+                  "states": [
+                    "checked"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "key": "plan_slot",
+        "label": "排期与试验时段",
+        "fields": [
+          {
+            "key": "record_key",
+            "label": "记录标识",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "revision_tag",
+            "label": "内容修订",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "window_start",
+            "label": "窗口起点（含）",
+            "required": true,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "window_end",
+            "label": "窗口终点（不含）",
+            "required": true,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "slot_label",
+            "label": "排期标题",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "kind",
+            "label": "排期种类",
+            "required": true,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "proposal",
+                "routine",
+                "trial",
+                "exploration"
+              ]
+            }
+          },
+          {
+            "key": "case_ref",
+            "label": "拟发条目",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "editorial_case"
+            }
+          },
+          {
+            "key": "previous_slot",
+            "label": "原计划版本",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "plan_slot"
+            }
+          },
+          {
+            "key": "experiment",
+            "label": "试验配置／版本",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "pair_ref",
+            "label": "配对编号（探索时可空）",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "arm",
+            "label": "试验臂或拟议组别",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "timing_rule",
+            "label": "时区、观察年龄和容差",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "bias_note",
+            "label": "节日、推广与其他干扰",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "observed_at",
+            "label": "实际观察时间",
+            "required": false,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "measurement",
+            "label": "实际读数记录",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "source_entry"
+            }
+          },
+          {
+            "key": "registered_at",
+            "label": "预登记时间",
+            "required": false,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "expires_at",
+            "label": "稿件有效至",
+            "required": false,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "planned_kind",
+            "label": "预登记发布类型",
+            "required": false,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "original",
+                "quote"
+              ]
+            }
+          },
+          {
+            "key": "series",
+            "label": "栏目",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "opening",
+            "label": "开头方式",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "format",
+            "label": "内容形式",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "cta",
+            "label": "引导行动",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          }
+        ],
+        "initial": "proposed",
+        "states": [
+          {
+            "key": "proposed",
+            "terminal": false
+          },
+          {
+            "key": "recorded",
+            "terminal": false
+          },
+          {
+            "key": "observed",
+            "terminal": true
+          },
+          {
+            "key": "missed",
+            "terminal": true
+          },
+          {
+            "key": "withdrawn",
+            "terminal": true
+          }
+        ],
+        "transitions": [
+          {
+            "key": "record_slot",
+            "from": "proposed",
+            "to": "recorded",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "referenceStateIn",
+                  "field": "case_ref",
+                  "states": [
+                    "approved_internal"
+                  ],
+                  "recheckEntry": true
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "timing_rule"
+                }
+              ]
+            }
+          },
+          {
+            "key": "cancel_plan",
+            "from": "proposed",
+            "to": "withdrawn",
+            "when": {
+              "kind": "always"
+            }
+          },
+          {
+            "key": "record_observation",
+            "from": "recorded",
+            "to": "observed",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "referenceStateIn",
+                  "field": "measurement",
+                  "states": [
+                    "checked"
+                  ]
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "observed_at"
+                }
+              ]
+            }
+          },
+          {
+            "key": "mark_missed",
+            "from": "recorded",
+            "to": "missed",
+            "when": {
+              "kind": "always"
+            }
+          },
+          {
+            "key": "withdraw_slot",
+            "from": "recorded",
+            "to": "withdrawn",
+            "when": {
+              "kind": "always"
+            }
+          }
+        ]
+      },
+      {
+        "key": "learning_note",
+        "label": "复盘与改进待办",
+        "fields": [
+          {
+            "key": "record_key",
+            "label": "记录标识",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "revision_tag",
+            "label": "内容修订",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "kind",
+            "label": "记录种类",
+            "required": true,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "two_periods",
+                "experiment_result",
+                "product_issue",
+                "lesson"
+              ]
+            }
+          },
+          {
+            "key": "finding",
+            "label": "观察或产品问题",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "next_test",
+            "label": "待办及下一次验证",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "method",
+            "label": "成熟期、口径、检验及单位",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "result_summary",
+            "label": "胜平负、有效对数、分母、中位数及缺值",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "limitation",
+            "label": "反例、排除项和适用范围",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "review_note",
+            "label": "独立复核依据或采纳／拒绝理由",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "baseline",
+            "label": "前期证据",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "evidence_set"
+            }
+          },
+          {
+            "key": "current",
+            "label": "本期证据",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "evidence_set"
+            }
+          },
+          {
+            "key": "supersedes",
+            "label": "原结论记录",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "learning_note"
+            }
+          },
+          {
+            "key": "owner_role",
+            "label": "下次由哪个岗位复核",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          }
+        ],
+        "initial": "proposed",
+        "states": [
+          {
+            "key": "proposed",
+            "terminal": false
+          },
+          {
+            "key": "checked",
+            "terminal": false
+          },
+          {
+            "key": "adopted",
+            "terminal": true
+          },
+          {
+            "key": "rejected",
+            "terminal": true
+          },
+          {
+            "key": "unknown",
+            "terminal": true
+          }
+        ],
+        "transitions": [
+          {
+            "key": "check_result",
+            "from": "proposed",
+            "to": "checked",
+            "when": {
+              "kind": "fieldPresent",
+              "field": "review_note"
+            }
+          },
+          {
+            "key": "adopt",
+            "from": "checked",
+            "to": "adopted",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "fieldPresent",
+                  "field": "result_summary"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "method"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "next_test"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "review_note"
+                },
+                {
+                  "kind": "referenceStateIn",
+                  "field": "current",
+                  "states": [
+                    "pinned"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "key": "reject",
+            "from": "checked",
+            "to": "rejected",
+            "when": {
+              "kind": "always"
+            }
+          },
+          {
+            "key": "keep_unknown",
+            "from": "proposed",
+            "to": "unknown",
+            "when": {
+              "kind": "always"
+            }
+          }
+        ]
+      },
+      {
+        "key": "shift_note",
+        "label": "值班与交接",
+        "fields": [
+          {
+            "key": "record_key",
+            "label": "记录标识",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "revision_tag",
+            "label": "内容修订",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "window_start",
+            "label": "窗口起点（含）",
+            "required": true,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "window_end",
+            "label": "窗口终点（不含）",
+            "required": true,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "scope",
+            "label": "公司工作范围与定义、连接或配置版本",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "owner_roles",
+            "label": "当班职责，可兼任",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "condition",
+            "label": "当班情形",
+            "required": true,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "ready",
+                "unresolved",
+                "expired",
+                "no_access",
+                "empty",
+                "offline"
+              ]
+            }
+          },
+          {
+            "key": "first_case",
+            "label": "首要事项",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "editorial_case"
+            }
+          },
+          {
+            "key": "first_reason",
+            "label": "首项理由",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "first_due",
+            "label": "首项截止",
+            "required": false,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "second_case",
+            "label": "次要事项",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "editorial_case"
+            }
+          },
+          {
+            "key": "second_reason",
+            "label": "次项理由",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "second_due",
+            "label": "次项截止",
+            "required": false,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "change_summary",
+            "label": "这段周期的变化",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "product_question",
+            "label": "一个产品问题",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "next_test",
+            "label": "下一次验证",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "strategy_note",
+            "label": "策略留言（同公司记录管理员可读）",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "prior_shift",
+            "label": "上一班记录",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "shift_note"
+            }
+          },
+          {
+            "key": "adopted_input",
+            "label": "已采纳经验的记录编号",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "learning_note"
+            }
+          }
+        ],
+        "initial": "logged",
+        "states": [
+          {
+            "key": "logged",
+            "terminal": false
+          },
+          {
+            "key": "handoff_recorded",
+            "terminal": false
+          },
+          {
+            "key": "taken",
+            "terminal": true
+          },
+          {
+            "key": "closed",
+            "terminal": true
+          }
+        ],
+        "transitions": [
+          {
+            "key": "record_handoff",
+            "from": "logged",
+            "to": "handoff_recorded",
+            "when": {
+              "kind": "fieldPresent",
+              "field": "change_summary"
+            }
+          },
+          {
+            "key": "record_takeover",
+            "from": "handoff_recorded",
+            "to": "taken",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "choiceIn",
+                  "field": "condition",
+                  "options": [
+                    "ready"
+                  ]
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "change_summary"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "first_case"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "first_reason"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "first_due"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "second_case"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "second_reason"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "second_due"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "product_question"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "next_test"
+                }
+              ]
+            }
+          },
+          {
+            "key": "close_empty",
+            "from": "logged",
+            "to": "closed",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "choiceIn",
+                  "field": "condition",
+                  "options": [
+                    "empty"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "key": "close_unresolved",
+            "from": "handoff_recorded",
+            "to": "closed",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "choiceIn",
+                  "field": "condition",
+                  "options": [
+                    "unresolved",
+                    "expired",
+                    "no_access",
+                    "empty",
+                    "offline"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "key": "duty_card",
+        "label": "岗位手册与分工",
+        "fields": [
+          {
+            "key": "title",
+            "label": "任务名称",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "duty",
+            "label": "本岗职责",
+            "required": true,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "analytics",
+                "community",
+                "research",
+                "planning",
+                "editing",
+                "delivery",
+                "review"
+              ]
+            }
+          },
+          {
+            "key": "revision_tag",
+            "label": "手册版本",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "scope",
+            "label": "负责范围与限制",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "trigger",
+            "label": "何时开始",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "materials",
+            "label": "先核哪些材料",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "deliverable",
+            "label": "要交付什么",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "exceptions",
+            "label": "缺证或冲突时怎么办",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "next_duty",
+            "label": "交接给",
+            "required": true,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "analytics",
+                "community",
+                "research",
+                "planning",
+                "editing",
+                "delivery",
+                "review"
+              ]
+            }
+          },
+          {
+            "key": "assignee",
+            "label": "拟由谁处理（可兼任，不授予权限）",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "skill_ref",
+            "label": "技能及版本要求",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "supersedes",
+            "label": "替代哪份手册",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "duty_card"
+            }
+          }
+        ],
+        "initial": "proposed",
+        "states": [
+          {
+            "key": "proposed",
+            "terminal": false
+          },
+          {
+            "key": "active",
+            "terminal": false
+          },
+          {
+            "key": "archived",
+            "terminal": true
+          }
+        ],
+        "transitions": [
+          {
+            "key": "activate",
+            "from": "proposed",
+            "to": "active",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "fieldPresent",
+                  "field": "scope"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "trigger"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "materials"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "deliverable"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "exceptions"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "next_duty"
+                }
+              ]
+            }
+          },
+          {
+            "key": "discard",
+            "from": "proposed",
+            "to": "archived",
+            "when": {
+              "kind": "always"
+            }
+          },
+          {
+            "key": "retire",
+            "from": "active",
+            "to": "archived",
+            "when": {
+              "kind": "always"
+            }
+          }
+        ]
+      },
+      {
+        "key": "desk_note",
+        "label": "策略留言与单稿批注",
+        "fields": [
+          {
+            "key": "title",
+            "label": "待决定的问题",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "scope",
+            "label": "适用范围",
+            "required": true,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "strategy",
+                "item",
+                "defer",
+                "followup"
+              ]
+            }
+          },
+          {
+            "key": "revision_tag",
+            "label": "留言版本",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "owner",
+            "label": "接收岗位",
+            "required": true,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "analytics",
+                "community",
+                "research",
+                "planning",
+                "editing",
+                "delivery",
+                "review"
+              ]
+            }
+          },
+          {
+            "key": "detail",
+            "label": "具体意见（仅本公司管理人员可读）",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "reason",
+            "label": "依据与风险",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "due",
+            "label": "最晚处理时间",
+            "required": false,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "case_ref",
+            "label": "针对这版稿件",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "editorial_case"
+            }
+          },
+          {
+            "key": "shift_ref",
+            "label": "针对这次班次",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "shift_note"
+            }
+          },
+          {
+            "key": "prior",
+            "label": "上一次留言",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "desk_note"
+            }
+          },
+          {
+            "key": "next_check",
+            "label": "何时能继续",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          }
+        ],
+        "initial": "logged",
+        "states": [
+          {
+            "key": "logged",
+            "terminal": false
+          },
+          {
+            "key": "shared",
+            "terminal": false
+          },
+          {
+            "key": "closed",
+            "terminal": true
+          },
+          {
+            "key": "withdrawn",
+            "terminal": true
+          }
+        ],
+        "transitions": [
+          {
+            "key": "share_strategy",
+            "from": "logged",
+            "to": "shared",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "choiceIn",
+                  "field": "scope",
+                  "options": [
+                    "strategy"
+                  ]
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "shift_ref"
+                }
+              ]
+            }
+          },
+          {
+            "key": "share_item",
+            "from": "logged",
+            "to": "shared",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "choiceIn",
+                  "field": "scope",
+                  "options": [
+                    "item"
+                  ]
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "case_ref"
+                }
+              ]
+            }
+          },
+          {
+            "key": "share_followup",
+            "from": "logged",
+            "to": "shared",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "choiceIn",
+                  "field": "scope",
+                  "options": [
+                    "defer",
+                    "followup"
+                  ]
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "case_ref"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "due"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "next_check"
+                }
+              ]
+            }
+          },
+          {
+            "key": "cancel",
+            "from": "logged",
+            "to": "withdrawn",
+            "when": {
+              "kind": "always"
+            }
+          },
+          {
+            "key": "withdraw",
+            "from": "shared",
+            "to": "withdrawn",
+            "when": {
+              "kind": "always"
+            }
+          },
+          {
+            "key": "close",
+            "from": "shared",
+            "to": "closed",
+            "when": {
+              "kind": "always"
+            }
+          }
+        ]
+      },
+      {
+        "key": "community_advice",
+        "label": "读者问题与互动建议",
+        "fields": [
+          {
+            "key": "question",
+            "label": "读者原话或公开贡献",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "revision_tag",
+            "label": "建议版本",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "source",
+            "label": "对话或贡献原件",
+            "required": true,
+            "fieldType": {
+              "kind": "reference",
+              "object": "source_entry"
+            }
+          },
+          {
+            "key": "parent",
+            "label": "父帖",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "source_entry"
+            }
+          },
+          {
+            "key": "credit",
+            "label": "作者与署名要求",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "previous",
+            "label": "已有答复与重复联系风险",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "decision",
+            "label": "建议动作",
+            "required": true,
+            "fieldType": {
+              "kind": "choice",
+              "options": [
+                "reply",
+                "ack",
+                "quote",
+                "skip"
+              ]
+            }
+          },
+          {
+            "key": "reason",
+            "label": "中文建议理由与边界",
+            "required": true,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "valid_until",
+            "label": "建议截止",
+            "required": true,
+            "fieldType": {
+              "kind": "dateTime"
+            }
+          },
+          {
+            "key": "wording",
+            "label": "英文候选内容",
+            "required": false,
+            "fieldType": {
+              "kind": "text"
+            }
+          },
+          {
+            "key": "prior",
+            "label": "替代的建议",
+            "required": false,
+            "fieldType": {
+              "kind": "reference",
+              "object": "community_advice"
+            }
+          }
+        ],
+        "initial": "logged",
+        "states": [
+          {
+            "key": "logged",
+            "terminal": false
+          },
+          {
+            "key": "candidate",
+            "terminal": false
+          },
+          {
+            "key": "skipped",
+            "terminal": true
+          },
+          {
+            "key": "retired",
+            "terminal": true
+          }
+        ],
+        "transitions": [
+          {
+            "key": "refer_reply",
+            "from": "logged",
+            "to": "candidate",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "choiceIn",
+                  "field": "decision",
+                  "options": [
+                    "reply",
+                    "ack"
+                  ]
+                },
+                {
+                  "kind": "referenceStateIn",
+                  "field": "source",
+                  "states": [
+                    "checked"
+                  ]
+                },
+                {
+                  "kind": "referenceStateIn",
+                  "field": "parent",
+                  "states": [
+                    "checked"
+                  ]
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "wording"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "previous"
+                }
+              ]
+            }
+          },
+          {
+            "key": "refer_quote",
+            "from": "logged",
+            "to": "candidate",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "choiceIn",
+                  "field": "decision",
+                  "options": [
+                    "quote"
+                  ]
+                },
+                {
+                  "kind": "referenceStateIn",
+                  "field": "source",
+                  "states": [
+                    "checked"
+                  ]
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "credit"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "wording"
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "previous"
+                }
+              ]
+            }
+          },
+          {
+            "key": "skip",
+            "from": "logged",
+            "to": "skipped",
+            "when": {
+              "kind": "allOf",
+              "rules": [
+                {
+                  "kind": "choiceIn",
+                  "field": "decision",
+                  "options": [
+                    "skip"
+                  ]
+                },
+                {
+                  "kind": "fieldPresent",
+                  "field": "reason"
+                }
+              ]
+            }
+          },
+          {
+            "key": "drop",
+            "from": "logged",
+            "to": "retired",
+            "when": {
+              "kind": "always"
+            }
+          },
+          {
+            "key": "expire",
+            "from": "candidate",
+            "to": "retired",
+            "when": {
+              "kind": "always"
+            }
+          }
+        ]
+      }
+    ],
+    "edges": [
+      {
+        "key": "material_basis",
+        "from": "material",
+        "to": "evidence_set",
+        "maxTargets": 1
+      },
+      {
+        "key": "chosen_entry",
+        "from": "material",
+        "to": "source_entry",
+        "maxTargets": 1
+      },
+      {
+        "key": "snapshot_member",
+        "from": "evidence_set",
+        "to": "source_entry",
+        "maxTargets": 64
+      },
+      {
+        "key": "shift_schedule",
+        "from": "shift_note",
+        "to": "plan_slot",
+        "maxTargets": 16
+      },
+      {
+        "key": "shift_duties",
+        "from": "shift_note",
+        "to": "duty_card",
+        "maxTargets": 7
+      }
+    ],
+    "views": [
+      {
+        "key": "source_brief",
+        "object": "material",
+        "columns": [
+          "observation",
+          "origin",
+          "audience",
+          "constraint"
+        ],
+        "countByState": false,
+        "openUi": "{\"layout\":\"root = Table([Column(\\\"observation\\\"), Column(\\\"origin\\\"), Column(\\\"audience\\\"), Column(\\\"constraint\\\")])\",\"captions\":{\"states\":{\"ready\":\"可用\"},\"transitions\":{},\"options\":{},\"edges\":{\"material_basis\":\"素材依据\",\"chosen_entry\":\"选中原文\"}}}"
+      },
+      {
+        "key": "angle_handoff",
+        "object": "angle",
+        "columns": [
+          "reader_need",
+          "approach",
+          "support",
+          "limits"
+        ],
+        "countByState": false,
+        "openUi": "{\"layout\":\"root = Table([Column(\\\"reader_need\\\"), Column(\\\"approach\\\"), Column(\\\"support\\\"), Column(\\\"limits\\\")])\",\"captions\":{\"states\":{\"ready\":\"可用\"},\"transitions\":{},\"options\":{},\"edges\":{}}}"
+      },
+      {
+        "key": "draft_review",
+        "object": "draft",
+        "columns": [
+          "headline",
+          "copy",
+          "basis",
+          "checks"
+        ],
+        "countByState": false,
+        "openUi": "{\"layout\":\"root = Table([Column(\\\"headline\\\"), Column(\\\"copy\\\"), Column(\\\"basis\\\"), Column(\\\"checks\\\")])\",\"captions\":{\"states\":{\"ready\":\"可用\"},\"transitions\":{},\"options\":{},\"edges\":{}}}"
+      },
+      {
+        "key": "source_entries",
+        "object": "source_entry",
+        "columns": [
+          "source_id",
+          "kind",
+          "revision_tag",
+          "coverage",
+          "origin_ref",
+          "source_stamp",
+          "observed_at",
+          "valid_until",
+          "sample_value",
+          "metrics",
+          "qualifiers",
+          "prior_read",
+          "record_key",
+          "reach_count",
+          "save_count",
+          "reply_count",
+          "quote_count",
+          "slot_ref",
+          "origin_at",
+          "post_kind",
+          "funding",
+          "read_unit",
+          "organic_count",
+          "review_scope",
+          "thread_id",
+          "repost_count",
+          "activity",
+          "related_source_id"
+        ],
+        "countByState": true,
+        "openUi": "{\"layout\":\"root = Card([Heading(\\\"source_id\\\"), Badge(\\\"kind\\\"), Badge(\\\"revision_tag\\\"), Badge(\\\"coverage\\\"), Paragraph(\\\"origin_ref\\\"), Paragraph(\\\"source_stamp\\\"), Badge(\\\"observed_at\\\"), Badge(\\\"valid_until\\\"), Paragraph(\\\"sample_value\\\"), Paragraph(\\\"metrics\\\"), Paragraph(\\\"qualifiers\\\"), Paragraph(\\\"prior_read\\\"), Paragraph(\\\"record_key\\\"), Metric(\\\"reach_count\\\"), Metric(\\\"save_count\\\"), Metric(\\\"reply_count\\\"), Metric(\\\"quote_count\\\"), Paragraph(\\\"slot_ref\\\"), Badge(\\\"origin_at\\\"), Badge(\\\"post_kind\\\"), Badge(\\\"funding\\\"), Badge(\\\"read_unit\\\"), Metric(\\\"organic_count\\\"), Paragraph(\\\"review_scope\\\"), Paragraph(\\\"thread_id\\\"), Metric(\\\"repost_count\\\"), Badge(\\\"activity\\\"), Paragraph(\\\"related_source_id\\\")])\",\"captions\":{\"states\":{\"logged\":\"已登记\",\"checked\":\"已人工核对\",\"stale\":\"待重新核对\",\"kept\":\"保留为历史证据\"},\"transitions\":{\"check\":\"核对原件\",\"flag\":\"标记待核\",\"invalidate\":\"发现过期或冲突\",\"retain\":\"保留本次记录\"},\"options\":{\"kind\":{\"owned\":\"自有内容\",\"peer\":\"同行内容\",\"discussion\":\"讨论\",\"reply\":\"回复\",\"quote\":\"引用\",\"repost\":\"转发\",\"contributor\":\"贡献者\",\"promotion\":\"推广\",\"observation\":\"观察读数\",\"channel_intent\":\"渠道意图记录\",\"channel_observation\":\"渠道观察记录\",\"customer_feedback\":\"读者反馈\",\"campaign\":\"互动复盘起点\",\"sync_receipt\":\"覆盖范围回执\",\"interaction\":\"本方实际互动记录\",\"interaction_read\":\"互动对象读数\"},\"coverage\":{\"complete\":\"完整\",\"partial\":\"部分\",\"truncated\":\"截断\",\"missing\":\"缺失\",\"late\":\"迟到\",\"expired\":\"过期\",\"unconfirmed\":\"待核\"},\"post_kind\":{\"original\":\"原创\",\"quote\":\"引用\"},\"funding\":{\"natural\":\"确认无推广\",\"paid\":\"有推广\",\"unknown\":\"尚未核实\"},\"read_unit\":{\"organic\":\"自然曝光次数\",\"public\":\"公开曝光次数\"},\"activity\":{\"original\":\"原创\",\"quote\":\"引用\",\"reply\":\"回复\",\"repost\":\"转发\",\"own_thread\":\"本帖对话\",\"reply_to_quote\":\"回复直接引用\",\"reply_in_quote\":\"引用下的回复\",\"reply_with_root\":\"附原文的回复\",\"repost_quote\":\"转发直接引用\"}},\"edges\":{}},\"rates\":[{\"label\":\"每千次曝光的收藏数\",\"numerator\":\"save_count\",\"denominator\":\"reach_count\",\"scale\":1000,\"digits\":2},{\"label\":\"每千次曝光的回复数\",\"numerator\":\"reply_count\",\"denominator\":\"reach_count\",\"scale\":1000,\"digits\":2}],\"latest\":{\"label\":\"自有内容 · 公开读数合计（部分样本）\",\"by\":\"source_id\",\"at\":\"observed_at\",\"states\":[\"logged\",\"checked\"],\"where\":{\"kind\":[\"owned\"]},\"history\":{\"unit\":\"read_unit\",\"label\":\"自有内容 · 按发表时间回看\",\"created\":\"origin_at\",\"category\":\"post_kind\",\"include\":[\"original\",\"quote\"],\"body\":\"sample_value\",\"metrics\":[\"reach_count\",\"save_count\",\"reply_count\",\"quote_count\",\"repost_count\"],\"limit\":15,\"offsetMinutes\":480}},\"windows\":{\"label\":\"互动复盘 · 与时段试验分开\",\"by\":\"source_id\",\"at\":\"origin_at\",\"read\":\"observed_at\",\"batch\":\"review_scope\",\"batchValue\":\"首轮互动\",\"kind\":\"kind\",\"origin\":\"campaign\",\"sync\":\"sync_receipt\",\"event\":\"interaction\",\"sample\":\"interaction_read\",\"states\":[\"checked\"],\"where\":{\"coverage\":[\"complete\"]},\"unit\":\"read_unit\",\"unitValue\":\"public\",\"action\":\"activity\",\"intersection\":[\"reply_to_quote\",\"repost_quote\"],\"targets\":[\"related_source_id\",\"thread_id\"],\"metrics\":[\"reach_count\",\"save_count\",\"reply_count\",\"repost_count\"],\"beforeMinutes\":1440,\"afterMinutes\":1440,\"offsetMinutes\":480,\"ranges\":[{\"label\":\"发布后 36 小时\",\"minutes\":2160},{\"label\":\"首轮互动\",\"start\":\"2026-12-19T09:00:00Z\",\"minutes\":1440,\"count\":3}]}}"
+      },
+      {
+        "key": "evidence_sets",
+        "object": "evidence_set",
+        "columns": [
+          "record_key",
+          "revision_tag",
+          "coverage",
+          "window_start",
+          "window_end",
+          "sampled_at",
+          "valid_until",
+          "source_scope",
+          "unit",
+          "coverage_note",
+          "manifest_ref",
+          "previous_set",
+          "change_note"
+        ],
+        "countByState": true,
+        "openUi": "{\"layout\":\"root = Card([Heading(\\\"record_key\\\"), Badge(\\\"revision_tag\\\"), Badge(\\\"coverage\\\"), Badge(\\\"window_start\\\"), Badge(\\\"window_end\\\"), Badge(\\\"sampled_at\\\"), Badge(\\\"valid_until\\\"), Paragraph(\\\"source_scope\\\"), Badge(\\\"unit\\\"), Paragraph(\\\"coverage_note\\\"), Paragraph(\\\"manifest_ref\\\"), Paragraph(\\\"previous_set\\\"), Paragraph(\\\"change_note\\\")])\",\"captions\":{\"states\":{\"collected\":\"已登记采样\",\"pinned\":\"已人工固定范围\",\"invalidated\":\"来源已失效\",\"superseded\":\"已有更新版本\",\"incomplete\":\"证据不足\"},\"transitions\":{\"pin\":\"登记冻结清单\",\"flag_gap\":\"记录缺页或缺证\",\"invalidate\":\"记录来源失效\",\"supersede\":\"保留旧快照并标记已换版\"},\"options\":{\"coverage\":{\"complete\":\"完整\",\"partial\":\"部分\",\"truncated\":\"截断\",\"missing\":\"缺失\",\"late\":\"迟到\",\"expired\":\"过期\",\"unconfirmed\":\"待核\"}},\"edges\":{\"snapshot_member\":\"快照内的来源\"}},\"timeline\":[{\"at\":\"window_start\"},{\"at\":\"window_end\"},{\"at\":\"sampled_at\",\"note\":\"coverage_note\"},{\"at\":\"valid_until\"}]}"
+      },
+      {
+        "key": "editorial_cases",
+        "object": "editorial_case",
+        "columns": [
+          "title",
+          "action_kind",
+          "revision_tag",
+          "draft_ref",
+          "copy_en",
+          "reason_zh",
+          "source_set",
+          "target_source",
+          "previous_case",
+          "attribution",
+          "media_note",
+          "risks",
+          "signal",
+          "fact_check",
+          "expression_check",
+          "record_key"
+        ],
+        "countByState": true,
+        "openUi": "{\"layout\":\"root = Card([Heading(\\\"title\\\"), Badge(\\\"action_kind\\\"), Badge(\\\"revision_tag\\\"), Paragraph(\\\"draft_ref\\\"), Paragraph(\\\"copy_en\\\"), Paragraph(\\\"reason_zh\\\"), Paragraph(\\\"source_set\\\"), Paragraph(\\\"target_source\\\"), Paragraph(\\\"previous_case\\\"), Paragraph(\\\"attribution\\\"), Paragraph(\\\"media_note\\\"), Paragraph(\\\"risks\\\"), Paragraph(\\\"signal\\\"), Paragraph(\\\"fact_check\\\"), Paragraph(\\\"expression_check\\\"), Paragraph(\\\"record_key\\\")])\",\"captions\":{\"states\":{\"registered\":\"已登记\",\"facts_checked\":\"已记录事实核对\",\"expression_checked\":\"已记录表达核对\",\"approved_internal\":\"已记内部准予\",\"held\":\"暂缓\",\"revision_needed\":\"待登记新稿版\",\"revoked\":\"内部准予已撤销\",\"superseded\":\"旧版本\",\"closed\":\"本版留档\"},\"transitions\":{\"check_facts\":\"登记事实核对\",\"check_expression\":\"登记表达核对\",\"record_approval\":\"登记原创的内部准予\",\"hold\":\"暂缓本稿\",\"hold_checked\":\"暂缓已核稿\",\"request_changes\":\"记录退改\",\"return_registered\":\"登记需补材料\",\"reopen\":\"重新审阅本稿\",\"revoke\":\"撤销内部准予\",\"supersede\":\"来源或稿件换版\",\"close\":\"保留本版审阅记录\",\"close_draft\":\"结束未批准事项\",\"close_hold\":\"结束暂缓事项\",\"approve_response\":\"登记回复、引用或更正的内部准予\",\"approve_reference\":\"登记转发或撤回的内部准予\"},\"options\":{\"action_kind\":{\"original\":\"原创\",\"reply\":\"回复\",\"quote\":\"引用\",\"repost\":\"转发\",\"correction\":\"更正\",\"withdrawal\":\"撤回\",\"no_action\":\"暂不处理\"}},\"edges\":{}}}"
+      },
+      {
+        "key": "plan_slots",
+        "object": "plan_slot",
+        "columns": [
+          "slot_label",
+          "kind",
+          "window_start",
+          "window_end",
+          "case_ref",
+          "previous_slot",
+          "experiment",
+          "pair_ref",
+          "arm",
+          "timing_rule",
+          "bias_note",
+          "observed_at",
+          "measurement",
+          "revision_tag",
+          "record_key",
+          "registered_at",
+          "expires_at",
+          "planned_kind",
+          "series",
+          "opening",
+          "format",
+          "cta"
+        ],
+        "countByState": true,
+        "openUi": "{\"layout\":\"root = Card([Heading(\\\"slot_label\\\"), Badge(\\\"kind\\\"), Badge(\\\"window_start\\\"), Badge(\\\"window_end\\\"), Paragraph(\\\"case_ref\\\"), Paragraph(\\\"previous_slot\\\"), Paragraph(\\\"experiment\\\"), Badge(\\\"pair_ref\\\"), Badge(\\\"arm\\\"), Paragraph(\\\"timing_rule\\\"), Paragraph(\\\"bias_note\\\"), Badge(\\\"observed_at\\\"), Paragraph(\\\"measurement\\\"), Badge(\\\"revision_tag\\\"), Paragraph(\\\"record_key\\\"), Badge(\\\"registered_at\\\"), Badge(\\\"expires_at\\\"), Badge(\\\"planned_kind\\\"), Paragraph(\\\"series\\\"), Paragraph(\\\"opening\\\"), Paragraph(\\\"format\\\"), Paragraph(\\\"cta\\\")])\",\"captions\":{\"states\":{\"proposed\":\"拟定时段\",\"recorded\":\"已记入本机排期\",\"observed\":\"已关联观察\",\"missed\":\"错过观察\",\"withdrawn\":\"已撤下本安排\"},\"transitions\":{\"record_slot\":\"登记排期\",\"cancel_plan\":\"撤下拟议时段\",\"record_observation\":\"关联现有读数\",\"mark_missed\":\"标记错过\",\"withdraw_slot\":\"撤下已登记时段\"},\"options\":{\"kind\":{\"proposal\":\"拟发时段\",\"routine\":\"固定栏目\",\"trial\":\"实验空位\",\"exploration\":\"探索时段\"},\"planned_kind\":{\"original\":\"原创\",\"quote\":\"引用\"}},\"edges\":{}},\"timeline\":[{\"at\":\"window_start\",\"item\":\"case_ref\"},{\"at\":\"window_end\"},{\"at\":\"observed_at\",\"item\":\"measurement\"}],\"matrix\":{\"label\":\"时段对照 · 仅供复查，16:30 独立探索\",\"group\":\"experiment\",\"row\":\"pair_ref\",\"column\":\"arm\",\"levels\":[\"09:30\",\"22:00\"],\"at\":\"window_start\",\"observed\":\"observed_at\",\"note\":\"bias_note\",\"where\":{\"kind\":[\"trial\"]},\"pairs\":{\"source\":\"source_entries\",\"link\":\"slot_ref\",\"identity\":\"source_id\",\"start\":\"origin_at\",\"sample\":\"observed_at\",\"value\":\"organic_count\",\"unit\":\"read_unit\",\"unitValue\":\"organic\",\"stratum\":\"planned_kind\",\"category\":\"post_kind\",\"match\":[\"series\",\"opening\",\"format\",\"cta\"],\"from\":\"registered_at\",\"until\":\"expires_at\",\"minuteOfDay\":[570,1320],\"states\":[\"checked\"],\"planStates\":[\"recorded\",\"observed\"],\"where\":{\"kind\":[\"observation\"],\"coverage\":[\"complete\"],\"funding\":[\"natural\"]},\"excludeAny\":{\"funding\":[\"paid\"]},\"ageMinutes\":1440,\"toleranceMinutes\":60,\"startToleranceMinutes\":30,\"daysApart\":7,\"offsetMinutes\":480,\"minPairs\":6,\"liftBps\":1500,\"alphaBps\":500,\"digits\":1}}}"
+      },
+      {
+        "key": "learning_notes",
+        "object": "learning_note",
+        "columns": [
+          "finding",
+          "kind",
+          "next_test",
+          "baseline",
+          "current",
+          "method",
+          "result_summary",
+          "limitation",
+          "review_note",
+          "owner_role",
+          "supersedes",
+          "revision_tag",
+          "record_key"
+        ],
+        "countByState": true,
+        "openUi": "{\"layout\":\"root = Card([Heading(\\\"finding\\\"), Badge(\\\"kind\\\"), Paragraph(\\\"next_test\\\"), Paragraph(\\\"baseline\\\"), Paragraph(\\\"current\\\"), Paragraph(\\\"method\\\"), Paragraph(\\\"result_summary\\\"), Paragraph(\\\"limitation\\\"), Paragraph(\\\"review_note\\\"), Paragraph(\\\"owner_role\\\"), Paragraph(\\\"supersedes\\\"), Badge(\\\"revision_tag\\\"), Paragraph(\\\"record_key\\\")])\",\"captions\":{\"states\":{\"proposed\":\"待复核\",\"checked\":\"已记复核\",\"adopted\":\"采纳为下班输入\",\"rejected\":\"不采纳\",\"unknown\":\"仍缺证据\"},\"transitions\":{\"check_result\":\"登记复核意见\",\"adopt\":\"登记采纳\",\"reject\":\"登记不采纳\",\"keep_unknown\":\"保留待核\"},\"options\":{\"kind\":{\"two_periods\":\"两段复盘\",\"experiment_result\":\"试验结果\",\"product_issue\":\"产品待办\",\"lesson\":\"经验记录\"}},\"edges\":{}}}"
+      },
+      {
+        "key": "shift_notes",
+        "object": "shift_note",
+        "columns": [
+          "record_key",
+          "condition",
+          "window_start",
+          "window_end",
+          "owner_roles",
+          "first_case",
+          "first_reason",
+          "first_due",
+          "second_case",
+          "second_reason",
+          "second_due",
+          "change_summary",
+          "product_question",
+          "next_test",
+          "prior_shift",
+          "adopted_input",
+          "revision_tag"
+        ],
+        "countByState": true,
+        "openUi": "{\"layout\":\"root = Card([Heading(\\\"record_key\\\"), Badge(\\\"condition\\\"), Badge(\\\"window_start\\\"), Badge(\\\"window_end\\\"), Paragraph(\\\"owner_roles\\\"), Paragraph(\\\"first_case\\\"), Paragraph(\\\"first_reason\\\"), Badge(\\\"first_due\\\"), Paragraph(\\\"second_case\\\"), Paragraph(\\\"second_reason\\\"), Badge(\\\"second_due\\\"), Paragraph(\\\"change_summary\\\"), Paragraph(\\\"product_question\\\"), Paragraph(\\\"next_test\\\"), Paragraph(\\\"prior_shift\\\"), Paragraph(\\\"adopted_input\\\"), Badge(\\\"revision_tag\\\")])\",\"captions\":{\"states\":{\"logged\":\"已建班次\",\"handoff_recorded\":\"已记录待交接\",\"taken\":\"已记录接手\",\"closed\":\"结束留档\"},\"transitions\":{\"record_handoff\":\"登记当班交接\",\"record_takeover\":\"登记本地接手\",\"close_empty\":\"结束本班\",\"close_unresolved\":\"保留未决并结束\"},\"options\":{\"condition\":{\"ready\":\"就绪\",\"unresolved\":\"未决\",\"expired\":\"已过期\",\"no_access\":\"无权访问\",\"empty\":\"空班\",\"offline\":\"离线\"}},\"edges\":{\"shift_schedule\":\"本班排期\",\"shift_duties\":\"本班岗位手册（最多七份）\"}},\"timeline\":[{\"at\":\"window_start\"},{\"at\":\"first_due\",\"item\":\"first_case\",\"note\":\"first_reason\"},{\"at\":\"second_due\",\"item\":\"second_case\",\"note\":\"second_reason\"},{\"at\":\"window_end\"}]}"
+      },
+      {
+        "key": "duty_cards",
+        "object": "duty_card",
+        "columns": [
+          "title",
+          "duty",
+          "revision_tag",
+          "scope",
+          "trigger",
+          "materials",
+          "deliverable",
+          "exceptions",
+          "next_duty",
+          "assignee",
+          "skill_ref",
+          "supersedes"
+        ],
+        "countByState": true,
+        "openUi": "{\"layout\":\"root = Card([Heading(\\\"title\\\"), Badge(\\\"duty\\\"), Paragraph(\\\"revision_tag\\\"), Paragraph(\\\"scope\\\"), Paragraph(\\\"trigger\\\"), Paragraph(\\\"materials\\\"), Paragraph(\\\"deliverable\\\"), Paragraph(\\\"exceptions\\\"), Badge(\\\"next_duty\\\"), Paragraph(\\\"assignee\\\"), Paragraph(\\\"skill_ref\\\"), Paragraph(\\\"supersedes\\\")])\",\"captions\":{\"states\":{\"proposed\":\"拟定\",\"active\":\"当前可用\",\"archived\":\"已停用\"},\"transitions\":{\"activate\":\"启用这版手册\",\"retire\":\"停用并保留旧版本\",\"discard\":\"放弃草案\"},\"options\":{\"duty\":{\"analytics\":\"受众分析\",\"community\":\"社区编辑\",\"research\":\"资料研究\",\"planning\":\"选题策划\",\"editing\":\"主编\",\"delivery\":\"发布核对\",\"review\":\"效果复盘\"},\"next_duty\":{\"analytics\":\"受众分析\",\"community\":\"社区编辑\",\"research\":\"资料研究\",\"planning\":\"选题策划\",\"editing\":\"主编\",\"delivery\":\"发布核对\",\"review\":\"效果复盘\"}},\"edges\":{}}}"
+      },
+      {
+        "key": "desk_notes",
+        "object": "desk_note",
+        "columns": [
+          "title",
+          "scope",
+          "revision_tag",
+          "owner",
+          "detail",
+          "reason",
+          "due",
+          "case_ref",
+          "shift_ref",
+          "prior",
+          "next_check"
+        ],
+        "countByState": true,
+        "openUi": "{\"layout\":\"root = Card([Heading(\\\"title\\\"), Badge(\\\"scope\\\"), Paragraph(\\\"revision_tag\\\"), Badge(\\\"owner\\\"), Paragraph(\\\"detail\\\"), Paragraph(\\\"reason\\\"), Badge(\\\"due\\\"), Paragraph(\\\"case_ref\\\"), Paragraph(\\\"shift_ref\\\"), Paragraph(\\\"prior\\\"), Paragraph(\\\"next_check\\\")])\",\"captions\":{\"states\":{\"logged\":\"已登记\",\"shared\":\"已列入交接\",\"closed\":\"已结束\",\"withdrawn\":\"已撤销\"},\"transitions\":{\"share_strategy\":\"列为班次策略\",\"share_item\":\"列为单稿意见\",\"share_followup\":\"列为限时待办\",\"cancel\":\"取消\",\"withdraw\":\"撤销意见\",\"close\":\"结束跟进\"},\"options\":{\"owner\":{\"analytics\":\"受众分析\",\"community\":\"社区编辑\",\"research\":\"资料研究\",\"planning\":\"选题策划\",\"editing\":\"主编\",\"delivery\":\"发布核对\",\"review\":\"效果复盘\"},\"scope\":{\"strategy\":\"班次策略\",\"item\":\"单稿意见\",\"defer\":\"暂缓补件\",\"followup\":\"到期跟进\"}},\"edges\":{}}}"
+      },
+      {
+        "key": "community_advices",
+        "object": "community_advice",
+        "columns": [
+          "question",
+          "revision_tag",
+          "source",
+          "parent",
+          "credit",
+          "previous",
+          "decision",
+          "reason",
+          "valid_until",
+          "wording",
+          "prior"
+        ],
+        "countByState": true,
+        "openUi": "{\"layout\":\"root = Card([Heading(\\\"question\\\"), Paragraph(\\\"revision_tag\\\"), Paragraph(\\\"source\\\"), Paragraph(\\\"parent\\\"), Paragraph(\\\"credit\\\"), Paragraph(\\\"previous\\\"), Badge(\\\"decision\\\"), Paragraph(\\\"reason\\\"), Badge(\\\"valid_until\\\"), Paragraph(\\\"wording\\\"), Paragraph(\\\"prior\\\")])\",\"captions\":{\"states\":{\"logged\":\"已记录\",\"candidate\":\"待主编核对\",\"skipped\":\"本次不联系\",\"retired\":\"失效或撤销\"},\"transitions\":{\"refer_reply\":\"交主编核对会话\",\"refer_quote\":\"交主编核对署名\",\"skip\":\"保留跳过理由\",\"drop\":\"放弃\",\"expire\":\"标为过期或撤销\"},\"options\":{\"decision\":{\"reply\":\"回复\",\"ack\":\"认可贡献\",\"quote\":\"署名引用\",\"skip\":\"跳过\"}},\"edges\":{}}}"
+      }
+    ],
+    "handoffs": [
+      {
+        "label": "研判选题",
+        "workflow": "assess_angle",
+        "role": "p0",
+        "view": "source_brief",
+        "fields": [
+          "observation",
+          "origin",
+          "audience",
+          "constraint"
+        ],
+        "output": "angle",
+        "skill": "editorial_analysis",
+        "skillVersion": "v1"
+      },
+      {
+        "label": "起草内部内容",
+        "workflow": "prepare_draft",
+        "fromWorkflow": "assess_angle",
+        "role": "p0",
+        "view": "angle_handoff",
+        "fields": [
+          "reader_need",
+          "approach",
+          "support",
+          "limits"
+        ],
+        "output": "draft",
+        "skill": "drafting",
+        "skillVersion": "v1"
+      }
+    ]
+  },
+  "workflows": [
+    {
+      "key": "assess_angle",
+      "entry": "begin",
+      "fields": [],
+      "triggers": [
+        "manual"
+      ],
+      "limits": {
+        "depth": 1,
+        "starts": 1,
+        "budgetMinor": 1
+      },
+      "nodes": [
+        {
+          "key": "begin",
+          "costMinor": 0,
+          "action": {
+            "kind": "guild",
+            "role": "p0",
+            "goal": "从素材和出处判断读者可能关心的问题，提出有依据的选题方向，并交代不确定之处。",
+            "acceptance": "区分观察与推断，保留出处、读者和表达边界。证据不足时说明缺口，不编造事实。",
+            "parent": null,
+            "blockers": [],
+            "seconds": 3600,
+            "completed": "done",
+            "failed": "failure",
+            "rejected": "declined",
+            "canceled": "closed",
+            "timeout": "late"
+          }
+        },
+        {
+          "key": "done",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": true
+          }
+        },
+        {
+          "key": "failure",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": false
+          }
+        },
+        {
+          "key": "declined",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": false
+          }
+        },
+        {
+          "key": "closed",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": false
+          }
+        },
+        {
+          "key": "late",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": false
+          }
+        }
+      ]
+    },
+    {
+      "key": "prepare_draft",
+      "entry": "begin",
+      "fields": [],
+      "triggers": [
+        "manual"
+      ],
+      "limits": {
+        "depth": 1,
+        "starts": 1,
+        "budgetMinor": 1
+      },
+      "nodes": [
+        {
+          "key": "begin",
+          "costMinor": 0,
+          "action": {
+            "kind": "guild",
+            "role": "p0",
+            "goal": "根据选题研判为目标读者起草内部内容。若依据不足，说明起草前还需要什么。",
+            "acceptance": "逐项保留依据和限制，标明待核事项。只形成内部草稿，不发布或联系任何人。",
+            "parent": null,
+            "blockers": [],
+            "seconds": 3600,
+            "completed": "done",
+            "failed": "failure",
+            "rejected": "declined",
+            "canceled": "closed",
+            "timeout": "late"
+          }
+        },
+        {
+          "key": "done",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": true
+          }
+        },
+        {
+          "key": "failure",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": false
+          }
+        },
+        {
+          "key": "declined",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": false
+          }
+        },
+        {
+          "key": "closed",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": false
+          }
+        },
+        {
+          "key": "late",
+          "costMinor": 0,
+          "action": {
+            "kind": "exit",
+            "ok": false
+          }
+        }
+      ]
+    }
+  ]
+}

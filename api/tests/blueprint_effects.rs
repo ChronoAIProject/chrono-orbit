@@ -33,10 +33,11 @@ pub(super) async fn checkpoint(at: Cut) {
     }
 }
 
-fn graph(action: &str) -> Value {
+fn graph(action: &str, simulation: Option<&str>) -> Value {
     let mut g = table_graph(json!([row("auto", "permit")]));
     g["nodes"][0]["action"]["table"]["action"] = json!(action);
     g["nodes"][0]["action"]["table"]["seconds"] = json!(3600);
+    g["nodes"][0]["action"]["table"]["simulation"] = json!(simulation);
     g
 }
 fn request(b: &mut FlowBook, request: EffectRequest, generation: i64, at: u64) -> Outcome<Receipt> {
@@ -61,8 +62,8 @@ fn recover() -> EffectRequest {
         key: "invoice-1".into(),
     }
 }
-fn setup(action: &str) -> FlowBook {
-    let mut b = launch(graph(action));
+fn setup(action: &str, simulation: Option<&str>) -> FlowBook {
+    let mut b = launch(graph(action, simulation));
     let run = b.runs[0].id.clone();
     request(&mut b, prepare(&run), 4, 101).unwrap();
     b
@@ -80,11 +81,22 @@ fn original_requires_a_known_local_delivery_mode() {
 }
 #[test]
 fn no_contract_expired_lease_and_revoked_before_execution() {
-    let mut unknown = setup("payment");
+    for name in [
+        "simulate_effect",
+        "simulate_order",
+        "simulate_publish",
+        "simulate_blind",
+    ] {
+        let mut retired = setup(name, None);
+        assert_eq!(retired.effects[0].phase, EffectPhase::Frozen);
+        assert!(request(&mut retired, recover(), 5, 102).is_err());
+        assert!(retired.effects[0].attempts.is_empty());
+    }
+    let mut unknown = setup("payment", None);
     assert_eq!(unknown.effects[0].phase, EffectPhase::Frozen);
     assert!(request(&mut unknown, recover(), 5, 102).is_err());
     println!("no contract {:?}", unknown.effects[0]);
-    let mut b = setup("simulate_order");
+    let mut b = setup("payment", Some("local"));
     let run = b.runs[0].id.clone();
     request(&mut b, prepare(&run), 5, 101).unwrap();
     assert_eq!(b.effects.len(), 1);
@@ -145,9 +157,9 @@ fn command(expected_revision: i64, request: EffectRequest) -> Command {
         },
     }
 }
-async fn seed(scope: &Ledger<'_>, action: &str) {
+async fn seed(scope: &Ledger<'_>, simulation: Option<&str>) {
     for (i,action) in [
- json!({"kind":"save","graph":graph(action)}),
+ json!({"kind":"save","graph":graph("example",simulation)}),
  json!({"kind":"publish","draft":1}),
  json!({"kind":"start","trigger":"manual","version":2,"key":"original","input":{"amountMinor":100,"values":{"brief":"sample"}}})
  ].into_iter().enumerate(){
@@ -196,7 +208,7 @@ async fn four_interruptions_two_recoveries_each_one_effect() {
     .enumerate()
     {
         let s = scope(&store, cut);
-        seed(&s, "simulate_order").await;
+        seed(&s, Some("local")).await;
         let t = now() - 120;
         let original_cmd = command(4, recover());
         let wire = serde_json::to_vec(&original_cmd).unwrap();
@@ -282,13 +294,12 @@ async fn blind_loss_and_failed_compensation_never_release_or_claim_success() {
         .await
         .unwrap();
     let s = scope(&store, "blind");
-    seed(&s, "simulate_blind").await;
-    let first = s.commit("execute", command(4, recover())).await.unwrap();
+    seed(&s, None).await;
     for i in 0..2 {
-        assert_eq!(
-            first,
-            s.commit("execute", command(4, recover())).await.unwrap()
-        );
+        assert!(matches!(
+            s.commit("execute", command(4, recover())).await,
+            Err(Failure::Conflict("effect_unavailable"))
+        ));
         let v = s.load().await.unwrap().revision;
         assert!(s
             .commit(&format!("fresh-{i}"), command(v, recover()))
@@ -297,11 +308,12 @@ async fn blind_loss_and_failed_compensation_never_release_or_claim_success() {
         let e = item(&s).await;
         assert_eq!(e.phase, EffectPhase::Frozen);
         assert!(e.proofs.is_empty());
-        assert_eq!(count(&s).await, 1);
+        assert!(e.attempts.is_empty());
+        assert_eq!(count(&s).await, 0);
         println!("blind {i} {:?}", e);
     }
     let s = scope(&store, "failed");
-    seed(&s, "simulate_order").await;
+    seed(&s, Some("local")).await;
     s.commit("execute", command(4, recover())).await.unwrap();
     let prior = item(&s).await;
     s.commit(
@@ -341,13 +353,21 @@ async fn append_reversal_or_irreversible_correction_original_remains() {
             EffectStep::Correction,
         ),
         (
-            "simulate_order",
+            "simulate_effect",
             EffectPhase::Reversed,
             EffectStep::Reversal,
         ),
     ] {
         let s = scope(&store, action);
-        seed(&s, action).await;
+        seed(
+            &s,
+            Some(if step == EffectStep::Correction {
+                "localCorrection"
+            } else {
+                "local"
+            }),
+        )
+        .await;
         s.commit("execute", command(4, recover())).await.unwrap();
         let original = item(&s).await.proofs.remove(0);
         s.commit(
@@ -385,7 +405,7 @@ async fn append_reversal_or_irreversible_correction_original_remains() {
 async fn revocation_racing_send_fences_delivery_and_rejects_unverified_proof() {
     let store = store().await;
     let s = scope(&store, "revoked");
-    seed(&s, "simulate_order").await;
+    seed(&s, Some("local")).await;
     let (intent, lease) = claim(&s, now()).await;
     let revoke = Command {
         expected_revision: 5,
@@ -417,7 +437,7 @@ async fn revocation_racing_send_fences_delivery_and_rejects_unverified_proof() {
     assert_eq!(count(&s).await, 0);
     println!("race revoked={revoked:?} armed={armed:?} deliveries=0");
     let s = scope(&store, "mismatch");
-    seed(&s, "simulate_order").await;
+    seed(&s, Some("local")).await;
     let (intent, lease) = claim(&s, now()).await;
     s.effect_transition(&intent, &lease, Observation::Absent, now)
         .await
@@ -441,7 +461,7 @@ async fn stop_fences_before_arm_and_delivery_but_never_blocks_a_service_proof() 
     for cut in 0..3 {
         let org = format!("stop-{cut}");
         let s = scope(&store, &org);
-        seed(&s, "simulate_order").await;
+        seed(&s, Some("local")).await;
         let (intent, lease) = claim(&s, now()).await;
         if cut > 0 {
             s.effect_transition(&intent, &lease, Observation::Absent, now)

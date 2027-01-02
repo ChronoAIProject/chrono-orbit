@@ -1,0 +1,266 @@
+[
+  {
+    "endpoint": "getPostsById",
+    "path": "/2/tweets/20002",
+    "read": {"key":"owned_single","service":"public_feed","operation":"get_by_id"},
+    "query": {"post.fields":"author_id,created_at,conversation_id,referenced_posts,public_metrics"},
+    "maxBytes": 65536,
+    "capture": {
+      "view": "source_entries",
+      "rows": ["data"],
+      "match": [{"path":["author_id"],"equals":"890101"},{"equals":"20002","path":["id"]}],
+      "fields": {
+        "record_key": [{"literal":"指定自有原帖 · "},{"path":["id"]},{"literal":" · "},{"observedAt":true}],
+        "revision_tag": [{"literal":"单条查回 · "},{"observedAt":true}],
+        "source_id": [{"literal":"@river_lab · "},{"path":["id"]}],
+        "source_stamp": [{"literal":"发布时间 "},{"path":["created_at"]},{"literal":" · 版本 "},{"path":["edit_history_post_ids",0]}],
+        "origin_ref": [{"literal":"本机模拟 X · 作者 "},{"path":["author_id"]},{"literal":" · 原编号 "},{"path":["id"]}],
+        "thread_id": [{"path":["conversation_id"]}],
+        "observed_at": [{"observedAt":true}],
+        "origin_at": [{"path":["created_at"]}],
+        "sample_value": [{"path":["text"]}],
+        "read_unit": [{"literal":"public"}],
+        "funding": [{"literal":"unknown"}],
+        "reach_count": [{"path":["public_metrics","impression_count"]}],
+        "save_count": [{"path":["public_metrics","bookmark_count"]}],
+        "reply_count": [{"path":["public_metrics","reply_count"]}],
+        "repost_count": [{"path":["public_metrics","repost_count"]}],
+        "quote_count": [{"path":["public_metrics","quote_count"]}],
+        "coverage": [{"literal":"partial"}],
+        "qualifiers": [{"literal":"仅指定原帖的公开读数。推广、引文与讨论另核。关联类型与原编号 "},{"ranked":true}]
+      },
+      "single": {
+        "errors": ["errors"],
+        "ranked": {
+          "field": "referenced_posts",
+          "kind": "type",
+          "id": "id",
+          "format": "digits",
+          "order": ["retweeted","replied_to","quoted"]
+        },
+        "variants": [
+          {
+            "when": {"path":["referenced_posts"],"absent":true},
+            "fields": {"kind":[{"literal":"owned"}],"post_kind":[{"literal":"original"}],"activity":[{"literal":"original"}]}
+          },
+          {
+            "when": {"path":["referenced_posts",0,"type"],"equals":"quoted"},
+            "fields": {
+              "kind": [{"literal":"owned"}],
+              "post_kind": [{"literal":"quote"}],
+              "activity": [{"literal":"quote"}],
+              "related_source_id": [{"path":["referenced_posts",0,"id"]}]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "endpoint": "getPostsQuotedPosts",
+    "path": "/2/tweets/20002/quote_tweets",
+    "read": {"key":"direct_quotes","service":"public_feed","operation":"list_quotes"},
+    "query": {"max_results":"10","post.fields":"author_id,created_at,conversation_id,referenced_posts,public_metrics"},
+    "maxBytes": 65536,
+    "capture": {
+      "view": "source_entries",
+      "rows": ["data"],
+      "match": [
+        {"equals":"quoted","path":["referenced_posts",0,"type"]},
+        {"equals":"20002","path":["referenced_posts",0,"id"]}
+      ],
+      "fields": {
+        "record_key": [{"literal":"直接引用 · "},{"path":["id"]},{"literal":" · "},{"observedAt":true}],
+        "revision_tag": [{"literal":"按原文取样 · "},{"observedAt":true}],
+        "source_id": [{"literal":"帖子 "},{"path":["id"]}],
+        "origin_ref": [{"literal":"本机模拟 X · 作者 "},{"path":["author_id"]},{"literal":" · 原编号 "},{"path":["id"]}],
+        "thread_id": [{"path":["conversation_id"]}],
+        "observed_at": [{"observedAt":true}],
+        "origin_at": [{"path":["created_at"]}],
+        "sample_value": [{"path":["text"]}],
+        "read_unit": [{"literal":"public"}],
+        "funding": [{"literal":"unknown"}],
+        "reach_count": [{"path":["public_metrics","impression_count"]}],
+        "save_count": [{"path":["public_metrics","bookmark_count"]}],
+        "reply_count": [{"path":["public_metrics","reply_count"]}],
+        "repost_count": [{"path":["public_metrics","repost_count"]}],
+        "quote_count": [{"path":["public_metrics","quote_count"]}],
+        "coverage": [{"more":"truncated","end":"partial"}],
+        "qualifiers": [
+          {"literal":"作者 "},
+          {"path":["author_id"]},
+          {"literal":" · 原帖 20002 · "},
+          {"more":"有下一页，仅本页。","end":"仅本次可见结果。"},
+          {"literal":"暂未复核作者归属、推广及重复转述。"}
+        ],
+        "kind": [{"literal":"quote"}],
+        "activity": [{"literal":"quote"}],
+        "related_source_id": [{"path":["referenced_posts",0,"id"]}],
+        "review_scope": [{"literal":"原帖 20002"}]
+      },
+      "page": {
+        "limit": 10,
+        "identity": "source_id",
+        "stable": ["sample_value","origin_at","thread_id","kind","related_source_id","origin_ref"],
+        "count": ["meta","result_count"],
+        "next": ["meta","next_token"],
+        "errors": ["errors"],
+        "variants": [
+          {
+            "when": {"path":["referenced_posts",1],"absent":true},
+            "fields": {
+              "source_stamp": [{"literal":"发布时间 "},{"path":["created_at"]},{"literal":" · 版本 "},{"path":["edit_history_post_ids",0]}]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "endpoint": "searchPostsRecent",
+    "path": "/2/tweets/search/recent",
+    "read": {"key":"discussion_replies","service":"public_feed","operation":"search_recent"},
+    "query": {
+      "max_results": "10",
+      "post.fields": "author_id,created_at,conversation_id,referenced_posts,public_metrics",
+      "query": "conversation_id:20003 is:reply -is:retweet"
+    },
+    "maxBytes": 65536,
+    "capture": {
+      "view": "source_entries",
+      "rows": ["data"],
+      "match": [{"equals":"replied_to","path":["referenced_posts",0,"type"]},{"equals":"20003","path":["conversation_id"]}],
+      "fields": {
+        "record_key": [{"literal":"近期讨论 · "},{"path":["id"]},{"literal":" · "},{"observedAt":true}],
+        "revision_tag": [{"literal":"按原文取样 · "},{"observedAt":true}],
+        "source_id": [{"literal":"帖子 "},{"path":["id"]}],
+        "origin_ref": [{"literal":"本机模拟 X · 作者 "},{"path":["author_id"]},{"literal":" · 原编号 "},{"path":["id"]}],
+        "thread_id": [{"path":["conversation_id"]}],
+        "observed_at": [{"observedAt":true}],
+        "origin_at": [{"path":["created_at"]}],
+        "sample_value": [{"path":["text"]}],
+        "read_unit": [{"literal":"public"}],
+        "funding": [{"literal":"unknown"}],
+        "reach_count": [{"path":["public_metrics","impression_count"]}],
+        "save_count": [{"path":["public_metrics","bookmark_count"]}],
+        "reply_count": [{"path":["public_metrics","reply_count"]}],
+        "repost_count": [{"path":["public_metrics","repost_count"]}],
+        "quote_count": [{"path":["public_metrics","quote_count"]}],
+        "coverage": [{"more":"truncated","end":"partial"}],
+        "qualifiers": [
+          {"literal":"作者 "},
+          {"path":["author_id"]},
+          {"literal":" · 原帖 20003 · "},
+          {"more":"有下一页，仅本页。","end":"仅本次可见结果。"},
+          {"literal":"暂未复核作者归属、推广及重复转述。"}
+        ],
+        "kind": [{"literal":"discussion"}],
+        "activity": [{"literal":"reply"}],
+        "related_source_id": [{"path":["referenced_posts",0,"id"]}],
+        "review_scope": [{"literal":"原帖 20003"}]
+      },
+      "page": {
+        "limit": 10,
+        "identity": "source_id",
+        "stable": ["sample_value","origin_at","thread_id","kind","related_source_id","origin_ref"],
+        "count": ["meta","result_count"],
+        "next": ["meta","next_token"],
+        "errors": ["errors"],
+        "variants": [
+          {
+            "when": {"path":["referenced_posts",1],"absent":true},
+            "fields": {
+              "source_stamp": [{"literal":"发布时间 "},{"path":["created_at"]},{"literal":" · 版本 "},{"path":["edit_history_post_ids",0]}]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "endpoint": "getPostsReposts",
+    "path": "/2/tweets/20001/retweets",
+    "read": {"key":"plain_reposts","service":"public_feed","operation":"list_reposts"},
+    "query": {"max_results":"10","post.fields":"author_id,created_at,conversation_id,referenced_posts,public_metrics"},
+    "maxBytes": 65536,
+    "capture": {
+      "view": "source_entries",
+      "rows": ["data"],
+      "match": [
+        {"equals":"retweeted","path":["referenced_posts",0,"type"]},
+        {"equals":"20001","path":["referenced_posts",0,"id"]}
+      ],
+      "fields": {
+        "record_key": [{"literal":"普通转发 · "},{"path":["id"]},{"literal":" · "},{"observedAt":true}],
+        "revision_tag": [{"literal":"按原文取样 · "},{"observedAt":true}],
+        "source_id": [{"literal":"帖子 "},{"path":["id"]}],
+        "origin_ref": [{"literal":"本机模拟 X · 作者 "},{"path":["author_id"]},{"literal":" · 原编号 "},{"path":["id"]}],
+        "thread_id": [{"path":["conversation_id"]}],
+        "observed_at": [{"observedAt":true}],
+        "origin_at": [{"path":["created_at"]}],
+        "sample_value": [{"path":["text"]}],
+        "read_unit": [{"literal":"public"}],
+        "funding": [{"literal":"unknown"}],
+        "reach_count": [{"path":["public_metrics","impression_count"]}],
+        "save_count": [{"path":["public_metrics","bookmark_count"]}],
+        "reply_count": [{"path":["public_metrics","reply_count"]}],
+        "repost_count": [{"path":["public_metrics","repost_count"]}],
+        "quote_count": [{"path":["public_metrics","quote_count"]}],
+        "coverage": [{"more":"truncated","end":"partial"}],
+        "qualifiers": [
+          {"literal":"作者 "},
+          {"path":["author_id"]},
+          {"literal":" · 原帖 20001 · "},
+          {"more":"有下一页，仅本页。","end":"仅本次可见结果。"},
+          {"literal":"暂未复核作者归属、推广及重复转述。"}
+        ],
+        "kind": [{"literal":"repost"}],
+        "activity": [{"literal":"repost"}],
+        "related_source_id": [{"path":["referenced_posts",0,"id"]}],
+        "review_scope": [{"literal":"原帖 20001"}]
+      },
+      "page": {
+        "limit": 10,
+        "identity": "source_id",
+        "stable": ["sample_value","origin_at","thread_id","kind","related_source_id","origin_ref"],
+        "count": ["meta","result_count"],
+        "next": ["meta","next_token"],
+        "errors": ["errors"],
+        "variants": [
+          {
+            "when": {"path":["referenced_posts",1],"absent":true},
+            "fields": {
+              "source_stamp": [{"literal":"发布时间 "},{"path":["created_at"]},{"literal":" · 版本 "},{"path":["edit_history_post_ids",0]}]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "endpoint": "getPostsRepostedBy",
+    "path": "/2/tweets/20001/retweeted_by",
+    "read": {"key":"repost_account","service":"public_feed","operation":"list_repost_accounts"},
+    "query": {"max_results":"10","user.fields":"username"},
+    "maxBytes": 65536,
+    "capture": {
+      "view": "source_entries",
+      "rows": ["data"],
+      "match": [{"equals":"890107","path":["id"]}],
+      "fields": {
+        "record_key": [{"literal":"转发账号 · "},{"path":["id"]},{"literal":" · "},{"observedAt":true}],
+        "revision_tag": [{"literal":"名单查回 · "},{"observedAt":true}],
+        "source_id": [{"literal":"账号 "},{"path":["id"]}],
+        "kind": [{"literal":"contributor"}],
+        "origin_ref": [{"literal":"本机模拟 X · 原帖 20001 的转发账号 "},{"path":["id"]}],
+        "related_source_id": [{"literal":"20001"}],
+        "source_stamp": [{"literal":"账号 "},{"path":["id"]},{"literal":" · @"},{"path":["username"]}],
+        "observed_at": [{"observedAt":true}],
+        "coverage": [{"literal":"partial"}],
+        "sample_value": [{"literal":"@"},{"path":["username"]}],
+        "review_scope": [{"literal":"原帖 20001"}],
+        "qualifiers": [{"literal":"仅查对选中转发者的公开署名，未核全部账号、关注者交集或有效曝光。"}]
+      }
+    }
+  }
+]

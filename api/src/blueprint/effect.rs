@@ -3,7 +3,7 @@
 use super::effect_tests::{checkpoint, Cut};
 use super::{
     decision::DecisionBinding,
-    flow::FlowBook,
+    flow::{publication, Action, FlowBook},
     model::{instance_id, label},
     policy,
     workspace::Receipt,
@@ -52,9 +52,8 @@ use EffectPhase::*;
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Provider {
-    SyntheticOrder,
-    SyntheticPublication,
-    SyntheticBlind,
+    Local,
+    LocalCorrection,
     Unavailable,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
@@ -105,31 +104,21 @@ pub struct EffectProof {
 pub(super) enum Observation {
     Found(Box<EffectProof>),
     Absent,
-    NoContract,
 }
 
 impl Provider {
-    // verus-boundary 91b4e9d516a7f2c371f03da06e99de14cdc2ebe7edb867b9755237c83ecb5147 Maps the three named synthetic exercise actions to their fixed provider contracts. Every other action lacks a provider.
-    fn for_action(action: &str) -> Self {
-        match action {
-            "simulate_order" => Self::SyntheticOrder,
-            "simulate_publish" => Self::SyntheticPublication,
-            "simulate_blind" => Self::SyntheticBlind,
-            _ => Self::Unavailable,
-        }
-    }
-    // verus-boundary 6ed845564ca94a6c9583ac93e1a0a304058161f057103fd1d9c61e153c4f0bf6 Encodes which synthetic provider collections have a scoped step index and a read contract.
+    // verus-boundary 5095524d6d7ebfcce34a08fc72a3792a3dbcb0df82f004b836236d0f8584f489 Encodes which synthetic provider collections have a scoped step index and a read contract.
     fn queryable(self) -> bool {
-        matches!(self, Self::SyntheticOrder | Self::SyntheticPublication)
+        self != Self::Unavailable
     }
 }
 
 impl EffectIntent {
-    // verus-boundary 09d89ee7cbf6a400bbfc78f47d419c7cab3f392ed243b9571b13704ac5d556db Maps pinned provider and correction request to policy::effect_step.
+    // verus-boundary e8b9920fe715e572b3c0a3c994b203884cbaed2ae0888bce4156988191e111a8 Maps pinned provider and correction request to policy::effect_step.
     fn effect_step(&self) -> EffectStep {
         match policy::effect_step(
             self.compensation.is_some(),
-            self.provider == Provider::SyntheticPublication,
+            self.provider == Provider::LocalCorrection,
         ) {
             1 => EffectStep::Reversal,
             2 => EffectStep::Correction,
@@ -170,7 +159,7 @@ impl EffectIntent {
 }
 
 impl FlowBook {
-    // verus-boundary fea2851ff6d27410b8225f6212742c5aa5e2f0d445384d5c17e7fab0108e0a53 Indexes the run and operation and encodes policy::effect_intent, effect_replay, effect_claim and effect_compensate outcomes as persisted attempts.
+    // verus-boundary b409f5458eac72347d3420f30cb258aeb652e634e241f57f13dd9a8fae0f41ab Indexes the run and operation and encodes policy::effect_intent, effect_replay, effect_claim and effect_compensate outcomes as persisted attempts.
     pub(super) fn effect_request(
         &mut self,
         author: &str,
@@ -229,7 +218,11 @@ impl FlowBook {
                     ) {
                         return Err(Failure::Conflict("effect_not_permitted"));
                     }
-                    let provider = Provider::for_action(&binding.action);
+                    let graph = &publication(&self.versions, binding.version)?.graph;
+                    let Action::Decision { table, .. } = &graph.node(&binding.step)?.action else {
+                        return Err(Failure::Conflict("decision_required"));
+                    };
+                    let provider = table.simulation.unwrap_or(Provider::Unavailable);
                     let phase = if provider == Provider::Unavailable {
                         Frozen
                     } else {
@@ -299,7 +292,7 @@ impl FlowBook {
         Ok(())
     }
 
-    // verus-boundary 1fbdde742b75eec021bcbf30b1aa992384aafac172150b356d9501e77f9ce282 Projects the current run and pre-send record to effect_authority and effect_send, appending only a fenced, verified provider result.
+    // verus-boundary 9ebccd033d9ccb5ea65f039376934c550e72a1169ba4032dcf884ad8b714080e Projects the current run and pre-send record to effect_authority and effect_send, appending only a fenced, verified provider result.
     pub(super) fn advance_effect(
         &mut self,
         key: &str,
@@ -340,25 +333,15 @@ impl FlowBook {
                 item.compensation.is_some(),
                 item.proofs.len(),
             );
-            let fresh = !item
-                .attempts
-                .iter()
-                .any(|a| a.step == lease.step && a.armed);
             if !policy::effect_send(
                 held,
                 permitted,
                 item.attempts.last().is_none_or(|a| a.armed),
-                fresh,
                 item.provider.queryable(),
-                matches!(proof, Observation::Absent),
             ) {
                 return Err(Failure::Conflict("effect_not_permitted"));
             }
             item.attempts.last_mut().ok_or(Failure::Missing)?.armed = true;
-            // The blind exercise never has a lookup or resend path, even on process loss.
-            if !item.provider.queryable() {
-                item.phase = Frozen
-            }
         }
         Ok(())
     }
@@ -370,33 +353,45 @@ impl Ledger<'_> {
         doc! {"issuer":self.issuer,"organization":self.organization,"key":&item.key,"step":format!("{:?}",item.effect_step())}
     }
 
+    // verus-boundary b604b2c911074eb24145b84436e4b5a69da7ef5760df3ca634e93b0278d96586 Check the live operating status before a new local effect. A verified readback or compensation never requires a new admission.
+    async fn admit_effect(&self, item: &EffectIntent, step: EffectStep) -> Outcome<()> {
+        if step != EffectStep::Original {
+            return Ok(());
+        }
+        if !self.operating(None).await? {
+            return Err(Failure::Conflict("company_paused"));
+        }
+        if !item.provider.queryable() {
+            return Err(Failure::Conflict("effect_unavailable"));
+        }
+        Ok(())
+    }
+
     // The provider owns a separate majority record. It cannot mutate the Orbit intent.
-    // verus-boundary 8fb48f05c72645ef9442600aac0a11e61bdd298b57e913610dd6435de712d2d0 Checks the incident gate and supplies the original effect, lease and current clock to the local receipt writer.
+    // verus-boundary d90430b21354fe094f2b750df2b0a3e2a9bd00dc47cec284f5e3240566748131 Checks the lifecycle gate and supplies the original effect, lease and current clock to the local receipt writer.
     pub(super) async fn simulate_delivery(
         &self,
         item: &EffectIntent,
         lease: &Attempt,
         clock: impl FnOnce() -> u64,
     ) -> Outcome<()> {
-        super::incident::admit_effect(self, item, lease.step).await?;
+        self.admit_effect(item, lease.step).await?;
         let w = self.load().await?;
         self.insert_simulated(
             "orbitSyntheticDeliveries",
             lease.step == EffectStep::Original,
             w.revision,
-            item.provider.queryable(),
             || self.delivery_document(&w, item, lease, clock()),
         )
         .await
     }
 
-    // verus-boundary 7bf04ebe9edbf4cb674b348db497035cc8f974a38ab992d78d3f5fe30ea1aa71 Routes local bank and effect inserts via local_delivery_transaction. Acquire both version guards before final time checks. Abort on guard or insert error.
+    // verus-boundary 353b16b9f170869b1fd27185b43e2bbe676bf475a91cf68237c213f174e49761 Routes local receipt inserts via local_delivery_transaction. Acquire both version guards before final time checks. Abort on guard or insert error.
     pub(super) async fn insert_simulated(
         &self,
         collection: &str,
         original: bool,
         revision: i64,
-        queryable: bool,
         encode: impl FnOnce() -> Outcome<Document>,
     ) -> Outcome<()> {
         let db = &self.store.db;
@@ -461,12 +456,12 @@ impl Ledger<'_> {
                 Ok(())
             }
             // The caller still has to fetch and verify the original proof.
-            Err(e) if crate::store::duplicate_key(&e) && queryable => Ok(()),
+            Err(e) if crate::store::duplicate_key(&e) => Ok(()),
             Err(e) => Err(e.into()),
         }
     }
 
-    // verus-boundary a7d442e78a7c484c96a2acfe499642c4d0da293f457f22b98adf1eb1ce32e1c8 Projects the pinned binding, controls and current lease to effect_authority and delivery_ready, then encodes the provider-owned BSON result.
+    // verus-boundary 6594545015eaa0d5e04bfa1a43ff809cf7bf76ec6ccc92cfa946ceeca505e6e1 Projects the pinned binding, controls and current lease to effect_authority and delivery_ready, then encodes the provider-owned BSON result.
     fn delivery_document(
         &self,
         w: &super::Workspace,
@@ -509,7 +504,6 @@ impl Ledger<'_> {
                 && current.funding == item.funding,
             last.armed,
             at < last.until,
-            current.provider == Provider::SyntheticBlind && current.phase == Frozen,
             current.holds(lease, at),
         ) || !entitled
         {
@@ -526,12 +520,7 @@ impl Ledger<'_> {
             observed_at: at,
         };
         let mut doc = bson::serialize_to_document(&proof).map_err(|_| Failure::Unavailable)?;
-        // Blind service does not deduplicate. Every send would be an independent effect.
-        let mut id = self.provider_id(item);
-        if !item.provider.queryable() {
-            id.insert("delivery", instance_id());
-        }
-        doc.insert("_id", id);
+        doc.insert("_id", self.provider_id(item));
         Ok(doc)
     }
     // verus-boundary 3d1dbe8ab7f2da64397a43e1d4473447be360609202ad88798212a2427ff7669 Reads and decodes the provider-owned majority result using the scoped key before verify_proof.
@@ -623,32 +612,24 @@ impl Ledger<'_> {
             .map(|_| ())
     }
 
-    // verus-boundary b2e1b3cf55f94325e34c6a7e2d843be9247ac0501e5354abdafc0247b5db56e1 Performs the provider query, durable pre-send marker, delivery and independent readback around fenced effect_transition writes.
+    // verus-boundary 0ac905ef69c3ba5703428d7fc04ec27a6dcb9d6caa032051d83d16e232c6fad4 Performs the provider query, durable pre-send marker, delivery and independent readback around fenced effect_transition writes.
     pub(super) async fn drive_effect(&self, item: &EffectIntent, lease: &Attempt) -> Outcome<()> {
-        let observed = if item.provider.queryable() {
-            match self.probe_effect(item).await? {
-                Some(proof) => {
-                    return self
-                        .effect_transition(item, lease, Observation::Found(Box::new(proof)), now)
-                        .await
-                }
-                None => Observation::Absent,
-            }
-        } else {
-            Observation::NoContract
-        };
-        super::incident::admit_effect(self, item, lease.step).await?;
-        self.effect_transition(item, lease, observed, now).await?;
-        self.simulate_delivery(item, lease, now).await?;
-        if item.provider.queryable() {
-            let proof = self.probe_effect(item).await?.ok_or(Failure::Unavailable)?;
-            #[cfg(test)]
-            checkpoint(Cut::BeforeRecord).await;
-            self.effect_transition(item, lease, Observation::Found(Box::new(proof)), now)
-                .await?;
-            #[cfg(test)]
-            checkpoint(Cut::AfterRecord).await;
+        if let Some(proof) = self.probe_effect(item).await? {
+            return self
+                .effect_transition(item, lease, Observation::Found(Box::new(proof)), now)
+                .await;
         }
+        self.admit_effect(item, lease.step).await?;
+        self.effect_transition(item, lease, Observation::Absent, now)
+            .await?;
+        self.simulate_delivery(item, lease, now).await?;
+        let proof = self.probe_effect(item).await?.ok_or(Failure::Unavailable)?;
+        #[cfg(test)]
+        checkpoint(Cut::BeforeRecord).await;
+        self.effect_transition(item, lease, Observation::Found(Box::new(proof)), now)
+            .await?;
+        #[cfg(test)]
+        checkpoint(Cut::AfterRecord).await;
         Ok(())
     }
 }

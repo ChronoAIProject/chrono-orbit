@@ -30,6 +30,10 @@ After signing in to the site, select **Use services with Nyx Assistant** and rev
 
 The API exchanges the authorization code using PKCE S256, checks state and nonce, and verifies the ID token signature, issuer, audience and expiry. It takes the subject and optional display name from the verified claims, sets an encrypted HttpOnly session cookie and serves the profile through `GET /api/auth/nyxid/session`. The session lasts at most one hour and expires earlier if the ID token does.
 
+Company access can expire before the personal session. In local development, a visible desk can start normal sign-in once per tab every ten minutes on `401 organization_sign_in_required`. This applies to initial reads, and to browsing the overview, organization, jobs or outputs. In-page reads cannot start sign-in after visiting an editor, while a form has edits or while a write is active or unresolved. Production builds keep sign-in manual.
+
+Only the same account can return to the saved company and selection. Cancellation, an expired bookmark or a different account cancels the return. The bookmark contains no form data. The desk reads the selection with current permissions and never replays writes.
+
 `nyxid-client` handles sign-in, signatures and live identity checks. `nyxid-api` reads accounts, organizations and service connections. The [API manifest](../api/Cargo.toml) pins both libraries. To upgrade, move both `rev` values to the same published commit, update and review the [lockfile](../api/Cargo.lock), then run the API tests. [Upgrade commands and sign-in compatibility](../api/oauth.md#rust-library-integration)
 
 The API keeps an encrypted OAuth access grant in MongoDB for organization lookups. It expires when the browser session or access token expires, whichever comes first. **Sign out** deletes the grant and clears this site's session. If grant deletion fails, sign-out returns 503 and can be retried after recovery. Rotating the cookie key invalidates existing browser sessions. [Browser OAuth setup and grant lifetime](../api/oauth.md)

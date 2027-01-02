@@ -85,7 +85,6 @@ export function LaunchPanel({ company, t, reload }: Props) {
       <h3>{t.launchResources}</h3>
       <ul>{row.plan.resources.map(resource => <li key={resource.key}>{resource.label}
         <code> · {resource.initial} {resource.transitions.join(' · ')}</code></li>)}</ul>
-      {row.state === 'ready' && row.firstTask && <p>{t.launchTodo} <code>{row.firstTask.instanceId}</code></p>}
       <details>
         <summary>{t.launchHistory}<ChevronDown size={16} /></summary>
         <ol>{row.steps.map((step, i) => <li key={i}>{t['launchStep_' + step.stage] ?? step.stage}

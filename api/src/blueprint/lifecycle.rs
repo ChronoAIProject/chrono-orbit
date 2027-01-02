@@ -1,17 +1,16 @@
 //! Restricted lifecycle records. Eligibility is evaluated on each operation and replay.
 use super::{
-    accounting::check_text,
-    annual_member, ledger,
-    model::identifier,
-    parse, policy,
-    private::{Cabinet, Officer},
-    request_key, App, Bytes, DutyRole, Failure, FiscalYear, HeaderMap, Json, Method, Outcome, Path,
-    Receipt, State,
-};
-use super::{
     companies,
     governance::{person, Proposal},
-    CompanyMember, EffectPhase, JournalEvent, Ledger, ReportingSide, Workspace,
+    CompanyMember, EffectPhase, Ledger, Workspace,
+};
+use super::{
+    ledger,
+    model::{identifier, label},
+    parse, policy,
+    private::{Cabinet, Officer},
+    request_key, App, Bytes, CompanyAction, DutyRole, Failure, HeaderMap, Json, Method, Outcome,
+    Path, Receipt, State,
 };
 use crate::identity::now;
 use crate::store::Store;
@@ -20,6 +19,31 @@ use mongodb::bson::{self, doc};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use DutyRole::{Approve, Handle, Review};
+#[derive(Deserialize)]
+pub(super) struct FiscalYear {
+    pub year: Option<u32>,
+}
+
+// verus-boundary fca7e909dc9d093fb8823c419cd90a101164cc8570b373ec2a610dfeb97c2b79 Requests fresh company membership before narrowing to personal charter grants.
+pub(super) async fn annual_member(
+    a: &App,
+    h: &HeaderMap,
+    method: &Method,
+    org: &str,
+) -> Outcome<CompanyMember> {
+    let m = companies::authorize(a, h, method, org, CompanyAction::Read)
+        .await
+        .map_err(Failure::Auth)?;
+    if !matches!(m.role.as_str(), "admin" | "member") {
+        return Err(Failure::Auth(crate::DENIED));
+    }
+    Ok(m)
+}
+
+// verus-boundary 5a33e6dbb8f74875f31d6f815f7afe818f3ca6084eb5c1736c6b39561f4b8f74 Trims event and evidence keys before the registered label length check.
+pub(super) fn check_text(s: &str) -> bool {
+    label(s) && s.trim() == s
+}
 const COLLECTION: &str = "orbitLifecycle";
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -39,36 +63,11 @@ pub enum OperatingMode {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
-pub enum ExitClass {
-    Orders,
-    Refunds,
-    Taxes,
-    Receivables,
-    Debts,
-    Access,
-    Assets,
-    Retention,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum CompanyDirective {
     Pause,
     Resume,
     WindDown,
     Archive,
-    Group,
-    Split,
-    Merge,
-    Withdraw,
-}
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Succession {
-    pub peer: String,
-    pub source: String,
-    pub destination: String,
-    pub permit: String,
-    pub until: u64,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -80,13 +79,13 @@ pub struct StateRecord {
     pub actor: String,
     pub at: u64,
     pub directive: CompanyDirective,
-    pub terms: Option<Succession>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ExitItem {
     pub key: String,
-    pub category: ExitClass,
+    pub category: String,
+    pub retain: bool,
     pub owner: String,
     pub source: String,
     pub since: u64,
@@ -101,21 +100,7 @@ pub struct ExitItem {
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ExitBlocker {
-    pub category: ExitClass,
     pub reason: String,
-}
-#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Inheritance {
-    pub issuer: String,
-    pub organization_id: String,
-    pub counterparty: String,
-    pub subject: String,
-    pub year: u32,
-    pub directive: CompanyDirective,
-    pub terms: Succession,
-    pub first_motion: i64,
-    pub second_motion: i64,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -152,11 +137,11 @@ pub enum LifecycleAction {
     Decide {
         motion: i64,
         directive: CompanyDirective,
-        terms: Option<Succession>,
     },
     File {
         key: String,
-        category: ExitClass,
+        category: String,
+        retain: bool,
         owner: String,
         source: String,
         since: u64,
@@ -169,30 +154,13 @@ pub enum LifecycleAction {
         retained: bool,
     },
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct PeerPeriod {
-    year: u32,
-    counterparty: String,
-}
 // verus-boundary 138c94a9b425ef3fc826aaef1a59563f11e519af78b7f6b981dd10fda012977d Maps a missing or unresolved dependency to a stable error without returning protected input.
 fn pending() -> Failure {
     Failure::Conflict("lifecycle_pending")
 }
 use CompanyDirective::*;
-use ExitClass::*;
 use LifecycleAction::*;
 use OperatingMode::*;
-const CATEGORIES: [ExitClass; 8] = [
-    Orders,
-    Refunds,
-    Taxes,
-    Receivables,
-    Debts,
-    Access,
-    Assets,
-    Retention,
-];
 const PAUSED: crate::ApiError = crate::ApiError(axum::http::StatusCode::CONFLICT, "company_paused");
 const UNKNOWN: crate::ApiError = crate::ApiError(
     axum::http::StatusCode::SERVICE_UNAVAILABLE,
@@ -355,34 +323,12 @@ impl LifecycleAction {
         }
     }
 }
-impl CompanyDirective {
-    // verus-boundary 5912891a397c16b0df73de49833fd74c846b76daafa72dfdc136527cd3050302 Canonical plain-text proposal format displayed in the UI and compared to the #40 motion.
-    fn mandate(self, year: u32, revision: i64, terms: Option<&Succession>) -> String {
-        let mut command = format!("{year} {revision} {self:?}");
-        if let Some(t) = terms {
-            command.push_str(&format!(
-                " {} {} {} {} {}",
-                t.peer, t.source, t.destination, t.permit, t.until
-            ))
-        }
-        command
-    }
-}
 impl LifecycleBook {
     // verus-boundary 9e9b80c36688214f25eea0377559637bac039a7d8f62f9878c20b1209af62061 Never infer authority from a historical state. Derive current mode from a newly created or stored ledger.
     fn state(&self) -> OperatingMode {
         self.mode.unwrap_or(Active)
     }
-    // verus-boundary 3f2ec487040c0cea11939200bea36758ba238a92f1c0b8ccf0d44b2aba3e44a2 Selects the most recent unilateral permission or withdrawal in the active year and original edition.
-    fn link(&self, peer: &str, year: u32, edition: i64) -> Outcome<&StateRecord> {
-        self.history
-            .iter()
-            .rev()
-            .find(|r| r.terms.as_ref().is_some_and(|t| t.peer == peer))
-            .filter(|r| r.year == year && r.edition == edition && r.directive != Withdraw)
-            .ok_or(Failure::Missing)
-    }
-    // verus-boundary dc92cbbf264791873c094a470e8d17bee12b722e1adcc6c1395e9a7a7cb6d8b9 Applies the exact passed, unused #40 mandate through the active named #42 executor. No organization or binding writes.
+    // verus-boundary 93d12557eef3602272d239225f097dba9644b2b3e0ed1297f2fe919bcf2aa690 Applies the exact passed, unused #40 mandate through the active named #42 executor. No organization or binding writes.
     fn decision(
         &mut self,
         a: &Officer,
@@ -391,9 +337,7 @@ impl LifecycleBook {
         checks: &[ExitBlocker],
     ) -> Outcome<()> {
         let Decide {
-            motion,
-            directive,
-            terms,
+            motion, directive, ..
         } = &c.action
         else {
             return Err(pending());
@@ -414,8 +358,7 @@ impl LifecycleBook {
         else {
             return Err(pending());
         };
-        let expected = directive.mandate(a.year, c.expected_revision, terms.as_ref());
-        let link = matches!(directive, Group | Split | Merge | Withdraw);
+        let expected = format!("{} {} {directive:?}", a.year, c.expected_revision);
         if !policy::exit_mandate(
             action == "lifecycle",
             text == &expected,
@@ -428,37 +371,22 @@ impl LifecycleBook {
             m.base == Some(c.edition) && m.withdrawn_at.is_none(),
             who == executor,
             !self.history.iter().any(|x| x.motion == *motion),
-            terms.is_some() == link,
         ) {
             return Err(pending());
         }
         let mode = self.state();
-        if let Some(t) = terms {
-            if !policy::succession_scope(
-                person(&t.peer) && t.peer != a.member.organization_id,
-                identifier(&t.source),
-                identifier(&t.destination),
-                identifier(&t.permit) && (*directive == Withdraw || mode == Active),
-                a.at,
-                t.until,
-            ) {
-                return Err(pending());
-            }
-        } else if *directive == Archive {
-            let all = CATEGORIES
-                .iter()
-                .all(|k| self.inventory.iter().any(|r| r.category == *k));
+        if *directive == Archive {
             if !policy::exit_complete(
                 mode == WindingDown,
                 self.inventory
                     .iter()
                     .all(|r| r.reviewer.as_ref() != Some(&r.filing)),
-                all,
+                self.inventory.iter().any(|r| r.retain),
                 checks.is_empty(),
                 self.inventory.iter().all(|r| r.reviewed.is_some()),
                 self.inventory
                     .iter()
-                    .all(|r| r.category != Retention || r.retained && a.at < r.due),
+                    .all(|r| !r.retain || r.retained && a.at < r.due),
             ) {
                 return Err(pending());
             }
@@ -483,9 +411,6 @@ impl LifecycleBook {
                 _ => return Err(pending()),
             });
         }
-        if self.mode.is_none() {
-            self.mode = Some(Active)
-        }
         self.history.push(StateRecord {
             revision,
             year: a.year,
@@ -494,11 +419,10 @@ impl LifecycleBook {
             actor: who.clone(),
             at: a.at,
             directive: *directive,
-            terms: terms.clone(),
         });
         Ok(())
     }
-    // verus-boundary 1878071807d4dfd8bd32a6a3f6f0d920be02b8a3a6559f264c9e73f834ec9a46 Retains category-specific responsibilities and evidence, refusing incomplete or self-reviewed releases.
+    // verus-boundary 082ca28bd3142600b3a4ca5f68c1beefe0c6a039b56f4a526c00dc500487e8f5 Retains category-specific responsibilities and evidence, refusing incomplete or self-reviewed releases.
     fn apply(
         &mut self,
         a: &Officer,
@@ -526,6 +450,7 @@ impl LifecycleBook {
             File {
                 key,
                 category,
+                retain,
                 owner,
                 source,
                 since,
@@ -534,7 +459,7 @@ impl LifecycleBook {
             } => {
                 if !policy::exit_entry(
                     winding,
-                    person(owner) && identifier(key),
+                    person(owner) && identifier(key) && check_text(category),
                     check_text(source) && policy::safe_minor(*amount),
                     !self
                         .inventory
@@ -548,7 +473,8 @@ impl LifecycleBook {
                 }
                 self.inventory.push(ExitItem {
                     key: key.clone(),
-                    category: *category,
+                    category: category.clone(),
+                    retain: *retain,
                     owner: owner.clone(),
                     source: source.clone(),
                     since: *since,
@@ -583,7 +509,7 @@ impl LifecycleBook {
                     who != &r.filing && who != &r.owner,
                     r.reviewed.is_none(),
                     check_text(evidence) && evidence != &r.source,
-                    r.category == Retention,
+                    r.retain,
                     *retained,
                 ) {
                     return Err(pending());
@@ -632,94 +558,32 @@ impl Officer<'_> {
     }
 }
 
-// verus-boundary c4c993dc1aa436afefb375a51182a7686e16de182b882cb1bb557bd62228299d Reads local unresolved work and fiscal facts without returning client bodies, personnel data, protected subjects or other-year detail.
-fn outstanding(w: &Workspace, at: u64) -> Outcome<Vec<ExitBlocker>> {
+// verus-boundary a71c0d3177b7bff0d4440605d408b3ae0eeb0715e6cc21e8f9973da0f201eb8b Reads local unresolved work and archive blockers without returning client bodies, personnel data, protected subjects or other-year detail.
+fn outstanding(w: &Workspace, _at: u64) -> Outcome<Vec<ExitBlocker>> {
     let mut out = vec![];
-    let mut mark = |category, reason: &str| {
+    let mut mark = |reason: &str| {
         out.push(ExitBlocker {
-            category,
             reason: reason.into(),
         })
     };
     if w.plans.iter().any(|x| x.result.is_none())
         || w.workflows.runs.iter().any(|r| r.result.is_none())
     {
-        mark(Orders, "unfinished")
+        mark("unfinished")
+    }
+    if w.controls
+        .stops
+        .iter()
+        .any(|order| order.recovery.is_none())
+    {
+        mark("protected")
     }
     for e in &w.workflows.effects {
         if !matches!(
             e.phase,
             EffectPhase::Confirmed | EffectPhase::Reversed | EffectPhase::Corrected
         ) {
-            mark(Orders, "effect_pending")
-        }
-    }
-    let date = chrono::DateTime::from_timestamp(at as i64, 0)
-        .ok_or(Failure::Unavailable)?
-        .date_naive();
-    for book in &w.settlements {
-        let j = w
-            .journals
-            .iter()
-            .find(|j| j.year == book.year)
-            .ok_or_else(pending)?;
-        if w.bank_pending(book.year, 12) {
-            mark(Refunds, "bank_pending")
-        }
-        for item in book.balances(j, date)? {
-            if item.open != 0 || item.state != "cleared" {
-                mark(
-                    if item.collection { Receivables } else { Debts },
-                    "unsettled",
-                )
-            }
-        }
-    }
-    for j in &w.journals {
-        j.trial_balance()?;
-        if j.vouchers
-            .iter()
-            .any(|v| v.posted.is_none() && v.rejected.is_none())
-        {
-            mark(Debts, "voucher_pending")
-        }
-        for v in j.active_entries() {
-            if !w.reports.iter().any(|r| {
-                r.year == j.year
-                    && r.month == v.input.month
-                    && r.close_revision.is_some()
-                    && r.blocked.is_empty()
-                    && r.tax_rule_known
-                    && r.filing_receipt.is_some()
-            }) {
-                mark(Taxes, "tax_unverified")
-            }
-            match v.input.entry {
-                JournalEvent::Sale { .. } => {
-                    let s = j.schedule(v.id())?;
-                    if s.receivable > 0 {
-                        mark(Receivables, "open_sale")
-                    }
-                    if s.remaining > 0 {
-                        mark(Orders, "unfulfilled")
-                    }
-                }
-                JournalEvent::Charge { gross, .. } => {
-                    let paid = j
-                        .active_entries()
-                        .filter_map(|i| match i.input.entry {
-                            JournalEvent::Payout { charge, amount } if charge == v.id() => {
-                                Some(amount)
-                            }
-                            _ => None,
-                        })
-                        .try_fold(0u64, |s, n| s.checked_add(n));
-                    if paid != Some(gross) {
-                        mark(Debts, "open_charge")
-                    }
-                }
-                _ => {}
-            }
+            mark("effect_pending")
         }
     }
     Ok(out)
@@ -749,24 +613,23 @@ struct ExitUnit {
     owner: Option<String>,
     evidence: Option<String>,
 }
-// verus-boundary 06ea74dbb0cdf4856163937c2f7ca6e02ba2501119dff0eda34da89f0f801286 Reads only the #23 appointment and handoff projection, unresolved work, restricted holds and #45 reservations in the same tenant. An external revocation never follows from local acceptance alone.
+// verus-boundary fba4bac9e42cf4b71d16cdcf9c43eff75af36f29e66f783ed6dbcd3a7011346a Reads only the #23 appointment and handoff projection, unresolved work and #45 reservations in the same tenant. An external revocation never follows from local acceptance alone.
 async fn remaining(app: &App, m: &CompanyMember, at: u64) -> Outcome<Vec<ExitBlocker>> {
     let common = doc! {"_id.issuer":&m.issuer,"_id.organizationId":&m.organization_id};
     let mut out = vec![];
-    let mut mark = |category, reason: &str| {
+    let mut mark = |reason: &str| {
         out.push(ExitBlocker {
-            category,
             reason: reason.into(),
         })
     };
     let mut staff=app.store.durable_collection("companyStaffing").clone_with_type::<StaffExit>().find(common.clone()).projection(doc!{"appointments.agentId":1,"appointments.until":1,"duty.departed":1,"duty.cases.items.owner":1,"duty.cases.items.evidence":1}).await?;
     while let Some(f) = staff.try_next().await? {
-        let waiting = f
-            .duty
-            .cases
-            .iter()
-            .flat_map(|c| &c.items)
-            .any(|i| i.owner.is_none() || i.evidence.is_none());
+        let waiting = f.duty.cases.iter().any(|c| c.items.is_empty())
+            || f.duty
+                .cases
+                .iter()
+                .flat_map(|c| &c.items)
+                .any(|i| i.owner.is_none() || i.evidence.is_none());
         if waiting
             || f.appointments.iter().any(|t| {
                 policy::departure_pending(
@@ -776,10 +639,10 @@ async fn remaining(app: &App, m: &CompanyMember, at: u64) -> Outcome<Vec<ExitBlo
                 )
             })
         {
-            mark(Access, "handover")
+            mark("handover")
         }
         if !f.duty.departed.is_empty() {
-            mark(Access, "externalVerification")
+            mark("externalVerification")
         }
     }
     let mut budget = app
@@ -791,7 +654,7 @@ async fn remaining(app: &App, m: &CompanyMember, at: u64) -> Outcome<Vec<ExitBlo
     while let Some(b) = budget.try_next().await? {
         if !b.protected_effects.is_empty() || b.receipts.last().is_some_and(|r| r.balance.held != 0)
         {
-            mark(Debts, "reservation")
+            mark("reservation")
         }
     }
     for (collection, field) in [
@@ -812,38 +675,7 @@ async fn remaining(app: &App, m: &CompanyMember, at: u64) -> Outcome<Vec<ExitBlo
             .await?
             .is_some()
         {
-            mark(Access, "externalVerification")
-        }
-    }
-    for (name, check) in [
-        (
-            "orbitPrivacy",
-            doc! {"records.items":{"$elemMatch":{"$or":[{"held":true},{"terms.locations":"external"}]}}},
-        ),
-        (
-            "orbitIncident",
-            doc! {"records.cases":{"$elemMatch":{"closed":false}}},
-        ),
-        (
-            "orbitConsulting",
-            doc! {"records.projects":{"$elemMatch":{"$or":[{"proof":null},{"disposed":false}]}}},
-        ),
-        (
-            "orbitRegulated",
-            doc! {"records.cases":{"$elemMatch":{"material":{"$ne":null}}}},
-        ),
-    ] {
-        let mut filter = doc! {"_id.issuer":&m.issuer,"_id.organization":&m.organization_id};
-        filter.extend(check);
-        if app
-            .store
-            .durable_collection(name)
-            .find_one(filter)
-            .projection(doc! {"_id":1})
-            .await?
-            .is_some()
-        {
-            mark(Retention, "protected")
+            mark("externalVerification")
         }
     }
     Ok(out)
@@ -856,94 +688,6 @@ fn register<'a>(app: &'a App, member: &'a CompanyMember) -> Cabinet<'a> {
         year: 0,
         collection: COLLECTION,
     }
-}
-// verus-boundary 69bc57d1e31bd18e28b34452b60baed5aa66c8c3479ae9e4e0d6c5e9e36a8d11 Maps each side to the original #48 counterparty scope plus #42 annual lifecycle role, with no new identity authentication.
-fn relationship_scope(
-    w: &Workspace,
-    m: &CompanyMember,
-    year: u32,
-    peer: &str,
-    at: u64,
-) -> Outcome<i64> {
-    let side = ReportingSide {
-        issuer: &m.issuer,
-        who: &m.subject,
-        org: &m.organization_id,
-        role: &m.role,
-        workspace: w,
-    };
-    if !side.scope(year, peer, at) {
-        return Err(Failure::Missing);
-    }
-    let a = Officer {
-        action: "lifecycle",
-        member: m,
-        workspace: w,
-        year,
-        at,
-    };
-    a.grant(Handle).map_err(|_| Failure::Missing)
-}
-#[utoipa::path(get,path="/api/v1/companies/{organization}/blueprint/lifecycle/relationship",operation_id="getOrbitRelationship",
- params(("organization"=String,Path),("year"=u32,Query),("counterparty"=String,Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),
- responses((status=200,body=Inheritance),(status=401,description="Sign in"),(status=404,description="Scope unavailable"),(status=503,description="Unconfirmed")))]
-// verus-boundary 136e25956c6a65ce6a70dcac0a80b81d87bf954831dea3f2204be74373449105 Resolves both current bindings once and releases only matching permitted reference names. No underlying record, credential or grant crosses tenants.
-pub(super) async fn relationship(
-    State(app): State<App>,
-    Path(org): Path<String>,
-    h: HeaderMap,
-    query: std::result::Result<
-        axum::extract::Query<PeerPeriod>,
-        axum::extract::rejection::QueryRejection,
-    >,
-) -> Outcome<impl axum::response::IntoResponse> {
-    let Ok(axum::extract::Query(q)) = query else {
-        annual_member(&app, &h, &Method::GET, &org).await?;
-        return Err(Failure::Auth(crate::invalid("missing_counterparty")));
-    };
-    let (a, b) = companies::authorize_pair(&app, &h, &Method::GET, &org, &q.counterparty)
-        .await
-        .map_err(Failure::Auth)?;
-    let left = register(&app, &a).load::<LifecycleBook>().await?.records;
-    let right = register(&app, &b).load::<LifecycleBook>().await?.records;
-    let x = ledger(&app, &a).load().await?;
-    let y = ledger(&app, &b).load().await?;
-    let at = now();
-    let first = left.link(
-        &q.counterparty,
-        q.year,
-        relationship_scope(&x, &a, q.year, &q.counterparty, at)?,
-    )?;
-    let second = right.link(&org, q.year, relationship_scope(&y, &b, q.year, &org, at)?)?;
-    let t = first.terms.as_ref().ok_or(Failure::Missing)?;
-    let u = second.terms.as_ref().ok_or(Failure::Missing)?;
-    if !policy::succession_match(
-        crate::company_policy::same_account(a.issuer == b.issuer, a.subject == b.subject),
-        org != q.counterparty,
-        first.directive == second.directive
-            && t.source == u.source
-            && t.destination == u.destination,
-        t.permit == u.permit && t.until == u.until,
-        left.state() == Active && right.state() == Active,
-        t.until,
-        at,
-    ) {
-        return Err(Failure::Missing);
-    }
-    Ok((
-        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
-        Json(Inheritance {
-            issuer: a.issuer,
-            subject: a.subject,
-            organization_id: org,
-            counterparty: q.counterparty,
-            year: q.year,
-            directive: first.directive,
-            terms: t.clone(),
-            first_motion: first.motion,
-            second_motion: second.motion,
-        }),
-    ))
 }
 #[utoipa::path(get,path="/api/v1/companies/{organization}/blueprint/lifecycle",operation_id="getOrbitLifecycle",
  params(("organization"=String,Path),("year"=u32,Query)),security(("NyxIDProxy"=[]),("BrowserSession"=[])),

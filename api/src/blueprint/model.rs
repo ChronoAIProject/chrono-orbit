@@ -19,6 +19,70 @@ pub struct Definition {
     pub objects: Vec<BlueprintObject>,
     pub edges: Vec<Edge>,
     pub views: Vec<View>,
+    /// A published list restricts Guild dispatch to the specified projections.
+    /// Omission preserves the free-form authoring contract of earlier definitions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoffs: Option<Vec<Handoff>>,
+    /// Logical collection requirements only. A present empty list stops collection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reads: Option<Vec<ReadRequirement>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadRequirement {
+    pub key: String,
+    pub label: String,
+    pub service: String,
+    pub operation: String,
+    pub role: String,
+    pub view: String,
+    pub fields: Vec<String>,
+    pub choices: Vec<ReadChoice>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub links: Option<Vec<ReadLink>>,
+    pub limit: u16,
+}
+
+/// One required target per relationship. Only a local binding can name its record.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadLink {
+    pub edge: String,
+    pub view: String,
+    pub state: String,
+    #[serde(rename = "memberOf", default, skip_serializing_if = "Option::is_none")]
+    pub member_of: Option<ReadMembership>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadMembership {
+    pub group: String,
+    pub edge: String,
+    pub fields: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReadChoice {
+    pub field: String,
+    pub options: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Handoff {
+    pub label: String,
+    pub workflow: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_workflow: Option<String>,
+    pub role: String,
+    pub view: String,
+    pub fields: Vec<String>,
+    pub output: String,
+    pub skill: String,
+    pub skill_version: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
@@ -86,6 +150,29 @@ pub struct Transition {
 pub enum Condition {
     Always {},
     FieldPresent { field: String },
+    AllOf { rules: Vec<FieldRule> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum FieldRule {
+    FieldPresent {
+        field: String,
+    },
+    ChoiceIn {
+        field: String,
+        options: Vec<String>,
+    },
+    ReferenceStateIn {
+        field: String,
+        states: Vec<String>,
+        #[serde(
+            default,
+            rename = "recheckEntry",
+            skip_serializing_if = "Option::is_none"
+        )]
+        recheck_entry: Option<bool>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
@@ -105,6 +192,9 @@ pub struct View {
     pub object: String,
     pub columns: Vec<String>,
     pub count_by_state: bool,
+    /// A presentation suggestion. Field visibility comes exclusively from columns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_ui: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
@@ -215,11 +305,12 @@ fn field_rule(field: &FieldType, objects: &BTreeSet<&str>) -> bool {
     }
 }
 
-// verus-boundary 9e08d80ba5ddbc3b9f5d035b1ea2930776062034a7dc19520fae51b6b7400cc1 Indexes graph fields, states and terminal paths and locates violations of policy::object_limits and policy::valid_transition.
+// verus-boundary 5c1004e0cff66e696b69dd0cf9b7bf98860532f45698e7fbe83fee09f01beb1b Resolve fields, choices and target state identifiers within this definition for policy::option_set, policy::object_limits and policy::valid_transition.
 fn validate_object(
     object: &BlueprintObject,
     at: &str,
     objects: &BTreeSet<&str>,
+    definitions: &[BlueprintObject],
     problems: &mut Vec<Problem>,
 ) {
     let fields = keys(
@@ -276,6 +367,35 @@ fn validate_object(
         let condition = match &step.when {
             Condition::Always {} => true,
             Condition::FieldPresent { field } => fields.contains(field.as_str()),
+            Condition::AllOf { rules } => {
+                let mut used = BTreeSet::new();
+                let valid = rules.iter().all(|rule| match rule {
+                    FieldRule::FieldPresent { field } => {
+                        used.insert(field) && fields.contains(field.as_str())
+                    }
+                    FieldRule::ChoiceIn { field, options } => {
+                        used.insert(field)
+                            && object.fields.iter().any(|f| {
+                                f.key == *field
+                                    && matches!(&f.field_type,
+                                FieldType::Choice { options: declared } if unique_options(options,
+                                    |key| declared.iter().any(|v| v == key)))
+                            })
+                    }
+                    FieldRule::ReferenceStateIn { field, states, .. } => {
+                        used.insert(field)
+                            && object.fields.iter().any(|f| {
+                                f.key == *field
+                                    && matches!(&f.field_type,
+                                    FieldType::Reference { object: key } if definitions.iter()
+                                        .find(|o| o.key == *key)
+                                        .is_some_and(|target| unique_options(states, |s|
+                                            target.states.iter().any(|node| node.key == s))))
+                            })
+                    }
+                });
+                policy::option_set(rules.len(), used.len(), valid)
+            }
         };
         if policy::valid_transition(from, to, terminal, condition) {
             valid.push(step);
@@ -308,7 +428,7 @@ fn validate_object(
     }
 }
 
-// verus-boundary 23a6e9eb66f83634b8a16cbc702f41b265221e2375d062e1adf7216073b81286 Maps the JSON graph and field indexes to policy::graph_limits, policy::cardinality and policy::valid_column diagnostics.
+// verus-boundary 1f763b333b8829f520cbda0b5d93f32cc6898060132e7617d826d017655cbd1e Maps the JSON graph and field indexes to policy::graph_limits, policy::cardinality, policy::valid_column, policy::read_projection, policy::read_link, policy::read_membership and policy::handoff_schema. Resolve projection keys against this definition only.
 pub fn validate(definition: &Definition) -> Vec<Problem> {
     let mut problems = Vec::new();
     if !policy::graph_limits(
@@ -351,6 +471,7 @@ pub fn validate(definition: &Definition) -> Vec<Problem> {
             object,
             &format!("/objects/{index}"),
             &objects,
+            &definition.objects,
             &mut problems,
         );
     }
@@ -382,6 +503,169 @@ pub fn validate(definition: &Definition) -> Vec<Problem> {
                     format!("/views/{index}/columns/{column}"),
                     "invalid_column",
                 ));
+            }
+        }
+    }
+    if let Some(reads) = &definition.reads {
+        if !policy::read_count(reads.len()) {
+            problems.push(issue("/reads", "definition_limit_exceeded"));
+            return problems;
+        }
+        keys(
+            reads.iter().map(|r| r.key.as_str()),
+            "/reads",
+            &mut problems,
+        );
+        for (i, read) in reads.iter().enumerate() {
+            let path = format!("/reads/{i}");
+            let view = definition.views.iter().find(|v| v.key == read.view);
+            let object = view.and_then(|v| definition.objects.iter().find(|o| o.key == v.object));
+            for (key, valid) in [
+                ("label", label(&read.label)),
+                ("service", identifier(&read.service)),
+                ("operation", identifier(&read.operation)),
+                ("role", definition.roles.contains(&read.role)),
+                ("view", object.is_some()),
+                ("limit", policy::cardinality(read.limit)),
+            ] {
+                if !valid {
+                    problems.push(issue(format!("{path}/{key}"), "invalid_read_requirement"));
+                }
+            }
+            let (Some(view), Some(object)) = (view, object) else {
+                continue;
+            };
+            let field = |key: &str| object.fields.iter().find(|f| f.key == key);
+            let links = read.links.as_deref().unwrap_or_default();
+            if !policy::read_count(links.len()) {
+                problems.push(issue(format!("{path}/links"), "definition_limit_exceeded"));
+                continue;
+            }
+            let mut edges = BTreeSet::new();
+            for (j, link) in links.iter().enumerate() {
+                let edge = definition.edges.iter().find(|e| e.key == link.edge);
+                let target = definition.views.iter().find(|v| v.key == link.view);
+                if !policy::read_link(
+                    edges.insert(&link.edge),
+                    edge.is_some_and(|e| e.from == object.key),
+                    edge.zip(target).is_some_and(|(e, v)| e.to == v.object),
+                    target
+                        .and_then(|v| definition.objects.iter().find(|o| o.key == v.object))
+                        .is_some_and(|o| o.states.iter().any(|s| s.key == link.state)),
+                ) {
+                    problems.push(issue(
+                        format!("{path}/links/{j}"),
+                        "invalid_read_requirement",
+                    ));
+                }
+                if let Some(member) = &link.member_of {
+                    let group = links.iter().find(|l| l.edge == member.group);
+                    let container =
+                        group.and_then(|g| definition.views.iter().find(|v| v.key == g.view));
+                    let relation = definition.edges.iter().find(|e| e.key == member.edge);
+                    let item =
+                        target.and_then(|v| definition.objects.iter().find(|o| o.key == v.object));
+                    if !policy::read_membership(
+                        read.limit,
+                        group.is_some_and(|g| g.member_of.is_none()),
+                        relation
+                            .zip(container)
+                            .is_some_and(|(e, v)| e.from == v.object),
+                        relation.zip(target).is_some_and(|(e, v)| e.to == v.object),
+                        unique_options(&member.fields, |key| {
+                            target.is_some_and(|v| v.columns.iter().any(|k| k == key))
+                                && item.is_some_and(|o| {
+                                    o.fields.iter().any(|f| {
+                                        f.key == key
+                                            && matches!(
+                                                f.field_type,
+                                                FieldType::Text {}
+                                                    | FieldType::Choice { .. }
+                                                    | FieldType::DateTime {}
+                                            )
+                                    })
+                                })
+                        }),
+                    ) {
+                        problems.push(issue(
+                            format!("{path}/links/{j}/memberOf"),
+                            "invalid_read_requirement",
+                        ));
+                    }
+                }
+            }
+            if !policy::read_projection(
+                unique_options(&read.fields, |key| view.columns.iter().any(|k| k == key)),
+                read.fields.iter().all(|key| {
+                    field(key).is_some_and(|f| {
+                        matches!(
+                            f.field_type,
+                            FieldType::Text {} | FieldType::Choice { .. } | FieldType::DateTime {}
+                        )
+                    })
+                }),
+                object
+                    .fields
+                    .iter()
+                    .all(|f| !f.required || read.fields.contains(&f.key)),
+            ) {
+                problems.push(issue(format!("{path}/fields"), "invalid_read_requirement"));
+            }
+            let mut seen = BTreeSet::new();
+            for (j, choice) in read.choices.iter().enumerate() {
+                if !policy::valid_column(
+                    read.fields.contains(&choice.field),
+                    seen.insert(&choice.field),
+                ) || !matches!(field(&choice.field).map(|f| &f.field_type),
+                        Some(FieldType::Choice { options }) if unique_options(&choice.options, |v| options.iter().any(|s|s == v)))
+                {
+                    problems.push(issue(
+                        format!("{path}/choices/{j}"),
+                        "invalid_read_requirement",
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(handoffs) = &definition.handoffs {
+        let mut seen = BTreeSet::new();
+        for (i, a) in handoffs.iter().enumerate() {
+            let view = definition.views.iter().find(|v| v.key == a.view);
+            let source = view.and_then(|v| definition.objects.iter().find(|o| o.key == v.object));
+            let result = definition.objects.iter().find(|o| o.key == a.output);
+            let mut fields = BTreeSet::new();
+            let valid = a.fields.iter().all(|key| {
+                policy::work_field(
+                    view.is_some_and(|v| v.columns.contains(key)),
+                    source.is_some(),
+                    source.is_some_and(|o| {
+                        o.fields
+                            .iter()
+                            .any(|f| f.key == *key && super::work::scalar(f))
+                    }),
+                    !fields.insert(key),
+                )
+            });
+            if !policy::handoff_schema(
+                identifier(&a.workflow)
+                    && label(&a.label)
+                    && label(&a.skill)
+                    && label(&a.skill_version),
+                definition.roles.contains(&a.role),
+                view.is_some_and(|v| {
+                    a.from_workflow.as_ref().is_none_or(|previous| {
+                        handoffs
+                            .iter()
+                            .any(|prior| prior.workflow == *previous && prior.output == v.object)
+                    })
+                }),
+                result.is_some_and(|o| {
+                    !o.fields.is_empty() && o.fields.iter().all(super::work::scalar)
+                }),
+                policy::plan_items(a.fields.len(), false, valid),
+                seen.insert((&a.view, &a.label)),
+            ) {
+                problems.push(issue(format!("/handoffs/{i}"), "invalid_handoff"));
             }
         }
     }

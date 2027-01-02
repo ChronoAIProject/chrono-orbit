@@ -16,26 +16,22 @@ pub(crate) mod backends;
 pub(crate) mod chart;
 pub(crate) mod departments;
 mod launch;
-pub(crate) mod operations;
-pub(crate) mod procurement;
 pub(crate) mod skills;
 pub(crate) mod staffing;
 use launch::{
     FrozenPlan, Launch, LaunchInput, LaunchInstance, LaunchResource, LaunchState, LaunchStep,
-    LaunchTask,
 };
 mod dispatch;
 mod employee_keys;
 pub(crate) use dispatch::{dispatch_history, DispatchTicket};
 use dispatch::{
     DispatchAction, DispatchCommand, DispatchDelivery, DispatchParty, DispatchQueue,
-    DispatchSubmission, TrialAction, TrialInput, TrialReceipt, TrialTarget,
+    DispatchSubmission,
 };
 mod employee_profiles;
 use employee_keys::{
     GuildSync, KeyAction, KeyChange, KeyCheck, KeyGrant, KeyReceipt, KeyState, KeyUpdate, KeyView,
 };
-pub(crate) use employee_profiles::{quality_profile, QualityPin};
 use employee_profiles::{
     ProfileChange, ProfileEdit, ProfileEntry, ProfileHistory, ProfileLayers, ProfileView,
 };
@@ -62,8 +58,6 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
         dispatch::list,
         dispatch::sync,
         dispatch::delivery,
-        dispatch::get_trial,
-        dispatch::put_trial,
         launch::draft,
         launch::confirm,
         launch::cancel,
@@ -84,10 +78,6 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
         DispatchQueue,
         DispatchDelivery,
         DispatchSubmission,
-        TrialAction,
-        TrialInput,
-        TrialTarget,
-        TrialReceipt,
         blueprint::Dispatch,
         ProfileEdit,
         ProfileHistory,
@@ -99,7 +89,6 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
         LaunchInput,
         LaunchInstance,
         LaunchResource,
-        LaunchTask,
         LaunchState,
         LaunchStep,
         KeyAction,
@@ -124,12 +113,11 @@ const CONFLICT: ApiError = ApiError(StatusCode::CONFLICT, "company_already_bound
 )]
 pub(crate) struct CompanyApi;
 
-// verus-boundary 12397f3227ebb413bc9978cc72b946382f09b32974be03f6196bd80cad0ce8e7 Registers the directory, scoped company and idempotent binding resources on Axum.
+// verus-boundary 9f925d04fa488f4e3da5db6c8615e5697d540628cf5ecd0e83794c648105db9f Registers the directory, scoped company and idempotent binding resources on Axum.
 pub fn routes() -> Router<App> {
     Router::new()
         .route("/api/v1/companies/{organization}/dispatches", get(dispatch::list).put(dispatch::sync))
         .route("/api/v1/companies/{organization}/dispatches/{key}/delivery", get(dispatch::delivery))
-        .route("/api/v1/companies/{organization}/dispatches/{key}/test-channel", get(dispatch::get_trial).put(dispatch::put_trial))
         .route(
             "/api/v1/companies/{organization}/launch",
             get(launch::get_launch).put(launch::draft),
@@ -183,8 +171,6 @@ pub fn routes() -> Router<App> {
         )
         .layer(axum::extract::DefaultBodyLimit::max(4096))
         .merge(backends::routes())
-        .merge(operations::routes())
-        .merge(procurement::routes())
         .merge(skills::routes())
         .merge(chart::routes())
         .merge(departments::routes())
@@ -399,7 +385,7 @@ async fn bound(
 }
 
 /// Every child resource must use the returned issuer and organization in its own database filter.
-// verus-boundary be9dab1cefa3994d107fdba0c1c7831350103f81414f46bd2181da73ead593ed Returns the member authorized by authorize_retained and discards the request-scoped client.
+// verus-boundary 3b634c9c91fc073e94d3afbfc94fe4d88f366355e06e715fd938834894532fb2 Use the current account and its bound organization for one member lookup.
 pub(crate) async fn authorize(
     app: &App,
     headers: &HeaderMap,
@@ -407,31 +393,14 @@ pub(crate) async fn authorize(
     organization: &str,
     action: CompanyAction,
 ) -> Result<CompanyMember> {
-    Ok(
-        authorize_retained(app, headers, method, organization, action)
-            .await?
-            .0,
-    )
-}
-
-/// Keep this request's authenticated client for a final membership read.
-// verus-boundary 6f2fa9d6ef62e4c2cecee5f35679f2f55c84520c75585e946dbe30c5acfc2f76 Uses bound once for the requested action and returns its authenticated account and matching tenant member.
-pub(crate) async fn authorize_retained(
-    app: &App,
-    headers: &HeaderMap,
-    method: &Method,
-    organization: &str,
-    action: CompanyAction,
-) -> Result<(CompanyMember, CompanyAccount)> {
     let (account, role, company) = bound(app, headers, method, organization, action).await?;
-    let member = CompanyMember {
-        issuer: account.issuer.clone(),
+    Ok(CompanyMember {
+        issuer: account.issuer,
         organization_id: organization.to_owned(),
-        subject: account.subject.clone(),
+        subject: account.subject,
         role,
         company,
-    };
-    Ok((member, account))
+    })
 }
 
 /// Read one bound company. Proxy calls require matching personal account:read delegation.
@@ -637,109 +606,4 @@ pub(crate) async fn responsibility_context(
         facts.present = present;
     }
     Ok((member, facts))
-}
-
-/// The incoming identity or delegation is consumed once. Each company still needs a live role and binding.
-// verus-boundary 4b89e3383d72dc99a156894ab65b7403d42fcf4de28c10710f2ec84d03a76c2d Validates the two canonical UUIDs with company_pair and consumes only one incoming account proof.
-pub(crate) async fn authorize_pair(
-    app: &App,
-    headers: &HeaderMap,
-    method: &Method,
-    first: &str,
-    second: &str,
-) -> Result<(CompanyMember, CompanyMember)> {
-    if !company_policy::company_pair(
-        canonical_uuid(first.as_bytes()),
-        canonical_uuid(second.as_bytes()),
-        first == second,
-    ) {
-        return Err(MISSING);
-    }
-    let account = CompanyAccount::authenticate(app, headers, method).await?;
-    let first_member = report_member(app, &account, first).await?;
-    let second_member = report_member(app, &account, second).await?;
-    Ok((first_member, second_member))
-}
-
-// verus-boundary b702578fdf822e578c44e35e84b0a9bacceaf50f2a8fe89e8dfecda092aa9cec Binds one live account.role and allowed result to the matching tenant record using the verified issuer.
-async fn report_member(app: &App, account: &CompanyAccount, org: &str) -> Result<CompanyMember> {
-    let role = account.role(org).await?;
-    if !company_policy::allowed(
-        CompanyAction::Read,
-        role == "admin",
-        role == "member",
-        role == "viewer",
-    ) {
-        return Err(MISSING);
-    }
-    let record = read(app, &tenant(&account.issuer, org))
-        .await?
-        .ok_or(MISSING)?;
-    Ok(CompanyMember {
-        issuer: account.issuer.clone(),
-        organization_id: org.to_owned(),
-        subject: account.subject.clone(),
-        role,
-        company: record.company(),
-    })
-}
-
-// verus-boundary d76e118bb68faf79122c82b5c9b41721820134330934f4a6e323d336d6133319 Replaces the exact tenant's observed revision under the caller's transaction. After a definite collision, waits at most once for visibility. Only the caller's fresh majority read can confirm a receipt.
-async fn stage_supply(
-    store: &store::Store,
-    session: &mut mongodb::ClientSession,
-    journal: &str,
-    id: &Document,
-    old: i64,
-    row: Document,
-) -> Result<bool> {
-    let written = store
-        .db
-        .collection::<Document>(journal)
-        .replace_one(doc! {"_id":id,"revision":old}, row)
-        .upsert(old == 0)
-        .session(session)
-        .await;
-    match written {
-        Ok(w) => {
-            #[cfg(test)]
-            supply_staged().await;
-            Ok(w.modified_count == 1 || w.upserted_id.is_some())
-        }
-        Err(e) if store::duplicate_key(&e) || e.contains_label("TransientTransactionError") => {
-            // A competing insert or replacement may have locked the row without
-            // committing yet. Neither a change event nor a timeout is a receipt.
-            let rows = store.durable_collection(journal);
-            let _ = tokio::time::timeout(std::time::Duration::from_millis(500), async {
-                let mut events = rows.watch().pipeline(vec![
-                    doc! {"$match":{"documentKey._id":id,"operationType":{"$in":["insert","replace"]}}},
-                    doc! {"$project":{"operationType":1}},
-                ]).await?;
-                let existing = rows.find_one(doc!{"_id":id}).projection(doc!{"revision":1}).await?;
-                let current = existing.as_ref().and_then(|row| row.get_i64("revision").ok()).unwrap_or_default();
-                if current == old {
-                    #[cfg(test)]
-                    let _ = SUPPLY_CONTENDED.try_with(|signal| signal.notify_one());
-                    events.try_next().await?;
-                }
-                Ok::<_,mongodb::error::Error>(())
-            }).await;
-            Ok(false)
-        }
-        Err(error) => Err(error.into()),
-    }
-}
-
-#[cfg(test)]
-tokio::task_local! {
-    pub(crate) static SUPPLY_CONTENDED: std::sync::Arc<tokio::sync::Notify>;
-    pub(crate) static SUPPLY_STAGED: std::sync::Arc<(tokio::sync::Notify, tokio::sync::Notify)>;
-}
-
-#[cfg(test)]
-async fn supply_staged() {
-    if let Ok(gate) = SUPPLY_STAGED.try_with(std::sync::Arc::clone) {
-        gate.0.notify_one();
-        gate.1.notified().await;
-    }
 }

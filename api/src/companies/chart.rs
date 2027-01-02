@@ -17,7 +17,6 @@ pub(crate) struct OrgChart {
     pub nodes: Vec<ChartNode>,
     relations: Vec<ChartRelation>,
     pub edges: Vec<ChartEdge>,
-    agreements: Vec<ChartAgreement>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, ToSchema)]
 #[serde(deny_unknown_fields)]
@@ -47,15 +46,6 @@ pub(crate) struct ChartEdge {
     pub source: String,
     pub target: String,
     pub scope: String,
-    from: i64,
-    until: Option<i64>,
-}
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, ToSchema)]
-#[serde(deny_unknown_fields)]
-struct ChartAgreement {
-    id: String,
-    peer: String,
-    scope: String,
     from: i64,
     until: Option<i64>,
 }
@@ -181,8 +171,8 @@ impl OrgChart {
     pub(super) fn declares(&self, kind: &str) -> bool {
         self.relations.iter().any(|r| r.kind == kind)
     }
-    // verus-boundary 665139beb8da4e4338cde0ce532ad03884bd4d131b413650780a4d323c222600 Index declared kinds and nodes, resolve endpoints and evaluate interval, covered, room and permits_edge. Expiring an edge can only remove a cycle or reduce degree, so only edge starts require a graph check.
-    fn validate(&self, org: &str) -> std::result::Result<(), Problem> {
+    // verus-boundary 24610b4bdd20c6b9ee1962fa2a9a9559ceada02e74b68189c02644ce6ea91296 Index declared kinds and nodes, resolve endpoints and evaluate interval, covered, room and permits_edge. Expiring an edge can only remove a cycle or reduce degree, so only edge starts require a graph check.
+    fn validate(&self) -> std::result::Result<(), Problem> {
         if self.nodes.is_empty() {
             return Err(issue("empty_chart", "nodes", 0));
         }
@@ -258,101 +248,17 @@ impl OrgChart {
             }
             previous.push(e);
         }
-        let mut pairs = HashSet::new();
-        for (i, a) in self.agreements.iter().enumerate() {
-            if !policy::record(
-                label(&a.id),
-                pairs.insert((&a.peer, &a.id)),
-                canonical_uuid(a.peer.as_bytes()) && a.peer != org && label(&a.scope),
-                policy::interval(a.from, a.until.unwrap_or(END)),
-            ) {
-                return Err(issue("chart_agreement", "agreements", i));
-            }
-        }
         Ok(())
     }
-    // verus-boundary 1647eece1873662f32d75e4515d51b3a98561a7b65fa113288924c5fd8586e97 Slice nodes and assignments on half-open time intervals, including the exact start and excluding the end.
+    // verus-boundary 8776e364cf7135f31b781c6a83ac0f0e1a04152c355c46313ab0165ca477c50c Slice nodes and assignments on half-open time intervals, including the exact start and excluding the end.
     fn slice(mut self, at: i64) -> Self {
         self.nodes
             .retain(|n| policy::live(n.from, n.until.unwrap_or(END), at));
         self.edges
             .retain(|e| policy::live(e.from, e.until.unwrap_or(END), at));
-        self.agreements
-            .retain(|a| policy::live(a.from, a.until.unwrap_or(END), at));
         self
     }
 }
-#[derive(Deserialize, Serialize)]
-struct PeerBook {
-    events: Vec<PeerEvent>,
-}
-#[derive(Deserialize, Serialize)]
-struct PeerEvent {
-    input: PeerInput,
-    receipt: ChartReceipt,
-}
-#[derive(Deserialize, Serialize)]
-struct PeerInput {
-    change: PeerChange,
-}
-#[derive(Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-enum PeerChange {
-    Draft {
-        chart: PeerChart,
-    },
-    Publish {
-        draft: i64,
-        #[serde(rename = "effectiveAt")]
-        effective_at: i64,
-    },
-}
-#[derive(Deserialize, Serialize)]
-struct PeerChart {
-    agreements: Vec<ChartAgreement>,
-}
-
-// verus-boundary f78b7fdcc6b2f7b9cfe2b41f417cc31040f30623ed438b96a5ce6ee8f0a92373 Project only peer agreement declarations and publication metadata. Never retrieve a peer's nodes, members, other scopes of work or administrator account.
-async fn reciprocal(
-    collection: &Collection<Document>,
-    issuer: &str,
-    org: &str,
-    a: &ChartAgreement,
-    at: i64,
-) -> Result<bool> {
-    let Some(book)=collection.clone_with_type::<PeerBook>().find_one(doc!{"_id":tenant(issuer,&a.peer)})
-        .projection(doc!{"events.input.change.kind":1,"events.input.change.draft":1,"events.input.change.effectiveAt":1,"events.input.change.chart.agreements":1,"events.receipt":1}).await? else{return Ok(false);};
-    let selected = select(
-        book.events.iter().filter_map(|e| match e.input.change {
-            PeerChange::Publish {
-                draft,
-                effective_at,
-            } => Some(version(&e.receipt, draft, effective_at)),
-            _ => None,
-        }),
-        at,
-    );
-    let Some(v) = selected else {
-        return Ok(false);
-    };
-    let Some(e) = book.events.iter().find(|e| e.receipt.revision == v.draft) else {
-        return Err(LOST);
-    };
-    let PeerChange::Draft { chart } = &e.input.change else {
-        return Err(LOST);
-    };
-    Ok(chart.agreements.iter().any(|b| {
-        policy::agreed(
-            b.peer == org,
-            b.id == a.id,
-            b.scope == a.scope,
-            b.from == a.from,
-            b.until == a.until,
-            policy::live(b.from, b.until.unwrap_or(END), at),
-        )
-    }))
-}
-
 // verus-boundary 4b8051014e24f697e46cd8f8050dcb763a2135c81602488e51e0344038d24011 The recorded publish time is authoritative for an immediate publication.
 fn version(receipt: &ChartReceipt, draft: i64, at: i64) -> ChartVersion {
     ChartVersion {
@@ -428,16 +334,14 @@ impl Book {
     }
 }
 
-// verus-boundary bb1892e27878e895a425a8cde044ffb5936faa5e5fb55aaa21094cab0847b470 Select the live publication using the same time slice as read_chart. Downstream mappings receive local nodes and edges only.
+// verus-boundary f89853243f36b0fd4bdbfc2f0d979f25f37d62e48ef2dea8e98421497df36753 Select the live publication using the same time slice as read_chart. Downstream mappings receive local nodes and edges only.
 pub(super) async fn current(app: &App, issuer: &str, org: &str) -> Result<(i64, OrgChart)> {
     let book = Book::load(
         &app.store.durable_collection("companyCharts"),
         &tenant(issuer, org),
     )
     .await?;
-    let (version, mut chart) = book.active(identity::now() as i64)?.ok_or(CHANGED)?;
-    chart.agreements.clear();
-    Ok((version, chart))
+    book.active(identity::now() as i64)?.ok_or(CHANGED)
 }
 
 #[derive(OpenApi)]
@@ -448,7 +352,6 @@ pub(super) async fn current(app: &App, issuer: &str, org: &str) -> Result<(i64, 
         ChartNode,
         ChartRelation,
         ChartEdge,
-        ChartAgreement,
         ChartChange,
         ChartCommand,
         ChartVersion,
@@ -473,7 +376,7 @@ pub(super) fn routes() -> Router<App> {
 #[utoipa::path(get,path="/api/v1/companies/{organization}/chart",operation_id="getCompanyChart",
     security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String,Path),("at"=Option<i64>,Query,description="Unix seconds, defaults to now")),
     responses((status=200,body=ChartView),(status=400,description="Invalid time"),(status=401,description="Sign in"),(status=403,description="Admin required"),(status=404,description="Unavailable"),(status=503,description="Unconfirmed snapshot")))]
-// verus-boundary 5009028d26ff085eee614dc8ae5f133d24952985f8c1e1f8aacfbdd262c61ed8 Authorize against the requested company and emit only matching peer agreements. Organizational roles never enter access control.
+// verus-boundary 6c12168ba83050c8ee058c5e59a1cbd5af94456fa3b1f2558d4eb35bf95e5b02 Read only this company’s organization graph. Organizational roles never enter access control.
 async fn read_chart(
     State(app): State<App>,
     headers: HeaderMap,
@@ -489,14 +392,7 @@ async fn read_chart(
     let book = Book::load(&collection, &tenant(&account.issuer, &org)).await?;
     let (version, active) = match book.active(at)? {
         None => (None, None),
-        Some((revision, mut graph)) => {
-            for a in std::mem::take(&mut graph.agreements) {
-                if reciprocal(&collection, &account.issuer, &org, &a, at).await? {
-                    graph.agreements.push(a);
-                }
-            }
-            (Some(revision), Some(graph))
-        }
+        Some((revision, graph)) => (Some(revision), Some(graph)),
     };
     let draft = book
         .events
@@ -524,7 +420,7 @@ async fn read_chart(
 #[utoipa::path(put,path="/api/v1/companies/{organization}/chart",operation_id="updateCompanyChart",
     security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String,Path)),request_body=ChartCommand,
     responses((status=200,body=ChartReceipt),(status=400,description="Invalid command"),(status=401,description="Sign in"),(status=403,description="Admin required"),(status=404,description="Unavailable"),(status=409,description="Revision, time or identity conflict"),(status=413,description="Capacity"),(status=422,description="Invalid graph and path"),(status=503,description="Recover with the original command")))]
-// verus-boundary 57d894221be0fc094babd76713fb754e7ea01f77f0a7316319cb4d9220044c8a Validate the current actor, graph and expected revision. Journal the command with its receipt using one majority CAS and recover ambiguous writes from the exact same key.
+// verus-boundary 6f591ae679f5bc80f5675c629d72f8c039f828b78e5c0431de40a666dc9ae33c Validate the current actor, graph and expected revision. Journal the command with its receipt using one majority CAS and recover ambiguous writes from the exact same key.
 async fn edit_chart(
     State(app): State<App>,
     headers: HeaderMap,
@@ -554,7 +450,7 @@ async fn edit_chart(
     }
     let now = identity::now() as i64;
     match &input.change {
-        ChartChange::Draft { chart } => chart.validate(&org)?,
+        ChartChange::Draft { chart } => chart.validate()?,
         ChartChange::Publish {
             draft,
             effective_at,

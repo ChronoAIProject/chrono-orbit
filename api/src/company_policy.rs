@@ -141,7 +141,3 @@ pub fn duty_chart(current: i64, requested: i64, node: bool, edge: bool) -> bool 
 pub fn duty_staff(same_node: bool, version: bool, listed: bool, revision: i64) -> bool {
     same_node && version && listed && revision > 0
 }
-#[cfg_attr(verus_keep_ghost, verus_spec(ok=>ensures ok == (first && second && !same)))]
-pub fn company_pair(first: bool, second: bool, same: bool) -> bool {
-    first && second && !same
-}

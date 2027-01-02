@@ -1,14 +1,12 @@
 //! Staffing decisions are made against a single workspace journal. Position approval
 //! grants no credentials. Guild identity and current readiness are checked separately.
 use super::*;
-pub(crate) mod capacity;
 mod duty;
 mod memory;
-pub(super) use memory::published_profile;
-mod performance;
 use crate::{guild::Guild, staffing_policy as policy};
 use axum::extract::{rejection::JsonRejection, Query};
 pub(super) use duty::{guard_service, service_access, KeyUse};
+pub(super) use memory::published_profile;
 use mongodb::bson;
 use std::collections::BTreeSet;
 
@@ -30,12 +28,6 @@ struct SkillRequirement {
     version: String,
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-struct Sample {
-    left: i32,
-    right: i32,
-}
-#[derive(Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct JobDescription {
     id: String,
@@ -51,8 +43,7 @@ struct JobDescription {
     excludes: Vec<String>,
     skills: Vec<SkillRequirement>,
     services: Vec<ServiceRequirement>,
-    samples: Vec<Sample>,
-    pass: u32,
+    assessment_workflow: i64,
 }
 #[derive(Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(
@@ -62,9 +53,6 @@ struct JobDescription {
     rename_all_fields = "camelCase"
 )]
 enum StaffingAction {
-    Performance {
-        order: performance::ReviewOrder,
-    },
     Duty {
         order: duty::DutyOrder,
     },
@@ -82,7 +70,6 @@ enum StaffingAction {
         evidence: String,
         #[serde(rename = "validUntil")]
         valid_until: i64,
-        answers: Vec<i64>,
     },
     Hire {
         trial: String,
@@ -112,7 +99,6 @@ struct StaffingReceipt {
     request_id: String,
     revision: i64,
     at: i64,
-    score: Option<u32>,
     guild_revision: Option<i64>,
 }
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -136,7 +122,9 @@ struct Assessment {
     agent_id: String,
     evidence: String,
     valid_until: i64,
-    score: u32,
+    assessor: String,
+    reviewer: String,
+    authorized: bool,
 }
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -153,10 +141,8 @@ struct Appointment {
     onboarded_at: Option<i64>,
 }
 #[derive(Serialize, Deserialize, Default, ToSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct StaffBook {
-    #[serde(default)]
-    performance: performance::Performance,
     #[serde(default)]
     duty: duty::DutyBook,
     revision: i64,
@@ -184,7 +170,6 @@ struct Selection {
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 struct StaffRoute {
-    handler: Option<String>,
     issuer: String,
     subject: String,
     organization_id: String,
@@ -202,7 +187,7 @@ fn text(value: &str) -> bool {
     value.trim() == value
         && company_policy::valid_name(value.len(), value.chars().any(char::is_control))
 }
-// verus-boundary e160b0ceb10577aa4fb4edca0b5952c465bc207a6af592167fe62ace03577bf6 Validate each typed job field and reject duplicate skill or operation references before approval.
+// verus-boundary 7827642b07251f342d0ab89122a1417d59e347cce146753daed99a0630d7ac2f Validate each typed job field and reject duplicate skill or operation references before approval.
 fn validate(job: &JobDescription) -> Result<()> {
     let named = [
         &job.id,
@@ -218,8 +203,7 @@ fn validate(job: &JobDescription) -> Result<()> {
     let mut services = BTreeSet::new();
     let mut exclusions = BTreeSet::new();
     if !policy::position(
-        job.pass as usize,
-        job.samples.len(),
+        job.assessment_workflow,
         job.budget_minor,
         named,
         job.skills
@@ -247,21 +231,23 @@ impl StaffBook {
             .find(|p| p.job.id == id)
             .ok_or(CHANGED)
     }
-    // verus-boundary 3d9c6e77c1db66554c04ab9bcc93876835f4d68796d86461c5781309d0257ae7 Recover the original actor-bound receipt, never a fresh decision based on stale inputs.
+    // verus-boundary 0a800e2d38b794bbfc4d9320b4a351ee788723a8112d6c88ae3fb5de38688106 Recover the original actor-bound receipt, never a fresh decision based on stale inputs.
     fn replay(&self, input: &StaffingCommand) -> Result<Option<StaffingReceipt>> {
-        let Some(r) = self
-            .history
-            .iter()
-            .find(|r| r.input.request_id == input.request_id)
-        else {
-            return Ok(None);
-        };
-        if &r.input != input {
-            return Err(CHANGED);
+        for r in &self.history {
+            let id = &r.input.request_id;
+            if id != &r.receipt.request_id {
+                return Err(LOST);
+            }
+            if id == &input.request_id {
+                if &r.input != input {
+                    return Err(CHANGED);
+                }
+                return Ok(Some(r.receipt.clone()));
+            }
         }
-        Ok(Some(r.receipt.clone()))
+        Ok(None)
     }
-    // verus-boundary 4507cd6430a3e10d1dcf2e267089e53aee3f15cc55f0e05661970c73d3226860 Scan current appointments once. A person counts against each seat and only their own load. Exclusions are symmetric.
+    // verus-boundary b4642d8f03d6531afa35993a2d3e870c6c167af248d38281077d151cc5dc575c Scan current appointments once. A person counts against each seat and only their own load. Exclusions are symmetric.
     fn vacancy(&self, p: &Position, t: &Assessment, share: u32, cost: i64, at: i64) -> Result<()> {
         let mut occupied = 0;
         let mut conflict = false;
@@ -291,8 +277,7 @@ impl StaffBook {
                 p.retired,
                 conflict,
                 used,
-                t.score,
-                p.job.pass,
+                t.authorized,
             )
             || !policy::capacity(load, share, cost, p.job.budget_minor)
         {
@@ -381,11 +366,12 @@ impl Staff<'_> {
                 a.position == p.job.id,
             )
     }
-    // verus-boundary b55471ed71d02b8fb58213a4ef8c30aa0d9ae14450a8672851c2bd35999ffd80 Load the authoritative roster with no cross-company search or fallback.
+    // verus-boundary 05a95038cf9ae2c3469cfe8fef3513f91ac4b097a3ebda6cd127d8322390477b Load the authoritative roster with no cross-company search or fallback.
     async fn load(&self) -> Result<StaffBook> {
         let (c, id) = store_for(self.app, &self.account.issuer, self.org, self.workspace)?;
         Ok(c.clone_with_type::<StaffBook>()
             .find_one(doc! {"_id":id})
+            .projection(doc! {"_id":0})
             .await?
             .unwrap_or_default())
     }
@@ -484,7 +470,7 @@ impl Staff<'_> {
 
         Ok(())
     }
-    // verus-boundary 38849b170f52357dfdf324b38395eaf76c63e12c39d6f961116f0f5a8f6827aa Interpret one admin command. The bounded arithmetic trial has no data, service, key or execution interface.
+    // verus-boundary 64841aa04216b13d1027f96e97268589cea9784900716fca70a67ef4d781b22f Bind the staffing action to reviewed_output. Require the precise position, candidate, chart and expiry. Only the independent employee decision can supply authorization.
     async fn change(
         &self,
         book: &mut StaffBook,
@@ -496,28 +482,9 @@ impl Staff<'_> {
             request_id: id.clone(),
             revision: book.revision + 1,
             at,
-            score: None,
             guild_revision: None,
         };
         match &input.change {
-            StaffingAction::Performance {
-                order:
-                    performance::ReviewOrder::Appoint {
-                        nomination,
-                        share,
-                        cost_minor,
-                    },
-            } => {
-                let performance::ReviewOrder::Nominate { result, trial, .. } =
-                    book.review_order(nomination)?
-                else {
-                    return Err(CHANGED);
-                };
-                book.nominee(result, trial, at)?;
-                self.hire(book, &trial.clone(), *share, *cost_minor, &mut receipt)
-                    .await?;
-            }
-            StaffingAction::Performance { order } => book.review(order, input, at)?,
             StaffingAction::Duty { order } => book.duty_change(order, self.account, id, at)?,
             StaffingAction::Approve { position: job } => {
                 validate(job)?;
@@ -562,7 +529,6 @@ impl Staff<'_> {
                 agent_id,
                 evidence,
                 valid_until,
-                answers,
             } => {
                 let p = book.position(position)?;
                 if p.retired {
@@ -571,28 +537,46 @@ impl Staff<'_> {
                 if !policy::assessment(
                     at,
                     *valid_until,
-                    answers.len(),
-                    p.job.samples.len(),
                     text(evidence),
                     guild::employee_ids(self.workspace, agent_id),
                 ) {
                     return Err(BAD);
                 }
-                let score = p
-                    .job
-                    .samples
-                    .iter()
-                    .zip(answers)
-                    .filter(|(q, a)| policy::correct(q.left, q.right, **a))
-                    .count() as u32;
-                receipt.score = Some(score);
+                if book.trials.iter().any(|t| t.evidence == *evidence) {
+                    return Err(CHANGED);
+                }
+                let (proof, decision) = blueprint::reviewed_output(
+                    &self.app.store,
+                    &self.account.issuer,
+                    self.org,
+                    &self.account.subject,
+                    self.workspace,
+                    p.job.assessment_workflow,
+                    evidence,
+                )
+                .await?;
+                let field = |key: &str| decision.get(key).and_then(Value::as_str);
+                let authorized = policy::assessed(policy::AssessmentChecks {
+                    independent: &proof.holder != agent_id && &proof.reviewer != agent_id,
+                    workspace: field("workspace_id") == Some(self.workspace),
+                    candidate: field("agent_id") == Some(agent_id),
+                    position: field("position") == Some(position),
+                    chart: field("chart_version") == Some(p.job.version.to_string().as_str()),
+                    term: field("valid_until") == Some(valid_until.to_string().as_str()),
+                    basis: field("basis").is_some_and(|v| !v.trim().is_empty()),
+                    approve: field("decision") == Some("approve"),
+                    reject: field("decision") == Some("reject"),
+                })
+                .ok_or(CHANGED)?;
                 book.trials.push(Assessment {
                     id: id.clone(),
                     position: position.clone(),
                     agent_id: agent_id.clone(),
                     evidence: evidence.clone(),
                     valid_until: *valid_until,
-                    score,
+                    assessor: proof.holder,
+                    reviewer: proof.reviewer,
+                    authorized,
                 });
             }
             StaffingAction::Hire {
@@ -696,7 +680,7 @@ impl Staff<'_> {
         Ok(self.resolve(q).await?.0)
     }
 
-    // verus-boundary f796e1a05adabe44c8257ef77ae7a4c9a27c4b0ceb330ea37c48d03a56a7cf42 Checks the effective department, scoped position, authority and on-duty roster from a single journal revision, preserving its node and chart version for responsibility decisions.
+    // verus-boundary 457e61b7391687b7f210b83cba405f8d6cb2e04bc20d0650e8ea251953f1b429 Checks the effective department, scoped position, authority and on-duty roster from a single journal revision, preserving its node and chart version for responsibility decisions.
     async fn resolve(&self, q: Selection) -> Result<(StaffRoute, String, i64)> {
         let book = self.load().await?;
         let p = book.position(&q.position)?;
@@ -730,7 +714,6 @@ impl Staff<'_> {
             .collect();
         Ok((
             StaffRoute {
-                handler: agents.is_empty().then(|| "organizationAdmin".to_owned()),
                 issuer: self.account.issuer.clone(),
                 subject: self.account.subject.clone(),
                 organization_id: self.org.into(),
@@ -753,7 +736,7 @@ impl Staff<'_> {
     }
 }
 
-// verus-boundary c0440c505752bceef4827b9b238b78299ef79496128705ad6e967086bf361b22 Requires the precise working employee in a verified route, never the fallback human handler. The position and chart references come from the same read used by resolve.
+// verus-boundary c0440c505752bceef4827b9b238b78299ef79496128705ad6e967086bf361b22 Requires the precise working employee in a verified route. The position and chart references come from the same read used by resolve.
 pub(super) async fn duty_presence(
     app: &App,
     account: &CompanyAccount,
@@ -808,14 +791,6 @@ pub(super) async fn duty_presence(
         memory::MemoryFact,
         memory::MemoryHead,
         memory::MemoryView,
-        performance::ReviewOrder,
-        performance::Performance,
-        performance::Period,
-        performance::Weights,
-        performance::WorkSample,
-        performance::Evaluation,
-        performance::Incentive,
-        performance::Training,
         duty::DutyOrder,
         duty::HandoverAudit,
         duty::GuildSchedule,
@@ -827,7 +802,6 @@ pub(super) async fn duty_presence(
         JobDescription,
         ServiceRequirement,
         SkillRequirement,
-        Sample,
         StaffingAction,
         StaffingCommand,
         StaffingReceipt,
@@ -841,10 +815,9 @@ pub(super) async fn duty_presence(
     ))
 )]
 pub(crate) struct StaffingApi;
-// verus-boundary 8b0b4c1557fcb66da536ce5ac9cccbb5b870013daa76485aeeadaa0661db6283 Bound each staffing command and mount snapshot and route queries separately.
+// verus-boundary 1a723a23c27fd08052b3bad22f2e1f1ec9ede261568a193c41e1bbc52cecfb03 Bound each staffing command and mount snapshot and route queries separately.
 pub(super) fn routes() -> Router<App> {
     Router::new()
-        .merge(capacity::routes())
         .route(
             "/api/v1/companies/{organization}/workspaces/{workspace}/agents/{agent}/memory",
             get(memory::head).put(memory::update),
@@ -868,12 +841,12 @@ pub(super) fn routes() -> Router<App> {
         .layer(axum::extract::DefaultBodyLimit::max(32768))
 }
 
-/// Read approved positions, synthetic assessments, appointments and the decision history.
+/// Read approved positions, reviewed assessments, appointments and the decision history.
 /// Requires current company administration. Live Guild operations also require a personal grant.
 #[utoipa::path(get,path="/api/v1/companies/{organization}/workspaces/{workspace}/staffing",operation_id="getCompanyStaffing",
  security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String,Path),("workspace"=String,Path)),
  responses((status=200,body=StaffingView),(status=401,description="Sign in"),(status=403,description="Administrator, scope or personal grant required"),(status=404,description="Unavailable"),(status=409,description="Changed or not ready"),(status=422,description="Invalid staffing command"),(status=503,description="Recover original input")))]
-// verus-boundary 5d641a9b876588f6d1437c6abb23bbfc0befe6948e3d8554242edac7ccfe8fd2 Read approved positions, synthetic assessments, appointments and the decision history. Bind once for this exact path and method.
+// verus-boundary 5d641a9b876588f6d1437c6abb23bbfc0befe6948e3d8554242edac7ccfe8fd2 Read approved positions, reviewed assessments, appointments and the decision history. Bind once for this exact path and method.
 async fn read(
     State(app): State<App>,
     headers: HeaderMap,
@@ -896,8 +869,9 @@ async fn read(
     }))
 }
 
-/// Record staffing, manual performance evidence, shifts and handovers. Performance points are
-/// non-monetary. A nominee must separately qualify for a new appointment and onboarding.
+/// Record staffing, shifts and handovers. Trial evidence must identify a reviewed output from the position's
+/// assessmentWorkflow. Its text fields must bind workspace_id, agent_id, position, chart_version,
+/// valid_until, decision (approve or reject) and basis. The applicant cannot decide or review.
 /// stopOffers requires the current personal administrator,
 /// a full exit case and the live guildRevision from the handover audit. Repeat the original
 /// command to reconcile a lost response. Disabling offers does not terminate running work.
@@ -905,7 +879,7 @@ async fn read(
 #[utoipa::path(put,path="/api/v1/companies/{organization}/workspaces/{workspace}/staffing",operation_id="updateCompanyStaffing",
  security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String,Path),("workspace"=String,Path)),request_body=StaffingCommand,
  responses((status=200,body=StaffingReceipt),(status=401,description="Sign in"),(status=403,description="Administrator, scope or personal grant required"),(status=404,description="Unavailable"),(status=409,description="Changed or not ready"),(status=422,description="Invalid staffing command"),(status=503,description="Recover original input")))]
-// verus-boundary a361813c9ef9d2924d7306609fef219d1158abfe524759ffe7144d85cc5b899d Approve or resize a position, score a synthetic trial, hire, verify onboarding or retire. Bind once for this exact path and method.
+// verus-boundary a361813c9ef9d2924d7306609fef219d1158abfe524759ffe7144d85cc5b899d Approve or resize a position, verify an independent employee decision, hire, verify onboarding or retire. Bind once for this exact path and method.
 async fn update(
     State(app): State<App>,
     headers: HeaderMap,

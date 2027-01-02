@@ -12,6 +12,8 @@ use utoipa::ToSchema;
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DecisionTable {
     pub action: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub simulation: Option<super::effect::Provider>,
     pub seconds: u32,
     pub valid_until: u64,
     pub rows: Vec<DecisionRow>,

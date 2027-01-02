@@ -10,8 +10,10 @@ model=${ORBIT_CODEX_MODEL:-gpt-6.2-sol}
 header=${ORBIT_HEADER_FILE:-}
 unset ORBIT_HEADER_FILE
 fail() { echo "$1" >&2; exit 2; }
+effort=${ORBIT_CODEX_EFFORT-high}
+case "$effort" in low|medium|high) ;; *) fail 'Invalid local reasoning effort' ;; esac
 project() {
-    jq -e 'select(.job.request.synthetic==true)|{request:.job.request,baseline,objects}' "$1"
+    jq -e 'select(.job.request.synthetic==true and (.job.request.input|type=="object" and length>0 and all(.[]; type=="string")))|{request:.job.request,baseline,objects}' "$1"
 }
 bind_input() {
     if [ -s "$work/input.json" ]; then
@@ -26,14 +28,17 @@ generate() {
         mkdir "$work/attempt" || { echo "Outcome unknown. Inspect the original Codex events. No second dispatch." >&2; exit 3; }
         cat "$contract/prompt.txt" "$work/input.json" > "$work/prompt"
         printf '%s\n' "$model" > "$work/model"
+        printf '%s\n' "$effort" > "$work/effort"
         codex exec --ephemeral --no-read-memories --no-subagents --sandbox read-only \
             --web-search disabled --disable apps --disable shell_tool --disable unified_exec \
             --disable image_generation --disable view_image --disable multi_agent_v2 \
-            -c 'mcp_servers={}' -c 'project_doc_max_bytes=0' --model "$model" --effort low \
+            -c 'mcp_servers={}' -c 'project_doc_max_bytes=0' --model "$model" --effort "$effort" \
             --cd "$work/attempt" --output-schema "$contract/outline.schema.json" --json \
             -o "$work/answer" - < "$work/prompt" > "$work/events.jsonl" 2> "$work/codex.stderr"
     fi
-    jq -es 'length==1 and (.[0]|type=="object" and (.steps|length)>=2)' "$work/answer" >/dev/null
+    jq -es 'length==1 and (.[0]|type=="object" and (.definition.objects|type=="array" and length>0)
+        and (.sampleJson|fromjson|type=="object" and (.object|type=="string") and (.values|type=="object"))
+        and (.assumptions|type=="array" and all(.[]; type=="string")))' "$work/answer" >/dev/null
     jq '.' "$work/answer" > "$work/outline.json"
     jq -s --arg model "$(cat "$work/model")" '{model:$model,turns:([.[]|select(.type=="turn.completed")]|length),usage:[.[]|select(.type=="turn.completed")|.usage],tools:[.[]|select(.type=="item.completed" and .item.type!="agent_message" and .item.type!="reasoning" and .item.type!="error")|.item.type],diagnostics:([.[]|select(.item.type=="error")]|length)}' "$work/events.jsonl" > "$work/counts.json"
     jq -e '.turns==1 and .tools==[] and .usage[0].input_tokens>0 and .usage[0].output_tokens>0' "$work/counts.json" >/dev/null
@@ -69,7 +74,7 @@ author=$(printf '%s' "$job" | jq -er --argjson id "$id" '
 personal() {
     # A pre-bound header file was already checked on the first GET.
     if grep -iq '^x-orbit-subject:' "$header"; then
-        grep -Eiq "^x-orbit-subject:[[:space:]]*$author[[:space:]]*$" "$header" || fail "Account changed"
+        grep -Eiq "^x-orbit-subject:[[:space:]]*${author}[[:space:]]*$" "$header" || fail "Account changed"
         orbit "$@"
     else
         orbit -H "X-Orbit-Subject: $author" "$@"
@@ -126,6 +131,7 @@ if [ -n "${ORBIT_PLAN_RESUME:-}" ]; then
     if [ ! -s "$work/answer" ]; then
         mkdir "$work/attempt" || fail "Dispatch already started"
         cp "$old/model" "$old/events.jsonl" "$work"
+        if [ -s "$old/effort" ]; then cp "$old/effort" "$work"; fi
         cp "$old/answer" "$work/answer"
     fi
 fi

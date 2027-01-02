@@ -92,6 +92,28 @@ pub fn dispatch(
     confirmed && active && current_version && requested == version && differences == 0 && ready
 }
 
+#[cfg_attr(verus_keep_ghost, verus_spec(ok => ensures
+ ok == (0 < pinned && pinned == current && confirmed && same_department &&
+        0 < observed && observed == recorded && same_mapping),
+))]
+pub fn send_current(
+    pinned: i64,
+    current: i64,
+    confirmed: bool,
+    same_department: bool,
+    observed: i64,
+    recorded: i64,
+    same_mapping: bool,
+) -> bool {
+    pinned > 0
+        && pinned == current
+        && confirmed
+        && same_department
+        && observed > 0
+        && observed == recorded
+        && same_mapping
+}
+
 #[cfg_attr(verus_keep_ghost, verus_spec(d => ensures
  (d==0 <==> terminal),
  (d==1 <==> !terminal && working && running),

@@ -23,7 +23,7 @@ export function portalContext({ page, locale, base }: Portal) {
 
 const success = (value: Json): ToolResult => ({ ok: true, value })
 const denied = (): ToolResult => ({ ok: false, code: 'account_mismatch',
-  message: 'Open Account and connect a personal NyxID key belonging to the current browser account.' })
+  message: 'Open Account and connect a personal key belonging to the current browser account.' })
 
 export function registerPortalTools(
   host: AssistantHost, z: typeof schemas, portal: () => Portal, owner: () => string | null,
@@ -48,7 +48,7 @@ export function registerPortalTools(
         if (view === 'denied') return denied()
         return success({ enabled: state.enabled, signedIn: Boolean(state.user), user: view === 'personal' ? state.user : null })
       } }),
-    host.registerTool({ name: 'account_action', description: 'Show NyxID sign-in for the visitor to continue, or sign the matching browser account out on request.',
+    host.registerTool({ name: 'account_action', description: 'Show sign-in for the visitor to continue, or sign the matching browser account out on request.',
       parameters: z.object({ action: z.enum(['sign_in', 'sign_out']) }), execute: async ({ action }, signal) => {
         if (action === 'sign_in') {
           return success({ page: 'account', signInLinkAvailable: portal().signIn() })

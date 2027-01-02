@@ -5,7 +5,7 @@ import { validServiceAccountSubject as uuid } from './permissions.ts'
 
 export const scopes = ['personal', 'position', 'project', 'company'] as const
 export type Scope = typeof scopes[number]
-type Access = { appointment: string; profileVersion: number; project: string | null; customer: null }
+type Access = { appointment: string; profileVersion: number; project: string | null }
 export type MemoryTarget = Employee & { access: Access }
 export type Entry = { text: string; source: string; progress: string; until: number; transfer: boolean }
 export type Fact = { id: string; version: number; scope: Scope; entry: Entry }
@@ -29,10 +29,13 @@ function invalid(): never { throw new CompanyError(400, 'invalid_memory') }
 function unknown(): never { throw new CompanyError(503, 'memory_unconfirmed') }
 const revision = (v: number) => Number.isSafeInteger(v) && v >= 0
 const present = (v: string) => typeof v === 'string' && v.trim().length > 0
+function declared(a: Access) {
+  return Object.keys(a).every(k => k === 'appointment' || k === 'profileVersion' || k === 'project')
+}
 function root(target: MemoryTarget) {
   const a = target.access
   if (!uuid(a.appointment) || !revision(a.profileVersion) || a.profileVersion < 1 ||
-    a.customer !== null || (a.project !== null && !uuid(a.project))) invalid()
+    !declared(a) || (a.project !== null && !uuid(a.project))) invalid()
   return employeePath(target) + '/memory'
 }
 function current(v: Head, t: MemoryTarget) {
@@ -67,7 +70,7 @@ export async function getMemory(t: MemoryTarget, signal: AbortSignal, term: stri
   const v: MemoryView = await companyCall(root(t) + '/context', subject, signal, request,
     { issuer, subject, access, term, package: pack }, 'POST')
   if (!current(v, t) || v.access?.appointment !== access.appointment || v.access.profileVersion !== access.profileVersion ||
-    v.access.project !== access.project || v.access.customer !== null || v.privateSession !== 'unavailable' ||
+    v.access.project !== access.project || !declared(v.access) || v.privateSession !== 'unavailable' ||
     !revision(v.excluded) || !revision(v.validUntil) || v.validUntil * 1000 <= Date.now() ||
     !Array.isArray(v.audit) || !v.audit.every(r => receipt(r) && r.revision <= v.revision) ||
     !Array.isArray(v.facts) || !v.facts.every(f => uuid(f?.id) && revision(f.version) && f.version > 0 &&

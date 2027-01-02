@@ -1,32 +1,7 @@
-use super::{
-    model::*,
-    policy,
-    workspace::{Version, Workspace},
-    Failure, Outcome,
-};
+use super::{model::*, policy, workspace::Workspace, Failure, Outcome};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use utoipa::ToSchema;
-
-#[derive(Clone, Debug, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Goal {
-    pub mission: String,
-    pub product: String,
-    pub customers: Vec<String>,
-    pub jurisdiction: String,
-    pub timezone: String,
-    pub resources: Vec<String>,
-    pub reserved: Vec<String>,
-    pub currency: String,
-    pub budget_minor: u64,
-    pub min_minor: Option<u64>,
-    pub max_minor: Option<u64>,
-    pub reviewer: Option<String>,
-    pub qualification: bool,
-    pub requested_permissions: Vec<String>,
-    pub allowed_permissions: Vec<String>,
-}
 
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -42,7 +17,7 @@ pub struct PlanRequest {
     pub mode: PlanMode,
     pub base: Option<i64>,
     pub instruction: Option<String>,
-    pub goal: Goal,
+    pub input: BTreeMap<String, String>,
     /// Operator attestation. Only synthetic data may enter the local generation workflow.
     pub synthetic: bool,
 }
@@ -50,15 +25,10 @@ pub struct PlanRequest {
 #[derive(Clone, Debug, Deserialize, Serialize, ToSchema, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Outline {
-    pub charter: String,
-    pub team: String,
-    pub operator: String,
-    pub reviewer: String,
-    pub metric: String,
-    pub skills: Vec<String>,
-    pub services: Vec<String>,
-    pub steps: Vec<String>,
-    pub sample: String,
+    #[serde(serialize_with = "outline_definition")]
+    pub definition: Definition,
+    /// Encoded RecordInput; field names come from the submitted definition.
+    pub sample_json: String,
     pub assumptions: Vec<String>,
 }
 
@@ -100,8 +70,46 @@ pub struct PlanJob {
 pub struct PlanWork {
     pub revision: i64,
     pub job: PlanJob,
-    pub baseline: Option<Outline>,
+    pub baseline: Option<Definition>,
     pub objects: Vec<String>,
+}
+
+// The strict executor schema requires an explicit empty role array. Keep the
+// original Definition representation for existing commands and their hashes.
+// verus-boundary 035d51e09b996fb18c4a8ddd88c03f9a818ceabe3f7518ee286f5904907b6038 mechanical: serialize the complete executor definition including empty roles and nullable handoffs, preserving an optional reads list.
+fn outline_definition<S: serde::Serializer>(
+    d: &Definition,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeStruct;
+    let mut record =
+        serializer.serialize_struct("Definition", 5 + usize::from(d.reads.is_some()))?;
+    record.serialize_field("roles", &d.roles)?;
+    record.serialize_field("objects", &d.objects)?;
+    record.serialize_field("edges", &d.edges)?;
+    record.serialize_field("views", &d.views)?;
+    record.serialize_field("handoffs", &d.handoffs)?;
+    // Omit absent declarations so replay hashes of older outlines stay unchanged.
+    if let Some(reads) = &d.reads {
+        record.serialize_field("reads", reads)?;
+    }
+    record.end()
+}
+
+impl GeneratedPlan {
+    // verus-boundary b0298f79638f4f183840e9abd0acf4fdf42310d2006d47602519f61825d84e29 Validate the record against the candidate definition and map all unresolved references to the same diagnostics as preview::simulate.
+    pub(super) fn validate_sample(&self, definition: &Definition) -> Outcome<()> {
+        let (_, references) = record(definition, &self.sample).map_err(Failure::Invalid)?;
+        if !references.is_empty() {
+            return Err(Failure::Invalid(
+                references
+                    .into_iter()
+                    .map(|r| issue(format!("/sample{}", r.path), "missing_sample_target"))
+                    .collect(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 // verus-boundary a0a93e4560f9a8eeb770fdf49e6fb66b374e45ff03d9111f85acb60523882064 Computes uniqueness and label validity for policy::plan_items.
@@ -115,7 +123,7 @@ fn items(values: &[String], optional: bool) -> bool {
 }
 
 impl PlanRequest {
-    // verus-boundary e03a20f4d36ff5bad46cf5059590acef93673893f78268cdf79726378396648a Maps submitted goal values to policy::origin, policy::plan_source, policy::cost_range, policy::currency_code and policy::plan_items and looks up an immutable source version.
+    // verus-boundary e22acbe265d1d6e579c815e87eb825a2c29028c25adf64c3479b31802885134c Maps submitted input values to policy::origin, policy::plan_source, policy::plan_items and policy::text_value and looks up an immutable source version.
     pub fn check(&self, w: &Workspace) -> Outcome<()> {
         let dialogue = self.mode == PlanMode::Dialogue;
         let mut errors = Vec::new();
@@ -137,45 +145,14 @@ impl PlanRequest {
         ) {
             errors.push(issue("/request", "invalid_plan_source"));
         }
-        let goal = &self.goal;
-        if !policy::cost_range(
-            goal.budget_minor,
-            goal.min_minor.is_some(),
-            goal.min_minor.unwrap_or(0),
-            goal.max_minor.is_some(),
-            goal.max_minor.unwrap_or(0),
+        if !policy::plan_items(
+            self.input.len(),
+            false,
+            self.input.iter().all(|(key, value)| {
+                identifier(key) && policy::text_value(!value.trim().is_empty(), value.len())
+            }),
         ) {
-            errors.push(issue("/request/goal/minMinor", "invalid_range"));
-        }
-        if !policy::currency_code(
-            goal.currency.len(),
-            goal.currency.bytes().all(|b| b.is_ascii_uppercase()),
-        ) {
-            errors.push(issue("/request/goal/currency", "invalid_currency"));
-        }
-        for (key, value) in [
-            ("mission", &goal.mission),
-            ("product", &goal.product),
-            ("jurisdiction", &goal.jurisdiction),
-            ("timezone", &goal.timezone),
-        ] {
-            if !label(value) {
-                errors.push(issue(format!("/request/goal/{key}"), "invalid_label"))
-            }
-        }
-        if goal.reviewer.as_ref().is_some_and(|v| !label(v)) {
-            errors.push(issue("/request/goal/reviewer", "invalid_label"));
-        }
-        for (key, values, optional) in [
-            ("customers", &goal.customers, false),
-            ("resources", &goal.resources, true),
-            ("reserved", &goal.reserved, true),
-            ("allowedPermissions", &goal.allowed_permissions, true),
-            ("requestedPermissions", &goal.requested_permissions, true),
-        ] {
-            if !items(values, optional) {
-                errors.push(issue(format!("/request/goal/{key}"), "invalid_plan_list"))
-            }
+            errors.push(issue("/request/input", "invalid_plan_input"));
         }
         if !errors.is_empty() {
             return Err(Failure::Invalid(errors));
@@ -188,7 +165,7 @@ impl PlanRequest {
 }
 
 impl Workspace {
-    // verus-boundary 8c69add606929c3ef7eadec78bfedba7962bedcc5a9090ee1c408f1954621db2 Scopes the request through crate::company_policy::own_receipt and projects the immutable outline and object labels for its executor.
+    // verus-boundary 3ae39de8ab6aa57df632743c8260488ace4de7d0366d30f59d22c8a99c4a0963 Scopes the request through crate::company_policy::own_receipt and projects the immutable outline and object labels for its executor.
     pub fn work(&self, author: &str, id: i64) -> Outcome<PlanWork> {
         let job = self
             .plans
@@ -199,7 +176,7 @@ impl Workspace {
         Ok(PlanWork {
             revision: self.revision,
             job: job.clone(),
-            baseline: base.and_then(|v| v.plan.as_ref().map(|p| p.outline.clone())),
+            baseline: base.map(|v| v.definition.clone()),
             objects: base
                 .into_iter()
                 .flat_map(|v| v.definition.objects.iter().map(|o| o.label.clone()))
@@ -209,24 +186,13 @@ impl Workspace {
 }
 
 impl Outline {
-    // verus-boundary cdcd744f910bda3605d34eac190803d819c32bbf827f40fd6dc2f85681b50a7e Encodes a validated policy::generation and policy::suggestion into a typed graph and synthetic record for the same graph and record validation as manual drafts.
+    // verus-boundary 442f84ec72a4e91c78ec43ea33db4a248dd600965c357b8e63be5a64fa2e5e3a Validate executor counters with policy::generation. Decode an external graph and sample for the same validate and record checks as manual input.
     pub fn compile(
         &self,
         job: &PlanJob,
         model: &str,
         usage: PlanUsage,
-        base: Option<&Version>,
     ) -> Outcome<(Definition, GeneratedPlan)> {
-        let named = [
-            &self.charter,
-            &self.team,
-            &self.operator,
-            &self.reviewer,
-            &self.metric,
-            &self.sample,
-        ]
-        .into_iter()
-        .all(|s| label(s));
         if !policy::generation(
             usage.turns,
             usage.tools,
@@ -235,93 +201,11 @@ impl Outline {
         ) {
             return Err(Failure::Invalid(vec![issue("/usage", "invalid_usage")]));
         }
-        if !policy::suggestion(
-            self.steps.len(),
-            named && self.operator != self.reviewer && items(&self.steps, false) && label(model),
-            items(&self.skills, false),
-            items(&self.services, false),
-            items(&self.assumptions, false),
-        ) {
+        if !label(model) || !items(&self.assumptions, true) {
             return Err(Failure::Invalid(vec![issue("/outline", "invalid_outline")]));
         }
-        let mut definition = base.map(|v| v.definition.clone()).unwrap_or(Definition {
-            roles: vec![],
-            objects: vec![],
-            edges: vec![],
-            views: vec![],
-        });
-        // Preserve user-defined fields, views and edges. Only replace the managed lifecycle.
-        let existing = base
-            .and_then(|v| v.plan.as_ref())
-            .map(|plan| plan.object.as_str());
-        let key = existing.unwrap_or("plan_order").to_owned();
-        let mut states = vec![Node {
-            key: "start".into(),
-            terminal: false,
-        }];
-        let mut transitions = Vec::new();
-        for i in 0..self.steps.len() {
-            let next = format!("stage_{}", i + 1);
-            transitions.push(Transition {
-                key: format!("step_{}", i + 1),
-                from: states[i].key.clone(),
-                to: next.clone(),
-                when: Condition::Always {},
-            });
-            states.push(Node {
-                key: next,
-                terminal: i + 1 == self.steps.len(),
-            });
-        }
-        if existing.is_some() {
-            let item = definition
-                .objects
-                .iter_mut()
-                .find(|v| v.key == key)
-                .ok_or(Failure::Conflict("plan_object_changed"))?;
-            item.initial = "start".into();
-            item.states = states;
-            item.transitions = transitions;
-            if base.is_some_and(|v| {
-                v.plan
-                    .as_ref()
-                    .is_some_and(|p| p.request.goal.product != job.request.goal.product)
-            }) {
-                item.label = job.request.goal.product.clone();
-                if let Some(title) = item.fields.iter_mut().find(|field| field.key == "title") {
-                    title.label = job.request.goal.product.clone();
-                }
-            }
-        } else {
-            let title = Field {
-                key: "title".into(),
-                label: job.request.goal.product.clone(),
-                required: true,
-                field_type: FieldType::Text {},
-            };
-            definition.objects.push(BlueprintObject {
-                key: key.clone(),
-                label: job.request.goal.product.clone(),
-                initial: "start".into(),
-                fields: vec![title],
-                states,
-                transitions,
-            });
-            definition.views.push(View {
-                key: "plan_pipeline".into(),
-                object: key.clone(),
-                columns: vec!["title".into()],
-                count_by_state: true,
-            });
-        }
-        let sample = RecordInput {
-            object: key.clone(),
-            values: BTreeMap::from([(
-                "title".into(),
-                serde_json::Value::String(self.sample.clone()),
-            )]),
-            links: vec![],
-        };
+        let sample: RecordInput = serde_json::from_str(&self.sample_json)
+            .map_err(|_| Failure::Invalid(vec![issue("/outline/sampleJson", "invalid_schema")]))?;
         let plan = GeneratedPlan {
             request_id: job.id,
             generator: job.author.clone(),
@@ -329,9 +213,9 @@ impl Outline {
             model: model.into(),
             usage,
             outline: self.clone(),
+            object: sample.object.clone(),
             sample,
-            object: key,
         };
-        Ok((definition, plan))
+        Ok((self.definition.clone(), plan))
     }
 }

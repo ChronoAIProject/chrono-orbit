@@ -60,7 +60,7 @@ impl Calendar {
 }
 
 impl FlowBook {
-    // verus-boundary 39bc139e84e5f8614dd3766fecb5eb8d54b759c4cffa42bb32e324f28d0f7462 mechanical: projects the earliest pending schedule or active deadline into the MongoDB wakeAt field.
+    // verus-boundary 3d1f9b6f260436e863b7022ad7005723966bb72de4f412bacf18d5f68d587cf6 mechanical: projects the earliest pending schedule or active deadline into the MongoDB wakeAt field.
     pub(super) fn next_due(&self) -> Option<u64> {
         let starts = self
             .schedules
@@ -72,15 +72,12 @@ impl FlowBook {
             .iter()
             .filter(|r| r.paused.is_empty())
             .filter_map(|r| r.deadline);
-        starts.chain(deadlines).chain(self.desk.agenda_due()).min()
+        starts.chain(deadlines).min()
     }
-    // verus-boundary ceda03c43f20161c013ae78d14d38da59fdd7e792668c27226fe5bb5d07f0dd9 Maps a due UTC instant to the stored run or schedule selected by policy::time_due.
+    // verus-boundary 6eb96061ed7b10d1bfb8f3a3d212203a9a4abd82cfa7d713a9040ec557780fb4 Maps a due UTC instant to the stored run or schedule selected by policy::time_due.
     fn fire(&mut self, due: u64, at: u64, revision: i64) -> Outcome<Receipt> {
         if !policy::time_due(self.next_due() == Some(due), due, at) {
             return Err(Failure::Conflict("clock_changed"));
-        }
-        if let Some(receipt) = self.desk.escalate(due, at, revision) {
-            return Ok(receipt);
         }
         let run = if let Some(run) = self
             .runs
@@ -119,7 +116,7 @@ impl FlowBook {
 }
 
 impl Workspace {
-    // verus-boundary b014ce9ee049bb464b8aa12112ab42cd285cea494d23511e45cbd9980ee8427d Consumes the expired occurrence without creating work. An existing run deadline or a desk escalation is still evaluated independently.
+    // verus-boundary b014ce9ee049bb464b8aa12112ab42cd285cea494d23511e45cbd9980ee8427d Consumes the expired occurrence without creating work. An existing run deadline is still evaluated independently.
     pub(super) fn skip_paused_slot(
         &mut self,
         expected: i64,
@@ -148,38 +145,25 @@ impl Workspace {
             instance: None,
         }))
     }
-    // verus-boundary 4be51d032911dcd229105693abddd0c745aa47e753fe1e04f3f15c097bf3eaf1  Project the earlier workflow or service deadline into the existing shared Mongo clock.
+    // verus-boundary 03481820087e26d286acf48f5ec304ce7ac56d7c6de1820e577b5b3c8c6c7d20  Project the earliest workflow deadline into the existing shared Mongo clock.
     pub(super) fn next_wake(&self) -> Option<u64> {
-        self.workflows
-            .next_due()
-            .into_iter()
-            .chain(self.support_due())
-            .min()
+        self.workflows.next_due()
     }
-    // verus-boundary 5cfe2d074675dfea4612a55569e46a36678024503b48f551ff3c9e8efc8fac0b Maps the timer's observed MongoDB revision to policy::next_revision before committing a single wake.
+    // verus-boundary ec633dc4aa5678cf43f45253fc6e612f7001d74a2d4e753d3f1639ed50a644d6 Maps the timer's observed MongoDB revision to policy::next_revision before committing a single wake.
     pub(super) fn fire_once(&mut self, expected: i64, due: u64, at: u64) -> Outcome<Receipt> {
         let revision = policy::next_revision(self.revision, expected)
             .ok_or(Failure::Conflict("revision_conflict"))?;
         if !policy::time_due(self.next_wake() == Some(due), due, at) {
             return Err(Failure::Conflict("clock_changed"));
         }
-        let receipt = if self.support_due() == Some(due) {
-            self.escalate_support(at);
-            Receipt {
-                revision,
-                version: revision,
-                instance: None,
-            }
-        } else {
-            self.workflows.fire(due, at, revision)?
-        };
+        let receipt = self.workflows.fire(due, at, revision)?;
         self.revision = revision;
         Ok(receipt)
     }
 }
 
 // One subscription and one deadline per replica. Subscribe before loading pending work on restart.
-// verus-boundary 3ec708ff8970b55d32ada45244d224752cb7f0a1533fab7bf82b26bfa9ff7a43 Subscribes to MongoDB changes before loading deadlines and passes each elapsed Tokio timer to the journaled CAS.
+// verus-boundary 3ba7114b55f13157bb2a15d7db5b4b392930d307bd48f50386c59368ac3ffb5f Subscribes to MongoDB changes before loading deadlines and passes each elapsed Tokio timer to the journaled CAS.
 pub(super) async fn clock(app: &App) -> Outcome<()> {
     let collection = app.store.durable_collection("orbitBlueprints");
     // Only workspaces with outstanding deadlines participate in the ordered lookup.
@@ -204,7 +188,7 @@ pub(super) async fn clock(app: &App) -> Outcome<()> {
         .await?;
     loop {
         let first = collection
-            .find_one(doc! {"wakeAt":{"$exists":true}})
+            .find_one(doc! {"wakeAt":{"$exists":true},"receipts":{"$type":"array"}})
             .projection(doc! {"revision":1,"wakeAt":1})
             .sort(doc! {"wakeAt":1})
             .await?;

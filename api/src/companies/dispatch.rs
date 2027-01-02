@@ -10,31 +10,6 @@ use axum::extract::rejection::JsonRejection;
 use mongodb::bson;
 use ring::digest::{digest, SHA256};
 
-// verus-boundary 380491c37ee2e7ef8a4e26a65f71c65cf0d34cf7dd18346d02cb5dd521508607 Match the immutable batch instruction and workflow step before reusing the same live personal delivery check as the reviewed-work view. No summary or metering data enters the manufacturing book.
-pub(super) async fn production_work(
-    app: &App,
-    account: &CompanyAccount,
-    m: &CompanyMember,
-    key: &str,
-    brief: &str,
-    step: &str,
-) -> Result<(String, String, String)> {
-    let guild = Guild::personal(app, account)?;
-    let row = app
-        .store
-        .dispatches()
-        .await?
-        .clone_with_type::<Intent>()
-        .find_one(doc! {"_id":pk(m,key)})
-        .await?
-        .ok_or(MISSING)?;
-    if row.job.step != step || row.job.values.get("brief").is_none_or(|s| s != brief) {
-        return Err(CHANGED);
-    }
-    let Json(r) = verified_delivery(&guild, m, &row, key.to_owned()).await?;
-    Ok((r.ticket, r.approval, r.result_digest))
-}
-
 const CHANGED: ApiError = ApiError(StatusCode::CONFLICT, "dispatch_changed");
 const UNKNOWN: ApiError = ApiError(StatusCode::SERVICE_UNAVAILABLE, "dispatch_unconfirmed");
 
@@ -94,6 +69,8 @@ pub(crate) struct DispatchTicket {
     runs: Vec<String>,
     approval: Option<String>,
     result_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    work_review_digest: Option<String>,
     receipt: Option<Receipt>,
 }
 
@@ -135,7 +112,29 @@ fn fingerprint(value: &[u8]) -> String {
 }
 
 impl Intent {
-    // verus-boundary 2a5ee375bfaf5aed53d0cf0facf44678f0574a35bf654b37b6f12710785b1632 Builds a backlog item from the immutable step and a live department mapping. Only Guild can accept, assign and review the work.
+    // verus-boundary 1ae563e4df991b623f113feb306fd8baa1da36a4bfbd4238984bd2b75053c308 Resolve selected local nodes only in the verified live department. A partial, unknown or conflicting pair cannot fall back to the group.
+    fn assignment(job: &Dispatch, target: &departments::DispatchTarget) -> Result<(Value, Value)> {
+        match (&job.assignee_node, &job.reviewer_node) {
+            (None, None) => Ok((
+                json!({"type":"department","id":target.department_id}),
+                json!({"type":"leader"}),
+            )),
+            (Some(a), Some(r)) => {
+                let worker = target.agents.get(a).ok_or(CHANGED)?;
+                let reviewer = target.agents.get(r).ok_or(CHANGED)?;
+                if worker == reviewer {
+                    return Err(CHANGED);
+                }
+                Ok((
+                    json!({"type":"agent","id":worker}),
+                    json!({"type":"reviewer","reviewer":{"type":"agent","id":reviewer}}),
+                ))
+            }
+            _ => Err(CHANGED),
+        }
+    }
+
+    // verus-boundary 16059f5fe5bc01285442a6530de771612eb5a5beffd28bc29579a8d99a630964 Builds a backlog item from the immutable step and a live department mapping. Only Guild can accept, assign and review the work.
     fn new(
         org: &str,
         job: Dispatch,
@@ -149,12 +148,13 @@ impl Intent {
         }
         let tag =
             fingerprint(&serde_json::to_vec(&(&input.issuer, org, &job.key)).map_err(|_| UNKNOWN)?);
+        let (assignee, review) = Self::assignment(&job, &target)?;
         let mut body = json!({
             "title":format!("{} · {}",job.step,job.run),
             "goal": job.goal, "acceptance_criteria":[job.acceptance],
             "department_id":target.department_id,
-            "assignee":{"type":"department","id":target.department_id},
-            "blocked_by":job.blockers, "review":{"type":"leader"}, "start":false,
+            "assignee":assignee,
+            "blocked_by":job.blockers, "review":review, "start":false,
             "input":{"fields":job.values,"step":job.step,"version":job.version,"attempt":job.attempt},
             "extensions":{"orbit.chronoai.dev/dispatch":tag}
         });
@@ -184,6 +184,7 @@ impl Intent {
             runs: vec![],
             result_digest: None,
             approval: None,
+            work_review_digest: None,
             receipt: None,
         };
         Ok(Self {
@@ -196,7 +197,7 @@ impl Intent {
         })
     }
 
-    // verus-boundary cad0f8e1f1fb91b100132c6053a4d8d9fa819c513a378da5ca101d185045f257 Match the immutable input, workspace and original mapping before passing evidence to linked.
+    // verus-boundary f66e7e139923ac2a9f679f09966519877fe92f6311abd5ccca4ccfb7e61c5ad5 Match the immutable input, workspace and original mapping before passing evidence to linked.
     fn check(&self, item: &Value) -> Result<()> {
         let original: Value = serde_json::from_str(&self.body).map_err(|_| UNKNOWN)?;
         let v = &self.view;
@@ -209,7 +210,9 @@ impl Intent {
                 && ["input", "goal", "acceptance_criteria"]
                     .iter()
                     .all(|k| item[*k] == original[*k]),
-            item["review"] == original["review"],
+            item["review"] == original["review"]
+                && ((item["status"] != "backlog" && self.job.assignee_node.is_none())
+                    || item["assignee"] == original["assignee"]),
             item["parent_id"] == original["parent_id"],
             (
                 item["revision"].as_i64().unwrap_or_default(),
@@ -284,7 +287,7 @@ fn order_runs(item: &Value, runs: &mut [Value]) -> Result<()> {
     Ok(())
 }
 
-// verus-boundary a7624f0933924454f44888efbc5fa4830fd11d2fc6e2b0d8105a532c5cfcfdb6 Apply completed to the latest claim in fence order. The flow and the delivery reader require the same complete independent review chain.
+// verus-boundary 896a25ebe298cd6bf2e55bb27859e08fadb61857cdf84ee3caab281fd00c577b Apply completed to the latest claim in fence order. The flow and the delivery reader require the same complete independent review chain.
 fn approved(
     item: &Value,
     runs: &[Value],
@@ -293,13 +296,27 @@ fn approved(
     let run = runs.last().ok_or(UNKNOWN)?;
     let versions = submissions(item, runs, asks)?;
     let last = versions.last().ok_or(UNKNOWN)?;
+    let review = &item["review"];
+    let assigned = match review["type"].as_str() {
+        Some("leader") => true,
+        Some("reviewer") => {
+            review["reviewer"]["type"] == "agent"
+                && item["assignee"]["type"] == "agent"
+                && runs.iter().all(|r| r["holder"] == item["assignee"])
+                && asks
+                    .iter()
+                    .filter(|a| a["body"]["kind"] == "review")
+                    .all(|a| a["answered_by"] == review["reviewer"])
+        }
+        _ => false,
+    };
     if !policy::completed(
         run["state"] == "submitted" && run["id"] == last.run,
         run["result"] == item["result"],
         last.verdict == "approve",
         last.reviewer != last.holder,
         !last.summary.trim().is_empty(),
-        item["status"] == "completed" && item["review"]["type"] == "leader",
+        item["status"] == "completed" && assigned,
     ) {
         return Err(UNKNOWN);
     }
@@ -310,12 +327,12 @@ fn approved(
     ))
 }
 
-// verus-boundary 2012b5b4f8abd16e7319deac597392c6345654e85b1aee603aa4eddfe94ce58f Map Guild history_entry parts, claim IDs and review_path transitions to the original ticket. Re-read the terminal revision before recording the outcome.
+// verus-boundary 5cef35aa7aec23de7dae0af705d4e08117e12d05c2490768b7729fab001add5d Map Guild history_entry parts, claim IDs and review_path transitions to the original ticket. Re-read the terminal revision before recording the outcome.
 async fn observe(
     guild: &Guild<'_>,
     row: &mut Intent,
     root: &str,
-) -> Result<Option<DispatchReport>> {
+) -> Result<Option<blueprint::ObservedDispatch>> {
     let ticket = row.view.ticket.clone().ok_or(UNKNOWN)?;
     let path = format!("{root}/work-items/{ticket}");
     let item: Value = guild.get(&path).await?;
@@ -397,6 +414,7 @@ async fn observe(
         .iter()
         .map(|r| r["id"].as_str().map(str::to_owned).ok_or(UNKNOWN))
         .collect::<Result<_>>()?;
+    let mut reviewed = None;
     let state = match view.status.as_str() {
         "rejected" => DispatchState::Rejected,
         "failed" => DispatchState::Failed,
@@ -407,7 +425,22 @@ async fn observe(
                 &format!("{root}/asks?state=answered&work_item_id={ticket}"),
             )
             .await?;
-            let (approval, hash, _) = approved(&item, &runs, &asks)?;
+            let (approval, hash, submissions) = approved(&item, &runs, &asks)?;
+            if row.job.values.contains_key("_work") {
+                let last = submissions.last().ok_or(UNKNOWN)?;
+                let review_digest = work_review_digest(&submissions)?;
+                view.work_review_digest = Some(review_digest.clone());
+                reviewed = Some(blueprint::ReviewedWork {
+                    job: row.job.clone(),
+                    result: item["result"].clone(),
+                    review_digest,
+                    holder: last.holder.clone(),
+                    reviewer: last.reviewer.clone(),
+                    run: last.run.clone(),
+                    fence: last.fence,
+                    approval: approval.clone(),
+                });
+            }
             view.approval = Some(approval);
             view.result_digest = Some(hash);
             DispatchState::Completed
@@ -425,7 +458,7 @@ async fn observe(
         return Err(CHANGED);
     }
     let view = &row.view;
-    Ok(Some(DispatchReport {
+    let report = DispatchReport {
         key: view.key.clone(),
         ticket,
         state,
@@ -435,7 +468,8 @@ async fn observe(
             view.revision,
             view.result_digest.as_deref().unwrap_or(&view.status)
         ),
-    }))
+    };
+    Ok(Some(blueprint::ObservedDispatch { report, reviewed }))
 }
 
 // verus-boundary 984300a2b2834504349c3ea09a66e4a566edad89147abc716b8b88bc6aed0fad Use the authorized issuer and organization in every journal key. Keep the original bytes in the same MongoDB document.
@@ -531,7 +565,7 @@ pub(crate) async fn dispatch_history(
     Ok(tickets)
 }
 
-// verus-boundary 23b802f74902eb9908fc25bdbd31b4025b6ef8eb48eabc7cd902727e67b41ffd Recheck the clock, active workflow and live department for work creation and queueing. Recovery reads need no new work permission.
+// verus-boundary b2970d1c5a5981a6e8cd4355887b87f6131f02bd5e07b9416997a18015b0e380 Recheck the clock, active workflow and live department for work creation and queueing. Recovery reads need no new work permission.
 async fn target(
     app: &App,
     member: &CompanyMember,
@@ -548,10 +582,12 @@ async fn target(
         cmd.chart_version,
     )
     .await?;
+    // An officer can stop work while the remote membership check is in flight.
+    let admin = account.role(&member.organization_id).await? == "admin";
     let pending = blueprint::pending_dispatches(app, member).await?;
     if !policy::may_send(
         member.subject == job.subject,
-        account.role(&member.organization_id).await? == "admin",
+        admin,
         pending.contains(job),
         now(),
         job.deadline,
@@ -567,7 +603,7 @@ async fn target(
 #[utoipa::path(put,path="/api/v1/companies/{organization}/dispatches",operation_id="syncCompanyDispatch",
     security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String, Path)),request_body=DispatchCommand,
     responses((status=200,body=DispatchTicket),(status=400,description="Invalid request"),(status=401,description="Sign in"),(status=403,description="Personal administrator required"),(status=404,description="Unavailable"),(status=409,description="The step or assignment changed"),(status=503,description="Unconfirmed. Read the original ticket.")))]
-// verus-boundary 707f34e73ad070cf23da01b8aa36cf9136873ec0021a0981d109836ec5a94acc Authenticate once. Resolve the live target after the last Guild read before sending. Use immutable creation bytes, bounded replay and Guild terminal evidence.
+// verus-boundary 86e1cbc159e0fbd40fa1ef41be2ccd6bf2c3977866d2908200f016b82d712f49 Authenticate once. Resolve the live target after the last Guild read before sending. Use immutable creation bytes, bounded replay and Guild terminal evidence.
 pub(super) async fn sync(
     State(app): State<App>,
     headers: HeaderMap,
@@ -634,24 +670,39 @@ pub(super) async fn sync(
     } else {
         None
     };
-    if row.view.ticket.is_none() || starting.is_some() {
+    let assignment = if row.view.ticket.is_none() || starting.is_some() {
         let resolved = target(&app, &member, &account, &cmd, &row.job).await?;
-        if resolved.department_id != row.view.department_id
+        let original: Value = serde_json::from_str(&row.body).map_err(|_| UNKNOWN)?;
+        let (assignee, review) = Intent::assignment(&row.job, &resolved)?;
+        if assignee != original["assignee"]
+            || review != original["review"]
+            || resolved.department_id != row.view.department_id
             || resolved.revision != row.view.department_revision
             || resolved.leader_id != row.view.leader_id
             || resolved.routing != row.view.routing
         {
             return Err(CHANGED);
         }
-    }
+        Some(resolved)
+    } else {
+        None
+    };
     if row.view.ticket.is_none() {
         if cmd.action != DispatchAction::Create || !policy::may_replay(row.first, now() as i64) {
             return Err(UNKNOWN);
         }
         blueprint::admit_new(&app, &member.issuer, &org, None).await?;
-        if !blueprint::service_job(&app, &member, &row.job).await? {
-            return Err(CHANGED);
-        }
+        assignment
+            .as_ref()
+            .ok_or(CHANGED)?
+            .confirm_send(
+                &app,
+                &member,
+                &cmd.workspace_id,
+                &row.job.role,
+                cmd.chart_version,
+            )
+            .await?;
         let response = guild
             .send_json(Method::POST, &items, &row.tag, row.body.as_bytes(), None)
             .await?;
@@ -667,8 +718,8 @@ pub(super) async fn sync(
     if let Some((path, item)) = starting {
         if item["status"] == "backlog" {
             let rev = item["revision"].as_i64().ok_or(UNKNOWN)?;
-            let assigned =
-                item["assignee"] == json!({"type":"department","id":row.view.department_id});
+            let assigned = item["assignee"]
+                == Intent::assignment(&row.job, assignment.as_ref().ok_or(CHANGED)?)?.0;
             if !policy::may_start(
                 item["status"] == "backlog",
                 assigned,
@@ -679,9 +730,17 @@ pub(super) async fn sync(
                 return Err(CHANGED);
             }
             blueprint::admit_new(&app, &member.issuer, &org, None).await?;
-            if !blueprint::service_job(&app, &member, &row.job).await? {
-                return Err(CHANGED);
-            }
+            assignment
+                .as_ref()
+                .ok_or(CHANGED)?
+                .confirm_send(
+                    &app,
+                    &member,
+                    &cmd.workspace_id,
+                    &row.job.role,
+                    cmd.chart_version,
+                )
+                .await?;
             guild
                 .send_json(
                     Method::POST,
@@ -719,6 +778,28 @@ pub(super) struct DispatchSubmission {
     output_tokens: Option<u64>,
     spend_source: String,
     spend_micros: Option<u64>,
+}
+
+// verus-boundary 6f03aa02288f15f9e940c028d733cd9aaa275b28781fd0abd51dc4a4004f0eae mechanical: fingerprint the ordered immutable submission and approval fields. Metering can arrive later and does not identify a review.
+fn work_review_digest(submissions: &[DispatchSubmission]) -> Result<String> {
+    let chain = submissions
+        .iter()
+        .map(|s| {
+            (
+                &s.run,
+                s.fence,
+                &s.holder,
+                &s.summary,
+                &s.review,
+                &s.reviewer,
+                &s.verdict,
+                &s.feedback,
+            )
+        })
+        .collect::<Vec<_>>();
+    Ok(fingerprint(
+        &serde_json::to_vec(&chain).map_err(|_| UNKNOWN)?,
+    ))
 }
 
 #[derive(Serialize, ToSchema)]
@@ -858,7 +939,7 @@ pub(super) async fn delivery(
     verified_delivery(&guild, &member, &row, key).await
 }
 
-// verus-boundary 7eae3beef9b4d892c88ad5cbd4ff1225cf0e09b51911b8f922ff7a831e69140d Reconciles the current Guild work item, approvals, personal authorization and all run IDs before exposing a reviewed result to a reader or the simulated channel.
+// verus-boundary 5c248b608353434d16a2621b2f039f486494b8e7c5e8ecfee07493e49bb6139d Reconciles the current Guild work item, approvals, personal authorization and all run IDs before exposing a reviewed result to a reader.
 async fn verified_delivery(
     guild: &Guild<'_>,
     member: &CompanyMember,
@@ -884,6 +965,11 @@ async fn verified_delivery(
     )
     .await?;
     let (approval, hash, submissions) = approved(&item, &runs, &asks)?;
+    if row.job.values.contains_key("_work")
+        && v.work_review_digest.as_ref() != Some(&work_review_digest(&submissions)?)
+    {
+        return Err(CHANGED);
+    }
     let mut ids = runs
         .iter()
         .map(|r| r["id"].as_str().ok_or(UNKNOWN))
@@ -920,376 +1006,4 @@ async fn verified_delivery(
         submissions,
         runs_of_unknown_cost: item["usage"]["runs_of_unknown_cost"].as_u64(),
     }))
-}
-
-/// The channel is a local simulation. The service ID is a permission check only.
-/// The immutable dispatch key owns exactly one slot, including during outages.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct TrialTarget {
-    ticket: String,
-    approval: String,
-    result_digest: String,
-    service_id: String,
-    period: u32,
-}
-#[derive(Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub(super) enum TrialAction {
-    Prepare,
-    Deliver,
-}
-#[derive(Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct TrialInput {
-    issuer: String,
-    subject: String,
-    action: TrialAction,
-    target: TrialTarget,
-}
-#[derive(Deserialize, Serialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub(super) struct TrialReceipt {
-    issuer: String,
-    organization_id: String,
-    subject: String,
-    key: String,
-    simulation: bool,
-    target: Option<TrialTarget>,
-    posted_at: Option<i64>,
-    count: u8,
-}
-
-#[derive(Deserialize)]
-struct TrialSlot {
-    subject: String,
-    target: TrialTarget,
-    post: Option<TrialPost>,
-}
-#[derive(Deserialize)]
-struct TrialPost {
-    at: i64,
-    summary: String,
-}
-
-// verus-boundary 9029ae4d0265a05c8c8d657f58c9cf11ea39cd61acf101538b41725d87fc92ac Reads the single simulated post attached to this dispatch. The public receipt carries no text or credential. Empty and incomplete records never count as posts.
-async fn trial_receipt(app: &App, member: &CompanyMember, key: &str) -> Result<TrialReceipt> {
-    #[derive(Deserialize)]
-    struct Row {
-        subject: String,
-        trial: Option<TrialSlot>,
-    }
-    let row=app.store.dispatches().await?.clone_with_type::<Row>()
-        .find_one(doc!{"_id":pk(member,key),"subject":&member.subject,"view.status":"completed","view.receipt":{"$ne":null}})
-        .projection(doc!{"subject":1,"trial":1}).await?.ok_or(MISSING)?;
-    let mut result = TrialReceipt {
-        issuer: member.issuer.clone(),
-        organization_id: member.organization_id.clone(),
-        subject: row.subject,
-        key: key.into(),
-        simulation: true,
-        target: None,
-        posted_at: None,
-        count: 0,
-    };
-    if let Some(slot) = row.trial {
-        if slot.subject != member.subject {
-            return Err(UNKNOWN);
-        }
-        result.target = Some(slot.target);
-        if let Some(post) = slot.post {
-            if post.at <= 0 || post.summary.trim().is_empty() {
-                return Err(UNKNOWN);
-            }
-            result.posted_at = Some(post.at);
-            result.count = 1;
-        }
-    }
-    Ok(result)
-}
-
-/// Only the initiating administrator can read this simulated channel's count. No manuscript is returned.
-#[utoipa::path(get,path="/api/v1/companies/{organization}/dispatches/{key}/test-channel",operation_id="getCompanyTestChannel",
-    security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String, Path),("key"=String, Path)),
-    responses((status=200,body=TrialReceipt),(status=401,description="Sign in"),(status=403,description="Admin required"),(status=404,description="Dispatch unavailable"),(status=503,description="Read failed")))]
-// verus-boundary 3b3fdb5b2aa441f52302aa1c4aa27ae6432c70a670c32c4d1aa45b09cb55371e Loads the current membership and returns only the scoped delivery receipt for this key.
-pub(super) async fn get_trial(
-    State(app): State<App>,
-    headers: HeaderMap,
-    Path((org, key)): Path<(String, String)>,
-) -> Result<Json<TrialReceipt>> {
-    let member = authorize(&app, &headers, &Method::GET, &org, CompanyAction::Manage).await?;
-    trial_receipt(&app, &member, &key).await.map(Json)
-}
-
-// verus-boundary 9c498f7997d957db0c590b192af2c724dec9bff1b87b53da72f84028ef0c4ac3 Checks every submitting employee against the original work and department using that month's authoritative holds. This observes coverage only and does not settle any expense.
-fn covered(book: &crate::budget::BudgetBook, report: &DispatchDelivery, department: &str) -> bool {
-    use crate::budget::BudgetCommand;
-    !report.submissions.is_empty() && report.submissions.iter().all(|s| {
-        book.receipts.iter().any(|line| {
-            let BudgetCommand::Reserve { scope, amount, .. } = &line.entry.command else {
-                return false;
-            };
-            let settled = book.receipts.iter().any(|r| {
-                matches!(&r.entry.command, BudgetCommand::Settle { reservation, .. } if *reservation == line.entry.key)
-            });
-            policy::trial_hold(*amount,scope.root == report.ticket,scope.employee == s.holder,
-                scope.department == department,settled)
-        })
-    })
-}
-
-const NO_HOLD: ApiError = ApiError(StatusCode::CONFLICT, "test_channel_budget");
-
-// verus-boundary f39429d1f2197284109c07e0a356e56c94e75957039218963109c94ce4e29937 Encodes only the final independently approved summary, its run, local time and the financial revision checked for this post.
-fn trial_post(report: &DispatchDelivery, revision: i64) -> Result<Document> {
-    let approved = report.submissions.last().ok_or(UNKNOWN)?;
-    Ok(
-        doc! {"$set":{"trial.post":{"summary":&approved.summary,"run":&approved.run,"at":now() as i64,"budgetRevision":revision}}},
-    )
-}
-
-// None identifies a competing write before commit. Abort and look only for
-// the original receipt. A stale snapshot by itself never permits a post.
-// verus-boundary 1a4b8bf2c087f0f192149d27493db4bc36841c8299c38fc00c6efa72cebd664a Reads the authorized month in the caller's transaction. Bind covered to trial_guard_revision and require revision_guard on both writes so a competing settlement cannot be missed by the snapshot.
-async fn guard_trial_budget(
-    app: &App,
-    member: &CompanyMember,
-    period: u32,
-    department: &str,
-    report: &DispatchDelivery,
-    session: &mut mongodb::ClientSession,
-) -> Result<Option<i64>> {
-    let mut id = tenant(&member.issuer, &member.organization_id);
-    id.insert("period", i64::from(period));
-    let rows = app.store.db.collection::<Document>("companyBudgets");
-    let book = rows
-        .clone_with_type::<crate::budget::BudgetBook>()
-        .find_one(doc! {"_id": &id})
-        .session(&mut *session)
-        .await?
-        .ok_or(NO_HOLD)?;
-    let revision = book.revision;
-    let next = policy::trial_guard_revision(covered(&book, report, department), revision)
-        .ok_or(NO_HOLD)?;
-    #[cfg(test)]
-    if let Ok(gate) = policy::AFTER_TRIAL_BOOK.try_with(Arc::clone) {
-        gate.0.notify_one();
-        gate.1.notified().await;
-    }
-    for (prior, fresh) in [(revision, next), (next, revision)] {
-        let w = match rows
-            .update_one(
-                doc! {"_id":&id,"revision":prior},
-                doc! {"$set":{"revision":fresh}},
-            )
-            .session(&mut *session)
-            .await
-        {
-            Ok(w) => w,
-            Err(e) if e.contains_label("TransientTransactionError") => return Ok(None),
-            Err(_) => return Err(UNKNOWN),
-        };
-        if !blueprint::revision_guard(w.matched_count, w.modified_count) {
-            return Err(CHANGED);
-        }
-    }
-    Ok(Some(revision))
-}
-
-// verus-boundary 18dbf1b4c578055b89475df2c8a6b956121e2f094ba1f8284d75fa68ee1d57dc Uses #45 topology discovery. On a replica set the live month, operating guard and conditional local post share one majority transaction. Only a confirmed standalone uses a single-document write.
-async fn deliver_trial(
-    app: &App,
-    member: &CompanyMember,
-    period: u32,
-    department: &str,
-    report: &DispatchDelivery,
-    filter: Document,
-) -> Result<()> {
-    use mongodb::options::{Acknowledgment, WriteConcern};
-    let db = &app.store.db;
-    if !crate::budget::transactional(db).await? {
-        // Standalone has no cross-document atomicity. Narrow the gap, retaining
-        // its conditional one-slot write. Never fall back here on a failed transaction.
-        let book = crate::budget::read_book(app, member, period).await?;
-        if !covered(&book, report, department) {
-            return Err(NO_HOLD);
-        }
-        blueprint::admit_new(app, &member.issuer, &member.organization_id, None).await?;
-        app.store
-            .dispatches()
-            .await?
-            .update_one(filter, trial_post(report, book.revision)?)
-            .await?;
-        return Ok(());
-    }
-    let mut session = db.client().start_session().await?;
-    let concern = WriteConcern::builder()
-        .w(Acknowledgment::Majority)
-        .journal(true)
-        .build();
-    session.start_transaction().write_concern(concern).await?;
-    let result = async {
-        let Some(revision) =
-            guard_trial_budget(app, member, period, department, report, &mut session).await?
-        else {
-            return Ok(false);
-        };
-        blueprint::guard_operating(app, member, &mut session).await?;
-        let w = db
-            .collection::<Document>("companyDispatches")
-            .update_one(filter, trial_post(report, revision)?)
-            .session(&mut session)
-            .await?;
-        if !blueprint::revision_guard(w.matched_count, w.modified_count) {
-            return Err(CHANGED);
-        }
-        Ok(true)
-    }
-    .await;
-    if matches!(result, Ok(true)) {
-        return session.commit_transaction().await.map_err(|_| UNKNOWN);
-    }
-    let _ = session.abort_transaction().await;
-    result?;
-    // Only concurrent writers reach this point. Unavailable notifications or
-    // timeouts still lead to the caller's majority read, never a second write.
-    let _ =
-        tokio::time::timeout(Duration::from_secs(1), wait_trial(app, member, &report.key)).await;
-    Err(CHANGED)
-}
-
-// A simultaneous deliver can lose the monthly write conflict before the winner
-// commits. Subscribe before reading to avoid missing that commit. The event
-// carries no post or credentials and is never used as proof of delivery.
-// verus-boundary 634dd3f9908afb1fcb84df19cd8f5739b539a625133157b693551401ea34b4f1 Waits once for this dispatch's update if the scoped majority receipt is still empty. The caller bounds the wait and always uses trial_receipt for confirmation.
-async fn wait_trial(app: &App, member: &CompanyMember, key: &str) -> Result<()> {
-    let mut events = app
-        .store
-        .dispatches()
-        .await?
-        .watch()
-        .pipeline(vec![
-            doc! {"$match":{"documentKey._id":pk(member,key),"operationType":"update"}},
-            doc! {"$project":{"_id":1,"operationType":1}},
-        ])
-        .await?;
-    if trial_receipt(app, member, key).await?.count == 0 {
-        events.try_next().await?;
-    }
-    Ok(())
-}
-
-/// Prepare a fixed test target, then deliver the approved summary to an internal simulation only.
-/// The authorization check does not invoke the service. Replays cannot create another post.
-#[utoipa::path(put,path="/api/v1/companies/{organization}/dispatches/{key}/test-channel",operation_id="updateCompanyTestChannel",
-    security(("NyxIDProxy"=[]),("BrowserSession"=[])),params(("organization"=String, Path),("key"=String, Path)),request_body=TrialInput,
-    responses((status=200,body=TrialReceipt),(status=400,description="Invalid operation"),(status=401,description="Sign in"),(status=403,description="Current personal administrator or service required"),(status=404,description="Not available"),(status=409,description="Target, accounting or review changed"),(status=503,description="Unknown. Read the channel before retrying")))]
-// verus-boundary 3b10b4cb3b522ce1e1834d3fafb059f1d62232a49ad28cab5a43d635106fcf90 Recheck Guild, authorization, service and preflight holds. Prepare the bound slot or call deliver_trial. Recover only the original target and its post by majority read, even after an uncertain commit.
-pub(super) async fn put_trial(
-    State(app): State<App>,
-    headers: HeaderMap,
-    Path((org, key)): Path<(String, String)>,
-    input: std::result::Result<Json<TrialInput>, JsonRejection>,
-) -> Result<Json<TrialReceipt>> {
-    let (account, role, company) =
-        bound(&app, &headers, &Method::PUT, &org, CompanyAction::Manage).await?;
-    let guild = Guild::personal(&app, &account)?;
-    let Json(cmd) = input.map_err(|_| invalid("invalid_dispatch"))?;
-    if !company_policy::same_account(account.issuer == cmd.issuer, account.subject == cmd.subject) {
-        return Err(ApiError(StatusCode::CONFLICT, "account_changed"));
-    }
-    let member = CompanyMember {
-        issuer: cmd.issuer,
-        subject: cmd.subject,
-        organization_id: org.clone(),
-        role,
-        company,
-    };
-    let target = cmd.target;
-    if !canonical_uuid(target.service_id.as_bytes()) {
-        return Err(invalid("invalid_dispatch"));
-    }
-    let current = trial_receipt(&app, &member, &key).await?;
-    let prepare = current.target.is_none();
-    let deliver = policy::trial_transition(
-        matches!(cmd.action, TrialAction::Deliver),
-        !prepare,
-        current.target.as_ref() == Some(&target),
-        current.count == 1,
-    )
-    .ok_or(CHANGED)?;
-    if !prepare && !deliver {
-        return Ok(Json(current));
-    }
-    let store = app.store.dispatches().await?;
-    let id = pk(&member, &key);
-    let row = store
-        .clone_with_type::<Intent>()
-        .find_one(doc! {"_id":&id})
-        .await?
-        .ok_or(MISSING)?;
-    let Json(report) = verified_delivery(&guild, &member, &row, key.clone()).await?;
-    let book = crate::budget::read_book(&app, &member, target.period).await?;
-    let holds = covered(&book, &report, &row.view.department_id);
-    if !holds {
-        return Err(NO_HOLD);
-    }
-    if !policy::trial_eligible(
-        row.subject == member.subject && row.job.subject == member.subject,
-        report.ticket == target.ticket,
-        report.result_digest == target.result_digest,
-        report.approval == target.approval,
-        holds,
-        account.role(&org).await? == member.role,
-    ) {
-        return Err(CHANGED);
-    }
-    account
-        .service(&org, &member.role, &target.service_id)
-        .await
-        .map_err(|e| {
-            if e.0 == StatusCode::NOT_FOUND {
-                ApiError(StatusCode::FORBIDDEN, "test_channel_denied")
-            } else {
-                e
-            }
-        })?;
-    blueprint::admit_new(&app, &member.issuer, &org, None).await?;
-    #[cfg(test)]
-    if let Ok(gate) = policy::BEFORE_TRIAL_WRITE.try_with(Arc::clone) {
-        gate.0.notify_one();
-        gate.1.notified().await;
-    }
-    let exact = bson::serialize_to_document(&target).map_err(|_| UNKNOWN)?;
-    let mut filter = doc! {"_id":id,"subject":&member.subject,"view.ticket":&target.ticket,"view.resultDigest":&target.result_digest,"view.approval":&target.approval,"view.revision":row.view.revision};
-    let write = if deliver {
-        filter.insert("trial.target", exact);
-        filter.insert("trial.subject", &member.subject);
-        filter.insert("trial.post", bson::Bson::Null);
-        deliver_trial(
-            &app,
-            &member,
-            target.period,
-            &row.view.department_id,
-            &report,
-            filter,
-        )
-        .await
-    } else {
-        filter.insert("trial", bson::Bson::Null);
-        store
-            .update_one(
-                filter,
-                doc! {"$set":{"trial":{"subject":&member.subject,"target":exact}}},
-            )
-            .await
-            .map(|_| ())
-            .map_err(|_| UNKNOWN)
-    };
-    let saved = trial_receipt(&app, &member, &key).await?;
-    if saved.target.as_ref() != Some(&target) || (deliver && saved.count != 1) {
-        return Err(write.err().unwrap_or(CHANGED));
-    }
-    Ok(Json(saved))
 }

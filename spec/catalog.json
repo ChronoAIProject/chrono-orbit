@@ -3,6 +3,27 @@
   "repository": "ChronoAIProject/chrono-orbit",
   "requirements": [
     {
+      "id": "orbit/company-mandate/v2",
+      "title": "Authorize an individual AI employee to manage a company through the Orbit service",
+      "behavior": "Each company operates independently. Its versioned data defines the work and its AI employees make business decisions. The target company grants scoped permissions to a specific employee under spec/company-mandate.v2.zh.md. The previous company-mandate version is historical.",
+      "acceptance": [
+        "A single company can operate without a second company, a bilateral workflow or any special-purpose endpoint, ledger or panel. All industries use the same release.",
+        "Use normal NyxID service access and the same resource and action policy as the UI. Verify the actual employee and the target company's current authorization. Another employee of the same organization inherits no access.",
+        "Verify model decisions, independent permissions for editing, publishing and external effects, revocation, replay and downstream adoption. Missing decisions or permission produce no new effect."
+      ]
+    },
+    {
+      "id": "orbit/operating-boundary/v1",
+      "title": "Operate a company through Orbit on a fixed platform version",
+      "behavior": "An AI operator is an AI employee with a scoped, time-limited operating mandate. The frozen contract in spec/operating-boundary.v1.zh.md applies to every company scenario.",
+      "acceptance": [
+        "H25–H28. Operations and consulting run the identical Rust release. Company changes use versioned dynamic data exclusively. Rust contains no hardcoded business logic and changes only to add independently verified general platform capabilities.",
+        "H29–H30. Authorized AI employees make all business judgments. Trace each to the actual model run, evidence, review and downstream use. Missing or invalid decisions never default to success.",
+        "H31. An AI operator works only through authorized platform UI or public API actions within the current mandate. Founding does not confer that role. No code edits, developer access, direct database writes or out-of-band workarounds are allowed.",
+        "H32. Preserve the frozen specification and its pinned digest. Verify unchanged platform artifacts, tenant isolation and historical receipts across business edits and rollbacks."
+      ]
+    },
+    {
       "id": "template/install-new-template-host",
       "title": "Set up a new template host",
       "behavior": "After creating and cloning a repository, its maintainer can install the selected harness tools using mise and the generated host configuration.",
@@ -118,8 +139,12 @@
         "One monthly book uses one budget currency and at most 2048 entries including a settlement slot for every pending reservation. Both clients must represent amounts exactly. A quote and each backend reading are evidence only. Show the current gross bill less quote as unknown until both exist.",
         "A later or foreign invoice retains its evidence month, reference, original minor units and rate. Round half up into budget minor units. Rate corrections reference the original invoice and latest valuation and post only the difference to the original budget month. Refunds cannot exceed the revised bill. External payments, rates and meter readings are not independently verified."
       ],
-      "requires": ["orbit/company-binding"],
-      "evidence": ["https://github.com/ChronoAIProject/chrono-orbit/issues/45"]
+      "requires": [
+        "orbit/company-binding"
+      ],
+      "evidence": [
+        "https://github.com/ChronoAIProject/chrono-orbit/issues/45"
+      ]
     },
     {
       "id": "orbit/company-chart",
@@ -129,7 +154,7 @@
         "The editor and updateCompanyChart save a checked draft and publish its exact revision now or at a future Unix second. The same actor with the original request UUID and input can recover the same receipt. Changed inputs and stale revisions conflict.",
         "An edge can carry an optional display name (label). Rename a node or an edge under the same ID without changing the relationship type, duty scope or department mapping. Earlier published views keep the previous names.",
         "getCompanyChart selects the latest effective time and then the highest publication revision. Intervals include their start and exclude their end. A relationship must fit both endpoint lifetimes. Each relation type independently controls cycles and incoming and outgoing limits.",
-        "A collaboration is visible on the active chart only while both organizations publish reciprocal declarations with identical ID, scope and interval. It confers no membership, administrative access or work authorization."
+        "Read and write only the selected company's nodes and edges. Reject peer declarations. Chart relationships never confer membership, management or work privileges."
       ]
     },
     {
@@ -148,10 +173,11 @@
       "behavior": "The company administrator reads pending work and verified receipts with getCompanyDispatches. The initiator uses a personal grant for syncCompanyDispatch. Guild owns claims, runs, submissions and reviews.",
       "acceptance": [
         "Create one backlog item from a live step and a matched department. Preserve the parent and blockers separately. Persist the workspace, chart version, business key and input before sending. A lost response permits only the original request within the seven-day replay window.",
+        "After personal authorization returns, reload the pending step. Before creating or starting work, check the current department revision, effective chart, backend moves and staffing restrictions for the same company, workspace and node. A managed position blocks department-wide dispatch. A suspended or departed worker or leader blocks affected assignments. Other positions retain their own scope checks. The last local read and Guild acceptance are separate events. Reconcile sent work by its original key.",
         "Start the same backlog ticket with its revision after checking the mapping and deadline. Reconcile by reading that ticket, ordered moves and runs. A completed item needs a matching submission and an independent approved review. A gap or an uncertain reply leaves the step pending.",
         "Record the terminal branch once. Keep customer acceptance as a separate workflow decision. A proxy can read the journal but cannot act as a person or submit a result.",
         "getCompanyDispatchDelivery requires a current personal workspace grant. Match the recorded ticket, revision, run IDs, accepted digest and approval before disclosing submissions in claim order. A return must reference the earlier submission. Show usage and unreported charges separately. Reading does not dispatch, bill or publish.",
-        "For a completed dispatch, updateCompanyTestChannel binds the initiator, reviewed result, service UUID and reservation month before a separate personal confirmation. Verify the active organization service and outstanding coverage for each submitting employee again before writing the internal simulation. getCompanyTestChannel returns a scoped count without the text. No service invocation, charge or customer acceptance occurs."
+        "Resolve both assigneeNode and reviewerNode against the current department map. Reject partial, duplicate, unavailable or changed pairs. Verify each claim and review against the original assignment. Without a pair, the published department route and its leader review apply. An external effect requires separate authorization and a service receipt."
       ]
     },
     {
@@ -159,90 +185,73 @@
       "title": "Approve positions and verify current appointments",
       "behavior": "Company administrators approve a description against a matched Guild department. Staffing, employment and service authorization remain distinct.",
       "acceptance": [
-        "getCompanyStaffing reads the workspace history. updateCompanyStaffing commits one decision per exact request UUID and revision. Trial scores use bounded synthetic addition samples and administrator-recorded answers and qualification evidence, with no production calls or grants.",
-        "A seat requires a passing assessment, a current workspace worker distinct from the leader, remaining capacity, at most 100 percent combined workload, no incompatible appointment and cost within the approved per-seat planning ceiling. Funding still requires separate accounting.",
+        "A position names an assessmentWorkflow version. updateCompanyStaffing consumes only a unique reviewed work output for this workspace, initiator, candidate, position, chart and expiry. A separate employee must review it. The applicant cannot assess or review. Reject scores, answer keys, personal assertions, and expired or reused evidence.",
+        "A seat requires an affirmative decision from the reviewed assessment, a current workspace worker distinct from the leader, remaining capacity, at most 100 percent combined workload, no incompatible appointment and cost within the approved per-seat planning ceiling. Funding still requires separate accounting.",
         "getCompanyStaffRoute requires the exact position and scope, an open term, completed onboarding and live verification of roster, skill versions and required service endpoints. A managed node cannot be dispatched department-wide. Retirement preserves prior appointments and assessments."
       ]
     },
     {
       "id": "orbit/company-capacity",
-      "title": "Plan commitments against limited supply",
-      "behavior": "A company administrator with the annual planning mandate can compare and publish one product or service schedule per year. A plan does not reserve stock or money.",
+      "title": "Company data scenario | Capacity and scheduling",
+      "behavior": "Use editable definitions for availability, demand, constraints, schedules and changes. The company chooses its workflow and authorizes AI employees to make the business decisions.",
       "acceptance": [
-        "getCompanyCapacity resolves the issuer, organization, annual grant and latest published annual plan. scheduleCompanyCapacity binds publication to its edition, plan version, actor, revision and command UUID. Preview writes nothing. Reusing a UUID with different input fails.",
-        "Convert forecasts only within the due period. Use opening stock once, add WIP due, and bound output by both on-time materials and available equipment. Allocate by due date, priority and order ID. Report unfilled demand and the effect of disruptions on full delivery, delay costs and optional outsourcing quotes. Frozen periods cannot be rewritten.",
-        "A personal Guild grant is required to count current workers. Apply job skills, versions, appointment shares, explicit shifts, leave and expiry. Count each worker at most once per segment. Unused minutes expire. Current source checks and schedule publication do not lock external authorities."
+        "Change the scenario without modifying the platform. Verify live access, the responsible employee's decision and its evidence, review and actual adoption on a fixed release. A scenario description alone provides no evidence of implementation."
       ]
     },
     {
       "id": "orbit/company-procurement",
-      "title": "Buy against signed decisions and match received goods",
-      "behavior": "Company administrators compare current qualifications and landed unit prices at equal quantities. Supplier versions retain references only. No payment is sent.",
+      "title": "Company data scenario | Purchasing and reconciliation",
+      "behavior": "Use editable definitions for quotes, related parties, approvals, receipts and invoices. The company chooses its workflow and authorizes AI employees to make the business decisions.",
       "acceptance": [
-        "getCompanyProcurement and updateCompanyProcurement use the same company journal. Require evidence and dedicated actions for sole-source and related-party awards. The independent signer must present the completed workflow for the exact request, amount and brief. Check live mandates, stops and revocation before committing.",
-        "Lock the blueprint revision and reserve in the same transaction as the order. Protect the reservation through returns and cancellation. Only a different person may register a receipt. Match at the agreed price up to the net accepted and ordered quantities. Reject duplicate invoices and invalidate payment approval after a payee or quantity change."
+        "Change the scenario without modifying the platform. Verify live access, the responsible employee's decision and its evidence, review and actual adoption on a fixed release. A scenario description alone provides no evidence of implementation."
       ]
     },
     {
       "id": "orbit/company-production",
-      "title": "Production and independent release",
-      "behavior": "Administrators trace batches against immutable one-for-one material routes. All operations use one company revision and retain the original request and evidence IDs.",
+      "title": "Company data scenario | Production and release",
+      "behavior": "Use editable definitions for materials, stages, exceptions and independent release reviews. The company chooses its workflow and authorizes AI employees to make the business decisions.",
       "acceptance": [
-        "A substitute needs independent, unexpired approval for the same route. Critical work must match a reviewed dispatch with the batch brief and step plus separate personal evidence.",
-        "Only an independent balanced inspection releases accepted units. A stop assigns a case and prevents progress until correction, successful retest and first-article acceptance."
+        "Change the scenario without modifying the platform. Verify live access, the responsible employee's decision and its evidence, review and actual adoption on a fixed release. A scenario description alone provides no evidence of implementation."
       ]
     },
     {
       "id": "orbit/company-stock",
-      "title": "Stock and delivery",
-      "behavior": "Each accepted serial has one location and one disposition. Administrators can reserve, transfer, count, ship, sign, refuse, quarantine returns, scrap and recall.",
+      "title": "Company data scenario | Stock and delivery",
+      "behavior": "Use editable definitions for batches, stock movements, deliveries and receipts. The company chooses its workflow and authorizes AI employees to make the business decisions.",
       "acceptance": [
-        "Transfers leave both saleable pools. Book, reserved, available, quarantined, transit and scrap quantities derive from serials.",
-        "A picked waybill remains pending until another person records matching original evidence. There is no live carrier connector. Returns cannot be resold and recalls enumerate exposed customers."
+        "Change the scenario without modifying the platform. Verify live access, the responsible employee's decision and its evidence, review and actual adoption on a fixed release. A scenario description alone provides no evidence of implementation."
       ]
     },
     {
       "id": "orbit/company-facilities",
-      "title": "Facilities and regional safety",
-      "behavior": "Administrators accept published, activated facility instances. Facility records supply product, line, licence, expires, interval_days, qualification, region, response, report and cost. The requires_credential edge identifies the accepted credential type. Independent activation of an operator record supplies operator, qualification, region and expires.",
+      "title": "Company data scenario | Facilities and safety",
+      "behavior": "Use editable definitions for assets, regions, maintenance history and grounds for suspension. The company chooses its workflow and authorizes AI employees to make the business decisions.",
       "acceptance": [
-        "A booking covers a half-open interval. Production on the governed line and product rechecks the personal operator, credential, active publication, licence and servicing deadline under a transaction guard.",
-        "Hazards isolate the asset and identify affected batches. Repair alone cannot restart work. Record a qualified independent test and first article. Keep regional filing pending without official evidence.",
-        "Custody transfer requires an offer and acceptance. Disposal retains costs, residual value, destination and separate erasure and licence recovery references."
+        "Change the scenario without modifying the platform. Verify live access, the responsible employee's decision and its evidence, review and actual adoption on a fixed release. A scenario description alone provides no evidence of implementation."
       ]
     },
     {
       "id": "orbit/company-fulfillment",
-      "title": "Reconcile an exercise order from receipts through collection",
-      "behavior": "Company administrators with current annual planning authority can use startLot in updateCompanyOperations for a published, active fulfillment instance. The template supplies order, customer, product, material, supplier, year, line, route, processing_minor, unit_price and order_total. Set mode to make or outside and evidence to exercise. Prices use the same currency and minor units.",
+      "title": "Company data scenario | Fulfillment",
+      "behavior": "Use editable definitions for orders, performance, service receipts and payment discrepancies. The company chooses its workflow and authorizes AI employees to make the business decisions.",
       "acceptance": [
-        "Each order uses a dedicated purchase. The transaction checks the blueprint, published schedule and independent receipt reference. Existing stock and work in progress cover commitments before new production, in published priority order. Supplier returns cannot reduce net receipts below issued units. An unattributed return blocks new issues against the affected purchase.",
-        "Outside work requires outsideProof from an independent administrator before inspection. A recalled serial cannot be sold or signed for. Use exchange once against a returned waybill for the same order, then check the replacement waybill independently.",
-        "getOrderFulfillment shows batch genealogy, returns, recall exposure and net signed units. Exercise margin deducts all issued material and processing, including isolated units. Delay estimates remain separate. With journal authority, a posted sale on order_total allows the report to compare recognized revenue with net delivery value. Missing postings remain unknown. Exercises cannot verify external work, signatures or bank receipts."
+        "Change the scenario without modifying the platform. Verify live access, the responsible employee's decision and its evidence, review and actual adoption on a fixed release. A scenario description alone provides no evidence of implementation."
       ]
     },
     {
       "id": "orbit/customer-support",
-      "title": "Customer support and verified resolution",
-      "behavior": "Keep a single case per signed order and incident. Retain communications, duty time, technical findings, buyer confirmation, financial checks and improvement evidence across rounds.",
+      "title": "Company data scenario | Customer support",
+      "behavior": "Use editable definitions for feedback, responses, remedies and customer confirmation. The company chooses its workflow and authorizes AI employees to make the business decisions.",
       "acceptance": [
-        "A currently authorized buyer reader sees only that buyer’s order. Managers retain separate source references across email, chat and phone.",
-        "Calculate first response and resolution deadlines on the agreed shifts. Preserve remaining resolution time across customer waits and trigger each overdue escalation once per round.",
-        "Require a completed, attributable Guild result and a fresh signature from the contracted buyer. A recurrence starts another round. Only an approved, confirmed, posted and unreversed real customer payment may show as paid.",
-        "Connect repeated complaints to an independent improvement study verified by the goal owner. Knowledge contains only controlled categories.",
-        "Use the same company authorization and original receipts through the browser and NyxID. Keep production, external delivery and real bank evidence pending until observed."
+        "Change the scenario without modifying the platform. Verify live access, the responsible employee's decision and its evidence, review and actual adoption on a fixed release. A scenario description alone provides no evidence of implementation."
       ]
     },
     {
       "id": "orbit/software-company",
-      "title": "Product experiments and subscription releases",
-      "behavior": "A company manager can start an acceptance workflow from a customer support round. The signed SKU and current subscription determine which build an authorized buyer can see.",
+      "title": "Company data scenario | Product experiments and subscriptions",
+      "behavior": "Use editable definitions for experiments, releases, observations, subscriptions and rollbacks. The company chooses its workflow and authorizes AI employees to make the business decisions.",
       "acceptance": [
-        "Run adoption and termination against one published workflow. Require a completed Guild result, independent test reference, baseline, canary coverage and a retest before promotion.",
-        "Link source order, case, workflow, ticket, candidate digest, observations and assigned version. A release cannot confirm a customer resolution.",
-        "Withdraw an unhealthy assignment with its incident. Verify recovery against the previous build, link each support reply and record an independent review.",
-        "Recompute visibility after a tier change, renewal or cancellation. Reconcile a posted credit against its exact service obligation and remove it after reversal.",
-        "Use the same company ledger and original operation keys for web sessions and NyxID proxy requests. Deployment, delivery, monitoring and bank settlement need their own evidence."
+        "Change the scenario without modifying the platform. Verify live access, the responsible employee's decision and its evidence, review and actual adoption on a fixed release. A scenario description alone provides no evidence of implementation."
       ]
     },
     {
@@ -280,12 +289,10 @@
     },
     {
       "id": "orbit/company-performance",
-      "title": "Review performance and plan succession",
-      "behavior": "Administrators publish a position period and record attributed manual samples through updateCompanyStaffing. getCompanyStaffing preserves source references, score versions and plans.",
+      "title": "Company data scenario | Performance and succession",
+      "behavior": "Use editable definitions for samples, assessments, appeals, training and appointment recommendations. The company chooses its workflow and authorizes AI employees to make the business decisions.",
       "acceptance": [
-        "Count each work ID once. The five success counts measure no rework, timely completion, customer acceptance, safety and cost within the per-item baseline. Multiply each by its percentage weight, sum and multiply by 100, then divide by the unique sample count and round down.",
-        "Weights must total 100. Missing or conflicting evidence, duplicate credit, insufficient samples, out-of-term work and conflicts of interest require review. An independent administrator may reconsider the original score, keeping the previous version and appeal.",
-        "Development awards are non-monetary points with no payment or compute effect. Retests compare the same employee and position. Promotion and succession require a different qualified trial, a fresh vacancy check, current Guild membership and separate onboarding before work."
+        "Change the scenario without modifying the platform. Verify live access, the responsible employee's decision and its evidence, review and actual adoption on a fixed release. A scenario description alone provides no evidence of implementation."
       ]
     },
     {
@@ -294,8 +301,8 @@
       "behavior": "Staffing decisions also cover shifts, leave, substitutes, freezes and handovers. Historical appointments and the original authors remain visible.",
       "acceptance": [
         "Store one IANA time zone per organization workspace. Convert local shift boundaries independently, rejecting nonexistent times and taking the earlier occurrence when a time repeats. Shifts include their start and exclude their end. A substitute needs a separate eligible appointment for the same position.",
-        "Once scheduled, an uncovered position returns waiting for a company administrator. A transfer ends only the selected appointment. Other appointments retain their own services and endpoints. Suspension and exit block affected new Orbit staffing routes, employee key checks, registration and attachment. Administrators can still read receipts and revoke references. Replica sets guard the staffing revision in the same transaction as the registration or delivery intent. Standalone servers can only recheck before writing. Reconcile external actions already sent.",
-        "Keep a waiting handler for runs, schedules, work, knowledge, credentials, approvals, assets and expenses. Only the designated administrator can personally accept a row. Local acceptance does not certify external revocation or financial settlement.",
+        "Once scheduled, an uncovered position returns a waiting state without assigning a recipient. A transfer ends only the selected appointment. Other appointments retain their own services and endpoints. Suspension and exit block affected new Orbit staffing routes, employee key checks, registration and attachment. Administrators can still read receipts and revoke references. Replica sets guard the staffing revision in the same transaction as the registration or delivery intent. Standalone servers can only recheck before writing. Reconcile external actions already sent.",
+        "Record exactly the company's handover references. Missing inventory remains unresolved. Assignment and personal acceptance require explicit acts. Verify external obligations and revocation independently.",
         "A personal administrator uses getCompanyHandover to read current Guild assignments, run holders, open asks, enablement and key counts. Verify the work item and fence of each run. Keep paused work open and reconcile the active run count separately. Include work item requests and coordinator questions addressed to the employee.",
         "List shifts, leave and substitutions for the transferred appointment or all appointments on full exit. Keep canceled slot IDs as history. Historical references confer no active rights. Guild observations cover the workspace and can include continuing appointments. Only on full exit, page through Guild triggers and report enabled schedules that directly name the employee as assignee or reviewer. Return only IDs, revisions and roles. Department routing, leadership and prior participation cannot establish a direct assignment. On transfer skip this lookup and return null. On incomplete lookup return null with scheduleUnknown and retain the other verified results.",
         "After full exit, stopOffers requires the current administrator in person and the observed Guild agent revision. Persist the intent before switching off new offers. Reconcile response loss against the original revision and idempotency key. Existing runs continue."
@@ -306,17 +313,17 @@
       "title": "Confirm and resume a company launch",
       "behavior": "A company administrator reviews the published blueprint and budget, then confirms the launch in person. The company has one primary Guild workspace owned by its NyxID organization.",
       "acceptance": [
-        "The launch panel and draftCompanyLaunch freeze a published version, current monthly budget and request UUID on a bound company. getCompanyLaunch reads status, ownership, steps and the first resource review task. A changed request conflicts.",
+        "The launch panel and draftCompanyLaunch freeze a published version, current monthly budget and request UUID on a bound company. getCompanyLaunch reads status, ownership, steps and resources. A changed request conflicts.",
         "A generated plan requires evidence of cost, qualifications and service permissions. A preview cannot supply that evidence. Without it, draft and confirmation return launch_resources_unverified before calling Guild.",
         "confirmCompanyLaunch checks live company management authority and the same signed-in person at Guild. A proxy may prepare a draft but cannot substitute for personal confirmation. Keep Orbit and Board as independent authorization-code clients. Never use the person's grant for background work.",
         "Record intent before workspace creation. Read back the exact external ID, key prefix, active workspace and organization owner before installing the initial local resources. An uncertain reply requires reconciliation. Within Guild's seven-day guarantee only the original bytes and key can be resubmitted. Cancellation leaves existing organizations, workspaces and budgets intact.",
-        "cancelCompanyLaunch ends the pending plan. A plan displays ready only after the local resource list, initial states and founder's review task have been read back. This process does not purchase services, start agents or dispatch business actions."
+        "cancelCompanyLaunch ends the pending plan. A plan displays ready only after the local resource list and initial states have been read back. This process does not purchase services, start agents or dispatch business actions."
       ]
     },
     {
       "id": "orbit/employee-profile",
       "title": "Publish a profile and pin an employee’s run input",
-      "behavior": "Company administrators select an organization, Guild workspace and employee. Personal constraints, position requirements and task text remain distinct. No text changes the employee’s permissions.",
+      "behavior": "An AI employee (Agent) processes authorized messages and delivers results. The issuer, organization UUID, Guild workspace ID and Agent ID identify the employee across name, role, model and key changes. The chart describes relationships. Appointments constrain duties. Orbit stores the profile, boundaries, task and output. Versioned skill references guide processing. NyxID limits connections and operations. Guild verifies execution identity separately. A backend such as NyxBot, CMA or a HECA agent needs its own evidence and does not inherit credentials automatically. Trace input, actor, versions, result and recipient per job. Verify assignment, skill loading, service receipt and adoption separately. Manual exercises prove only the steps performed. Profile text grants no access.",
       "acceptance": [
         "getEmployeeProfile binds the journal to the issuer, caller, organization, workspace and agent. The company page compares each proposed layer with the active publication. previewEmployeeProfile makes no changes.",
         "Only the task template may substitute {{topic}}. A missing topic, a reserved credential field or an invalid UTF-8 byte limit stops the edit and identifies the affected field. The configured input ceiling cannot exceed 16384 bytes.",

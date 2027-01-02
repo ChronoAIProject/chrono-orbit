@@ -1,8 +1,44 @@
 use super::*;
 use controls_tests::OWNER;
 use governance_tests::R;
-pub(crate) fn mandates(peer: &str) -> Value {
-    let mut draft = reporting_tests::rules(peer);
+pub(crate) const CHECK: &str = "80000000-0000-4000-8000-000000000006";
+pub(crate) const TWO: &str = "80000000-0000-4000-8000-000000000010";
+
+#[test]
+fn lifecycle_commands_only_accept_local_transitions() {
+    for directive in ["group", "split", "merge", "withdraw"] {
+        let action = json!({"kind":"decide","directive":directive,"motion":1});
+        assert!(serde_json::from_value::<LifecycleAction>(action.clone()).is_err());
+        let mut action = action;
+        action["terms"] = json!({"peer":TWO,"source":"a","destination":"b","permit":"scope","until":4102444800u64});
+        assert!(serde_json::from_value::<LifecycleAction>(action).is_err());
+    }
+    for directive in ["pause", "resume", "windDown", "archive"] {
+        let mut input = json!({"kind":"decide","directive":directive,"motion":1});
+        let action: LifecycleAction = serde_json::from_value(input.clone()).unwrap();
+        let expected = format!(r#"{{"kind":"decide","motion":1,"directive":"{directive}"}}"#);
+        assert_eq!(serde_json::to_string(&action).unwrap(), expected);
+        input["terms"] = Value::Null;
+        assert!(serde_json::from_value::<LifecycleAction>(input.clone()).is_err());
+        input["terms"] = json!({"peer":TWO,"source":"a","destination":"b","permit":"scope","until":4102444800u64});
+        assert!(serde_json::from_value::<LifecycleAction>(input).is_err());
+    }
+}
+
+#[test]
+fn lifecycle_does_not_interpret_unsupported_records() {
+    let row = mongodb::bson::doc! {
+        "revision":1_i64,"year":2027_i64,"edition":4_i64,"motion":9_i64,
+        "actor": OWNER,"at":300_i64,"directive":"merge",
+        "terms":{"peer":TWO}
+    };
+    assert!(mongodb::bson::deserialize_from_document::<StateRecord>(row).is_err());
+}
+
+pub(crate) fn mandates() -> Value {
+    let mut draft = controls_tests::matrix();
+    draft["controls"]["rules"][0]["perItem"] = json!(2000);
+    draft["controls"]["rules"][0]["total"] = json!(2000);
     draft["assemblies"][0]["procedure"]["noticeSeconds"] = json!(0);
     {
         let name = "lifecycle";
@@ -13,7 +49,7 @@ pub(crate) fn mandates(peer: &str) -> Value {
         rule["grants"] = json!([
             grant("maker", OWNER, "handle"),
             grant("check", R, "review"),
-            grant("executor", settlement_tests::CHECK, "approve")
+            grant("executor", CHECK, "approve")
         ]);
         draft["controls"]["rules"]
             .as_array_mut()
@@ -52,7 +88,5 @@ fn lifecycle_resume_consumes_old_slots_without_starting_work() {
     assert!(w.skip_paused_slot(1, 300, 301, true).unwrap().is_none());
     assert!(!policy::exit_complete(true, true, true, false, true, true));
     assert!(!policy::exit_clear(true, false, true, true, true, true));
-    assert!(!policy::succession_match(
-        true, true, true, true, true, 300, 300
-    ));
+    assert!(!policy::exit_mandate(true, true, true, true, false, true));
 }

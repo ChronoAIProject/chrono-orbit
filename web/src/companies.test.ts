@@ -1,55 +1,20 @@
-import { plantAction, operations, pendingPlant, fulfillment } from './operations.ts'
-import { pendingPurchase, procurement, bidRequest, PurchaseRejected } from './procurement.ts'
-import { capacityRecovery, readCapacity, scheduleCapacity } from './capacity.ts'
 import { checkSkill, readManifest } from './skills.ts'
 import { employeeBackend, capabilities } from './backends.ts'
 import { getMemory, readMemoryRevision, updateMemory } from './memory.ts'
-import { readSamples, sampleText } from './performance.ts'
 import { handover, inventory, scheduleSummary } from './duty.ts'
 import zhCompanies from './messages/zh/companies.json' with { type: 'json' }
 import enCompanies from './messages/en/companies.json' with { type: 'json' }
-import { staffing, staffingRoute, parseSamples, parsePairs } from './staffing.ts'
-import { department, assignments } from './departments.ts'
-import { dispatches, readDelivery, testChannel } from './dispatch.ts'
+import { staffing, staffingRoute, parsePairs } from './staffing.ts'
+import { department, assignments, departmentRoster } from './departments.ts'
+import { dispatches, readDelivery, submissionCost, submissionTokens } from './dispatch.ts'
 import { changeKey, employeeKey, keyRequest, parseAccess, pendingEmployeeKey } from './employeeKeys.ts'
 import { profileChange, profileHistory, profileReceipt } from './employeeProfile.ts'
 import { prepareLaunch, launch } from './launch.ts'
-import { organizationChart, localDate, unix } from './chart.ts'
+import { chartLevels, organizationChart, localDate, unix } from './chart.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { bindingReceipt, companyOpening, listCompanies, pendingBinding, pendingKey, readCompany, readCompanyService } from './companies.ts'
 import { languageLocation, resolveRoute } from './locale.ts'
-
-test('operations preserve critical order, original requests and scoped readback after response loss', async () => {
-  const form = new FormData()
-  form.set('steps', 'press，cut')
-  form.set('critical', 'press')
-  form.set('product', 'paper')
-  form.set('material', 'pulp')
-  const change = plantAction('route', form)
-  assert.deepEqual(change.steps, ['press', 'cut'])
-  assert.deepEqual(change.critical, ['press'])
-  assert.throws(() => plantAction('inspect', form))
-  const input = { issuer, subject, organizationId: a, requestId, expectedRevision: 0, change }
-  const records = new Map<string, string>()
-  const storage = { getItem: (k: string) => records.get(k) ?? null, setItem: (k: string, v: string) => records.set(k, v), removeItem: (k: string) => records.delete(k) }
-  const saved = pendingPlant(data, storage)
-  saved.save(input)
-  assert.equal(pendingPlant({ ...data, organizationId: b }, storage).read(), undefined)
-  assert.throws(() => saved.save({ ...input, requestId: b }))
-  const receipt = { input, revision: 1, at: 10 }
-  const view = { issuer, subject, organizationId: a, notices: [], facilities: { cards: [], incidents: [] }, balances: [], stock: { units: [], waybills: [] }, production: { routes: [], batches: [], substitutions: [], stops: [] }, history: [receipt], revision: 1 }
-  await assert.rejects(operations(data, signal, input, async () => { throw new Error('offline') }))
-  for (const wrong of [{ ...view, organizationId: b }, { ...view, subject: b }, { ...view, history: [] }]) {
-    await assert.rejects(operations(data, signal, undefined, async () => Response.json(wrong)))
-  }
-  assert.deepEqual(await operations(data, signal, saved.read(), async (url, init) => {
-    assert.equal(url, '/api/v1/companies/' + a + '/operations')
-    return Response.json(init?.method === 'POST' ? receipt : view)
-  }), view)
-  saved.clear(input)
-  assert.equal(saved.read(), undefined)
-})
 
 const issuer = 'https://id.example'
 const subject = '1fc763a7-fb00-4856-80e5-6cc0701b98f3'
@@ -339,7 +304,7 @@ test('Guild lookup, sync and action checks reject cross-tenant or stale evidence
 
 const launchInput = { issuer, subject, requestId, period: 202701, budgetRevision: 3, blueprintVersion: 2 }
 const frozen = { organizationId: a, input: launchInput, workspaceName: 'Northwind', externalId: 'orbit-' + a + '-' + requestId,
-  keyPrefix: 'ORBD695B67', workspaceId: null, sent: false, revision: 1, state: 'draft', firstTask: null,
+  keyPrefix: 'ORBD695B67', workspaceId: null, sent: false, revision: 1, state: 'draft',
   steps: [{ stage: 'frozen', state: 'draft', at: 1780000000 }], instances: [],
   plan: { namespace: 'fixed', resources: [{ key: 'review', label: 'Review', initial: 'waiting', transitions: ['run'] }],
     currency: 'USD', companyLimit: 9000, available: 7000 } }
@@ -380,6 +345,26 @@ test('launch reads the same fixed plan after a lost confirmation without sending
   await assert.rejects(launch({ ...data, subject: b }, signal, 'cancel', launchInput), /account_changed/)
 })
 
+test('team chart separates roster membership from intake eligibility and general collaboration', () => {
+  const context = {issuer:'issuer',subject:'reader',organizationId:'org',version:7}
+  const chart = {...context,active:{nodes:[{id:'unit',label:'Lab'}],edges:[
+    {source:'check',target:'unit',kind:'approve'},{source:'plan',target:'unit',kind:'write'},
+    {source:'other',target:'unit',kind:'support'}]}}
+  const ticket = {departmentId:'dept',workspaceId:'workspace',chartVersion:7}
+  const leader = {id:'agt_1',type:'agent'}
+  const members = [{id:'agt_2',type:'agent'}]
+  const record = {...context,...ticket,mappedVersion:7,node:'unit',state:'matched',ready:true,differences:[],
+    name:'Lab',leader,members,routing:'open',mapping:{leaderRelation:'approve',memberRelation:'write',routing:'open',
+      parties:[{node:'check',id:'agt_1'},{node:'plan',id:'agt_2'}]}}
+  const read = (changes={}) => departmentRoster(chart as any,ticket,'unit',{...record,...changes} as any)
+  const expected = new Map([['check','approve'],['plan','write']])
+  assert.deepEqual(read(),expected)
+  assert.deepEqual(read({members:[leader,...members]}),expected)
+  assert.deepEqual(read({state:'diverged',ready:false,differences:['eligibility']}),expected)
+  for (const patch of [{subject:'other'},{state:'pending'},{differences:['chart']},{members:[]},{members:[...members,...members]},
+    {state:'diverged',ready:false,differences:['eligibility','revision']},{mappedVersion:6},{routing:'leader'}]) assert.equal(read(patch),null)
+})
+
 test('a department update fixes the publication, roster, actor and Guild revision', async () => {
   const workspace = employee.workspaceId
   const mapping = { leaderRelation: 'lead', memberRelation: 'staff', routing: 'open',
@@ -408,9 +393,10 @@ test('a department update fixes the publication, roster, actor and Guild revisio
 
 test('staff decisions use a fixed workspace, request, revision and exact scope', async () => {
   const ws = employee.workspaceId
+  const cmd = { requestId, expectedRevision: 0, change: { kind: 'resize', position: 'review', seats: 2 } } as const
   const snapshot = { issuer, subject, organizationId: a, workspaceId: ws, revision: 1, appointments: [],
-    positions: [], trials: [], performance: { results: [], training: [], incentives: [] }, duty: { zone: null, cases: [], slots: [], suspended: [], departed: [] }, history: [{ receipt: { requestId, revision: 1 } }] }
-  const cmd = { requestId, expectedRevision: 0, change: { kind: 'resize', position: 'review', seats: 2 } }
+    positions: [], trials: [], duty: { zone: null, cases: [], slots: [], suspended: [], departed: [] },
+    history: [{ input: {...cmd, issuer, subject}, receipt: { requestId, revision: 1 } }] }
   const root = '/api/v1/companies/' + a + '/workspaces/' + ws + '/staffing'
   let writes = 0
   const result = await staffing(data, ws, signal, cmd, async (url, init) => {
@@ -424,22 +410,20 @@ test('staff decisions use a fixed workspace, request, revision and exact scope',
   })
   assert.equal(writes, 1)
   assert.deepEqual(result, snapshot)
-  for (const bad of [{ workspaceId: b }, { organizationId: b }, { subject: b }, { duty: null }, { performance: {} }, { history: [] }]) {
+  for (const bad of [{ workspaceId: b }, { organizationId: b }, { subject: b }, { duty: null }, { positions: [{job:{}}] }, { history: [] }]) {
     await assert.rejects(staffing(data, ws, signal, cmd, async (_, init) =>
       Response.json(init.method === 'PUT' ? snapshot.history[0].receipt : { ...snapshot, ...bad })), /staffing_unconfirmed/)
   }
   const select = { position: 'role+one', scope: 'edit&read' }
-  const route = { ...snapshot, ...select, handler: null, agents: [employee.agentId], state: 'ready' }
+  const route = { ...snapshot, ...select, agents: [employee.agentId], state: 'ready' }
   await staffingRoute(data, ws, signal, select, async url => {
     assert.equal(url, root + '/route?position=role%2Bone&scope=edit%26read')
     return Response.json(route)
   })
   await assert.rejects(staffingRoute(data, ws, signal, select, async () => Response.json({ ...route, scope: 'other' })), /staffing_unconfirmed/)
   const waiting = { ...route, agents: [], state: 'waiting' }
-  await assert.rejects(staffingRoute(data, ws, signal, select, async () => Response.json(waiting)), /staffing_unconfirmed/)
-  await staffingRoute(data, ws, signal, select, async () => Response.json({ ...waiting, handler: 'organizationAdmin' }))
-  assert.deepEqual(parseSamples('19 + 23, 10 + 3'), [{ left: 19, right: 23 }, { left: 10, right: 3 }])
-  assert.throws(() => parseSamples('2 + 3, fetch()'))
+  await staffingRoute(data, ws, signal, select, async () => Response.json(waiting))
+  await assert.rejects(staffingRoute(data, ws, signal, select, async () => Response.json({ ...waiting, state: 'ready' })), /staffing_unconfirmed/)
   assert.deepEqual(parsePairs('review@1'), [['review', '1']])
   assert.throws(() => parsePairs('review@'))
 })
@@ -489,19 +473,18 @@ test('handover checks never accept a different case, stale roster or missing ext
   }
   assert.deepEqual(inventory('asset one\nwork ID 2'), [{ category: 'asset', reference: 'one' }, { category: 'work', reference: 'ID 2' }])
   assert.throws(() => inventory('asset'))
-  assert.throws(() => inventory('unknown name'))
+  assert.deepEqual(inventory('drawing name'), [{category:'drawing',reference:'name'}])
 })
 
-test('manual samples preserve duplicates and unknowns for the server decision and do not change wall times', () => {
-  const one = 'work-20 | 2027-01-01T00:00:00Z | 0 | 1 | ? | 0 | ? | result-17'
-  const sample = { work: 'work-20', at: 1798761600, rework: false, onTime: true, accepted: null, safe: false, costMinor: null, evidence: 'result-17' }
-  assert.deepEqual(readSamples(one + '\n' + one), [sample, sample])
-  assert.deepEqual(readSamples(sampleText([sample])), [sample])
-  assert.deepEqual(readSamples('  '), [])
-  assert.match(sampleText([{ ...sample, at: Number.MAX_VALUE }]), /invalid UTC/)
-  for (const bad of ['a | b', one.replace('00Z','00'), one.replace(' | 1 |',' | 2 |'), one.replace('? | result-', '2.5 | result-')]) {
-    assert.throws(() => readSamples(bad))
-  }
+test('only independent reviewed results may be displayed as staffing decisions', async()=>{
+  const read=(result:Record<string,unknown>)=>staffing(data,employee.workspaceId,signal,undefined,async()=>Response.json({
+    ...data,workspaceId:employee.workspaceId,revision:2,history:[],appointments:[],positions:[],
+    duty:{cases:[],slots:[],suspended:[],departed:[]},trials:[result]
+  }))
+  const row={authorized:false,agentId:'candidate',assessor:'reader',reviewer:'checker',evidence:'artifact'}
+  assert.equal((await read(row)).trials[0].authorized,false)
+  for(const changed of [{score:1},{...row,reviewer:'reader'},{...row,assessor:'candidate'},{...row,evidence:''}])
+    await assert.rejects(read(changed),/staffing_unconfirmed/)
 })
 
 test('only a scoped and independently approved submission history can be displayed', async () => {
@@ -525,7 +508,7 @@ test('only a scoped and independently approved submission history can be display
 })
 
 test('memory sends no search text in URLs and rejects stale or mismatched employee contexts', async () => {
-  const access = { appointment: requestId, profileVersion: 1, project: null, customer: null }
+  const access = { appointment: requestId, profileVersion: 1, project: null }
   const target = { ...employee, access }
   const root = '/api/v1/companies/' + a + '/workspaces/' + employee.workspaceId + '/agents/' + employee.agentId + '/memory'
   const result = { ...target, revision: 3, validUntil: 253402300799, facts: [], excluded: 0, audit: [], privateSession: 'unavailable' }
@@ -556,7 +539,7 @@ test('memory sends no search text in URLs and rejects stale or mismatched employ
 })
 
 test('memory export recovers only an exact receipt and surfaces concurrent revisions', async () => {
-  const access = { appointment: b, profileVersion: 1, project: null, customer: null }
+  const access = { appointment: b, profileVersion: 1, project: null }
   const target = { ...employee, access }
   const input = { expectedRevision: 3, requestId, change: { kind: 'export' } }
   const receipt = { requestId, subject, at: 1800000000, revision: 4, operation: 'export', profileVersion: 1, fact: null }
@@ -573,32 +556,28 @@ test('memory export recovers only an exact receipt and surfaces concurrent revis
     Response.json({ error: 'memory_conflict' }, { status: 409 })), /memory_conflict/)
 })
 
-test('the test channel carries receipt references only and never accepts a different scope or simulated count', async () => {
-  const evidence = { issuer, subject, organizationId: a, key: 'flow-abc-1', workspaceId: 'workspace', ticket: 'work',
-    approval: 'review', resultDigest: 'hash', submissions: [], runsOfUnknownCost: 1 }
-  const target = { ticket: 'work', approval: 'review', resultDigest: 'hash', period: 202701, serviceId: requestId }
-  const done = { issuer, subject, organizationId: a, key: evidence.key, simulation: true, target, count: 1, postedAt: 123456 }
-  const cmd = { action: 'deliver' as const, serviceId: requestId, period: 202701 }
-  const receipt = await testChannel(evidence, signal, cmd, async (url, init) => {
-    assert.equal(url, '/api/v1/companies/' + a + '/dispatches/flow-abc-1/test-channel')
-    assert.equal(init.method, 'PUT')
-    assert.deepEqual(JSON.parse(init.body), { issuer, subject, action: 'deliver', target })
-    return Response.json(done)
-  })
-  assert.deepEqual(receipt, done)
-  for (const mismatch of [{ subject: b }, { organizationId: b }, { key: 'other' }, { simulation: false },
-    { count: 2 }, { count: 0, postedAt: null }, { postedAt: null }, { target: { ...target, serviceId: b } },
-    { target: { ...target, resultDigest: 'other' } }, { target: { ...target, approval: 'other' } }]) {
-    await assert.rejects(testChannel(evidence, signal, cmd, async () => Response.json({ ...done, ...mismatch })), /dispatch_unconfirmed/)
+test('an old channel receipt is never accepted as independently verified work', async () => {
+  const row = {workspaceId:employee.workspaceId,key:'flow-1',chartVersion:1,run:'flow',observedAt:1,
+    ticket:'ticket',approval:'review',resultDigest:'digest',status:'completed',runs:['a'],movements:[],
+    departmentId:'team',revision:1,receipt:null}
+  const old = {...data,...row,externalConfirmed:true,simulatedCount:1,receipt:{revision:1,version:1,instance:'old'}}
+  await assert.rejects(readDelivery(data,row,signal,async (path,init)=>{
+    assert.equal(init?.method,'GET')
+    assert.equal(path,'/api/v1/companies/'+a+'/dispatches/flow-1/delivery')
+    return Response.json(old)
+  }),/dispatch_unconfirmed/)
+})
+
+test('unreported usage and observed zero are distinct in each locale',()=>{
+  for(const t of [zhCompanies,enCompanies]) {
+    assert.ok(t.dispatchUnknownCost && t.dispatchUnconfirmedTokens)
+    for (const spendMicros of [null, -1, 1.5, Number.MAX_SAFE_INTEGER+1])
+      assert.equal(submissionCost({spendSource:'holder',spendMicros},t),t.dispatchUnknownCost)
+    assert.equal(submissionCost({spendSource:'unknown',spendMicros:0},t),t.dispatchUnknownCost)
+    assert.equal(submissionCost({spendSource:'reporter',spendMicros:0},t),'reporter · 0')
+    assert.equal(submissionTokens({inputTokens:0,outputTokens:0},t),t.dispatchUnconfirmedTokens+' · 0 / 0')
+    assert.equal(submissionTokens({inputTokens:10,outputTokens:null},t),'10 / —')
   }
-  await assert.rejects(testChannel(evidence, signal, { ...cmd, period: 202713 }), /invalid_dispatch/)
-  await assert.rejects(testChannel(evidence, signal, cmd, async () =>
-    Response.json({ error: 'test_channel_denied' }, { status: 403 })), /test_channel_denied/)
-  await testChannel(evidence, signal, undefined, async (_, init) => {
-    assert.equal(init.method, 'GET')
-    assert.equal(init.body, undefined)
-    return Response.json({ ...done, postedAt: null, count: 0 })
-  })
 })
 
 test('backend registration stays scoped and an unconfirmed move does not render as success', async () => {
@@ -697,145 +676,77 @@ test('offline Ornn comparison binds bytes, exact pins and unresolved permissions
     Response.json({error:'skill_integrity'},{status:422})),/skill_integrity/)
 })
 
-test('capacity binds forecast, edition, period, available quantity, actor and exact replay', async () => {
-  const through = '2027-01-07'
-  const basis = { year: 2027, planVersion: 5, edition: 4, baseline: 5, currency: 'USD', demand: 120 }
-  const input = { issuer, subject, organizationId: a, requestId, expectedRevision: 0, planVersion: 5, edition: 4, staffingRevision: null,
-    publish: true, schedule: { resource: 'press', stock: 20, unit: 'cases', source: 'v1', reason: 'baseline', start: '2027-01-01',
-      freezeUntil: through, service: null, periods: [{ through, forecast: 120, wip: 0, material: 80, late: 0, equipment: 70, outage: 0 }], orders: [] } }
-  const records = new Map<string, string>()
-  const storage = { getItem: (k: string) => records.get(k) ?? null, setItem: (k: string, v: string) => records.set(k, v), removeItem: (k: string) => records.delete(k) }
-  const recover = () => capacityRecovery(data, 2027, storage)
-  recover().save(input)
-  assert.deepEqual(recover().read(), input)
-  assert.equal(capacityRecovery({ ...data, organizationId: b }, 2027, storage).read(), undefined)
-  assert.equal(capacityRecovery(data, 2028, storage).read(), undefined)
-  assert.throws(() => recover().save({ ...input, requestId: a }))
-  recover().clear({ ...input, requestId: b })
-  assert.deepEqual(recover().read(), input)
-  recover().clear(input)
-  assert.equal(recover().read(), undefined)
-  const row = { through, opening: 20, wip: 0, capacity: 70, demand: 120, gap: 30, promised: 0, forecastCover: 90 }
-  const receipt = { basis, input, revision: 1, balances: [row], commitments: [], affected: [], frozen: false }
-  const view = { issuer, subject, organizationId: a, basis, revision: 1, history: [receipt] }
-  const request: typeof fetch = async (url, init) => {
-    assert.equal(url, '/api/v1/companies/' + a + '/capacity/2027')
-    assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'), subject)
-    if (init?.method === 'GET') return Response.json(view)
-    assert.equal(init?.method, 'POST')
-    assert.deepEqual(JSON.parse(String(init?.body)), input)
+test('retrying the original staffing command after response loss retains every identity and scope',async()=>{
+  const { workspaceId } = employee
+  const cmd={requestId,expectedRevision:6,change:{kind:'trial',position:'role',agentId:employee.agentId,
+    validUntil:1999999999,evidence:'result'}} as const
+  const input={...cmd,issuer,subject}
+  const receipt={requestId,revision:7,at:1798761600}
+  const observed={...data,workspaceId,revision:7,history:[{input,receipt}],
+    duty:{cases:[],slots:[],suspended:[],departed:[]},appointments:[],positions:[],trials:[]}
+  const sent:string[]=[]
+  const request:typeof fetch=async(path,init)=>{
+    assert.equal(path,'/api/v1/companies/'+a+'/workspaces/'+workspaceId+'/staffing')
+    if(init?.method==='GET') return Response.json(observed)
+    sent.push(String(init?.body))
+    assert.deepEqual(JSON.parse(sent.at(-1)!),input)
+    if(sent.length===1) throw Error('lost')
     return Response.json(receipt)
   }
-  assert.deepEqual(await scheduleCapacity(data, 2027, signal, input, request), receipt)
-  assert.deepEqual(await readCapacity(data, 2027, signal, request), view)
-  for (const wrong of [{ issuer: b }, { subject: b }, { organizationId: b }, { requestId: b }, { edition: 2 }]) {
-    await assert.rejects(scheduleCapacity(data, 2027, signal, input, async () => Response.json({ ...receipt, input: { ...input, ...wrong } })))
+  await assert.rejects(staffing(data,workspaceId,signal,cmd,request),/lost/)
+  assert.deepEqual(await staffing(data,workspaceId,signal,cmd,request),observed)
+  assert.deepEqual(sent,[sent[0],sent[0]])
+  for(const change of [{...cmd.change,answers:['002','001','0']},{...cmd.change,evidence:'elsewhere'},
+    {...cmd.change,agentId:b},{...cmd.change,score:1}]) {
+    const stale={...observed,history:[{input:{...input,change},receipt}]}
+    await assert.rejects(staffing(data,workspaceId,signal,cmd,async(_,init)=>
+      Response.json(init?.method==='PUT'?receipt:stale)),/staffing_unconfirmed/)
   }
-  for (const bad of [{ ...view, revision: 0 }, { ...view, organizationId: b }, { ...view, basis: { ...basis, year: 2028 } },
-    { ...view, history: [{ ...receipt, balances: [{ ...row, gap: 0, forecastCover: 120 }] }] }]) {
-    await assert.rejects(readCapacity(data, 2027, signal, async () => Response.json(bad)))
-  }
-  const abort = new AbortController()
-  await assert.rejects(readCapacity(data, 2027, abort.signal, async () => { abort.abort(); return Response.json(view) }))
 })
 
-test('procurement preserves quote versions and never drops an uncertain command across remounts', async () => {
-  const suppliers = ['a', 'b'].map((id, index) => ({ revision: index + 1, profile: { id, qualification: 'file', until: 2100000000, payee: 'reference', related: false } }))
-  const book = { issuer, subject, organizationId: a, revision: 0, history: [], orders: [], suppliers }
-  const dataSet = new FormData()
-  for (let i = 0; i < 2; i++) {
-    dataSet.append('version', String(i + 1))
-    dataSet.set('unit' + i, String(i + 4))
-    dataSet.set('freight' + i, '1')
-    dataSet.set('until' + i, '2028-01-01T00:00')
-    dataSet.set('quote' + i, 'q' + i)
-  }
-  for (const [k, v] of Object.entries({ id: 'press', item: 'paper', period: '202701', quantity: '100', project: 'sample', department: 'plant', currency: 'USD' })) dataSet.set(k, v)
-  const change = bidRequest(dataSet, book)
-  assert.ok(change.kind === 'request')
-  assert.deepEqual(change.need.quotes.map(q => [q.version, q.supplier, q.unitMinor + q.freightMinor]), [[1, 'a', 5], [2, 'b', 6]])
-  dataSet.append('version', '1')
-  assert.throws(() => bidRequest(dataSet, book))
-  const input = { issuer, subject, organizationId: a, requestId, expectedRevision: 0, change }
-  const records = new Map<string, string>()
-  const storage = { getItem: (k: string) => records.get(k) ?? null, setItem: (k: string, v: string) => records.set(k, v), removeItem: (k: string) => records.delete(k) }
-  const restore = () => pendingPurchase(data, storage)
-  restore().save(input)
-  assert.equal(pendingPurchase({ ...data, subject: b }, storage).read(), undefined)
-  assert.throws(() => restore().save({ ...input, requestId: b }))
-  const receipt = { input, revision: 1, heldMinor: 0, payableMinor: 0 }
-  const confirmed = { ...book, revision: 1, history: [receipt] }
-  const get = (response: unknown): typeof fetch => async (url, init) => {
-    assert.equal(url, '/api/v1/companies/' + a + '/procurement')
-    if (init?.method === 'POST') {
-      assert.deepEqual(JSON.parse(String(init.body)), input)
-      return Response.json(receipt)
-    }
-    return Response.json(response)
-  }
-  for (const wrong of [book, { ...confirmed, organizationId: b }, { ...confirmed, subject: b },
-    { ...confirmed, history: [{ ...receipt, input: { ...input, requestId: a } }] }]) {
-    await assert.rejects(procurement(data, signal, restore().read(), get(wrong)))
-  }
-  await assert.rejects(procurement(data, signal, input, async () => Response.json({}, { status: 403 })), PurchaseRejected)
-  assert.deepEqual(await procurement(data, signal, restore().read(), get(confirmed)), confirmed)
-  restore().clear(input)
-  assert.equal(restore().read(), undefined)
+test('organization map preserves identity, multiple parents, cycles and isolated employees', () => {
+  const structure = { nodes: ['studio','one','two','shared','idle','x','y'].map(id => ({id})),
+    edges: [['studio','one'],['studio','two'],['one','shared'],['two','shared'],['x','y'],['y','x']]
+      .map(([source,target]) => ({source,target})) }
+  const levels = chartLevels(structure)
+  assert.deepEqual(levels, [['studio','idle'],['one','two'],['shared'],['x'],['y']])
+  assert.equal(new Set(levels.flat()).size, structure.nodes.length)
+  assert.deepEqual(chartLevels({nodes:[],edges:[]}), [])
 })
 
-test('inventory keeps each serial and the original waybill and distinguishes zero counts', () => {
-  const form = new FormData()
-  form.set('serials', '001，002')
-  form.set('until', '2031-01-01T00:00')
-  assert.deepEqual(plantAction('intake', form).serials, ['001', '002'])
-  form.set('observed', '0')
-  assert.equal(plantAction('count', form).observed, 0)
-  for (const [k,v] of Object.entries({ waybill: 'W1', serial: '001', order: 'O1', record: 'proof' })) form.set(k,v)
-  assert.deepEqual(plantAction('trace', form), { kind: 'trace', waybill: 'W1', serial: '001', order: 'O1', record: 'proof' })
-})
-
-test('facility bookings use UTC and personal retest defaults to failed', () => {
-  const form = new FormData()
-  form.set('start', '2030-01-01T00:00')
-  form.set('end', '2030-01-01T01:00')
-  form.set('asset', 'original')
-  form.set('credential', 'certificate')
-  const slot = plantAction('book', form)
-  assert.equal(slot.start, Date.UTC(2030, 0, 1) / 1000)
-  assert.equal(slot.end, Date.UTC(2030, 0, 1, 1) / 1000)
-  assert.equal(plantAction('checkAsset', form).passed, false)
-  form.set('passed', 'on')
-  assert.equal(plantAction('checkAsset', form).passed, true)
-})
-
-test('order reconciliation pins the exercise, serial balances, currency, posted cash and source revision', async () => {
-  const form = new FormData()
-  for (const [k, v] of Object.entries({ instance: 'order1', purchase: 'bill', schedule: '7', batch: 'B', lot: 'received', quantity: '2', record: 'r' })) form.set(k, v)
-  const input = plantAction('startLot', form)
-  assert.equal(input.schedule, 7)
-  assert.equal(input.quantity, 2)
-  const terms = { instance: 'order1', product: 'press', unitMinor: 30, totalMinor: 120, currency: 'USD' }
-  const plan = { resource: 'press', requested: 4, allocated: 4, productionLimit: 2, currency: 'USD' }
-  const lot = { quantity: 2, lot: 'received', batch: 'B', accepted: 2, rework: 0, scrap: 0, uninspected: 0, stocked: 2,
-    returned: 0, recalled: false, isolated: 0, outstandingRecall: 0, waybills: ['2'], replacements: {}, delivered: 1, costMinor: 24 }
-  const posting = { instance: 'order1', currency: 'USD', net: 120, recognized: 30, receivable: 100, cash: 20, remaining: 90, tax: 0, returned: 0, badDebt: 0 }
-  const result = { issuer, subject, organizationId: a, exercise: true, externalConfirmed: false, revision: 8,
-    supplierReturned: 0, rawLots: [{ lot: 'received', accepted: 4, issued: 2, remaining: 2 }],
-    terms, plan, issued: 2, rawReceived: 4, rawRemaining: 2, heldMinor: 1000, matched: 4, payableMinor: 40, costMinor: 24,
-    delivered: 1, open: 3, deliveryValueMinor: 30, marginMinor: 6, lots: [lot], posting, recognizedDeltaMinor: 0 }
-  const read = (v: unknown) => fulfillment(data, 'order1', 8, signal, async (path, init) => {
-    assert.equal(path, '/api/v1/companies/' + a + '/operations/fulfillment/order1')
-    assert.equal(init?.method, 'GET')
-    assert.equal(new Headers(init?.headers).get('X-Orbit-Subject'), subject)
-    return Response.json(v)
-  })
-  for (const wrong of [{ subject: b }, { issuer: 'other' }, { organizationId: b }, { revision: 9 },
-    { externalConfirmed: true }, { exercise: false }, { terms: { ...terms, instance: 'different' } },
-    { rawLots: [] }, { supplierReturned: 1 }, { plan: { ...plan, productionLimit: 5 } }, { rawRemaining: 3 }, { delivered: 0 }, { marginMinor: 7 }, { lots: [{ ...lot, recalled: true }] },
-    { posting: { ...posting, cash: 80 } }, { posting: { ...posting, currency: 'EUR' } }, { posting: null }]) {
-    await assert.rejects(read({ ...result, ...wrong }), /unconfirmed/)
+test('staffing confirms the exact decision and receipt even after other decisions arrive', async () => {
+  const { workspaceId } = employee
+  const cmd = { requestId, expectedRevision: 5, change: { kind: 'resize', position: 'review', seats: 2 } } as const
+  const input = { ...cmd, issuer, subject }
+  const receipt = { requestId, revision: 6, at: 1798761600, score: null, guildRevision: null }
+  const record = { input, receipt }
+  const snapshot = { issuer, subject, organizationId: a, workspaceId, revision: 7,
+    positions: [], trials: [], appointments: [], history: [record],
+    duty: { zone: null, slots: [], cases: [], suspended: [], departed: [] } }
+  const read = (body: object) => staffing(data, workspaceId, signal, cmd, async (_, init) =>
+    Response.json(init?.method === 'PUT' ? receipt : body))
+  assert.deepEqual(await read(snapshot), snapshot)
+  await assert.rejects(read({ ...snapshot, revision: 5 }), /staffing_unconfirmed/)
+  for (const history of [[{ receipt }], [record, record], [{ ...record, input: { ...input, subject: b } }],
+    [{ ...record, input: { ...input, change: { ...cmd.change, seats: 3 } } }],
+    [{ ...record, receipt: { ...receipt, score: 1 } }]]) {
+    await assert.rejects(read({ ...snapshot, history }), /staffing_unconfirmed/)
   }
-  assert.deepEqual(await read(result), result)
-  const pending = { ...result, posting: null, recognizedDeltaMinor: null }
-  assert.deepEqual(await read(pending), pending)
+})
+
+test('delivery separates every submitter from all reviewers and pins each revision to its claim', async () => {
+  const row = { workspaceId: employee.workspaceId, key: 'flow-abc-1', chartVersion: 3, run: 'flow', observedAt: 70,
+    ticket: 'ticket', approval: 'review2', resultDigest: 'digest', status: 'completed', runs: ['a','abandoned','b'],
+    movements: [], departmentId: 'shared', revision: 8, receipt: null }
+  const first = { run: 'a', holder: 'first', reviewer: 'contact', fence: 1, review: 'review1',
+    verdict: 'request_changes', summary: 'Draft', feedback: 'Clarify' }
+  const last = { ...first, run: 'b', holder: 'last', review: 'review2', verdict: 'approve', fence: 3, summary: 'Final' }
+  const read = (submissions: object[]) => readDelivery(data, row, signal, async () =>
+    Response.json({ ...data, ...row, submissions, runsOfUnknownCost: 3 }))
+  assert.deepEqual((await read([first, last])).submissions, [first, last])
+  for (const bad of [[first, { ...last, reviewer: first.holder }], [{ ...first, reviewer: last.holder }, last],
+    [{ ...first, review: last.review }, last], [{ ...first, run: 'abandoned' }, last],
+    [first, { ...last, fence: 2 }], [first, { ...last, run: 'a' }]]) {
+    await assert.rejects(read(bad), /dispatch_unconfirmed/)
+  }
 })

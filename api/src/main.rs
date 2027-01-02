@@ -5,7 +5,6 @@ mod backend_policy;
 mod blueprint;
 mod budget;
 mod budget_policy;
-mod capacity_policy;
 mod catalog;
 mod chart_policy;
 mod companies;
@@ -20,12 +19,9 @@ mod identity;
 mod key_policy;
 mod launch_policy;
 mod memory_policy;
-mod operations_policy;
 mod pagination;
-mod performance_policy;
 mod permissions;
 mod presence;
-mod procurement_policy;
 mod profile_policy;
 mod replay;
 mod replay_bridge;
@@ -95,7 +91,6 @@ struct Application {
     browser: Option<auth::Browser>,
     org_base: url::Url,
     guild_origin: Option<url::Url>,
-    signatories: blueprint::Signatories,
     management: tokio::sync::OnceCell<nyxid_api::Client>,
     organization_id: Option<String>,
     actions: &'static [&'static permissions::Action],
@@ -105,7 +100,7 @@ struct Application {
     http: reqwest::Client,
 }
 impl Application {
-    // verus-boundary b1d69074ef7fce1281362256aa016b8d3df627d9c020ec47e31f6aa0806f2dc4 Reads environment and typed URLs, applies public_service to the configured issuer and organization_config to the origin and organization ID, and constructs the authenticated HTTP client, stores and actors.
+    // verus-boundary 41a94058c1b202deb4ff98b41a6c2067ad0916fead5a3403611390e56b5fa9ce Reads environment and typed URLs, applies public_service to the configured issuer and organization_config to the origin and organization ID, and constructs the authenticated HTTP client, stores and actors.
     async fn new(config: Value, env: &Settings) -> std::result::Result<App, Box<dyn Error>> {
         let mut config = catalog::AppConfig::parse(config, env)?;
         let agent_service = catalog::AgentService::from_settings(env)?;
@@ -172,7 +167,6 @@ impl Application {
             browser,
             org_base,
             guild_origin: guild::origin(env)?,
-            signatories: blueprint::Signatories::read(env)?,
             management: Default::default(),
             organization_id,
             actions: permissions::ACTIONS,
