@@ -219,6 +219,11 @@
 }
 .desk-business { grid-column:1/-1; padding:18px 20px; border:1px solid #dbd6f4; border-radius:12px; background:linear-gradient(110deg,#f4f2ff,#fbfbff 54%,#f1faf8); }
 .desk-business > header { margin-bottom:14px; }
+.desk-business h2 small { font-size:12px; font-weight:500; color:var(--muted); }
+.desk-prior,.desk-prior>div,.desk-prior>strong { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; }
+.desk-prior { border-top:1px solid #ded8f6; color:var(--muted); padding-top:12px; margin:10px 4px 0; font-size:12px; overflow-wrap:anywhere; }
+.desk-prior .bp-record-link { font-size:14px; }
+.desk-prior>strong { color:var(--fg); gap:6px; }
 .desk-business h2 svg { color:var(--accent); }
 .desk-business select { max-width:100%; padding:7px; border:1px solid var(--line); color:var(--fg); background:white; border-radius:7px; }
 .desk-business button:not(.primary-button) { padding:2px; background:none; border:0; color:var(--text-accent); font-size:13px; text-align:left; }

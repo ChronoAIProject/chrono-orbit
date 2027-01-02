@@ -16,6 +16,7 @@ import { Bot, Cpu, Blocks, KeyRound, History as HistoryIcon, GitCompareArrows, A
   ChevronsUpDown, Menu, X, Network, ChevronDown, ChevronRight, CircleCheck, CircleDashed, RotateCw, LayoutDashboard, ListChecks, FileText } from 'lucide-react'
 import { workFlows, workInputs, workRequest, studioViews, studioRecords, deliveryViews, studioRequest, changedPaths, formatField, traceOutcome, recordList, compareLists, linkedLists, approvedWork, citesInput, transitionBlockers, transitionTargets, unchangedRecord, timelinePoints, displayRate, comparedSource } from './client'
 import type { Change, Version, Workspace, StudioView, FlowRun, Field, ListRow } from './client'
+import { sameHandoff } from './client'
 
 type Props = {
   data: Workspace; subject: string; published?: Version; companyHref: string
@@ -1300,9 +1301,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
   for (const row of view?.rows ?? []) counts.set(row.state,(counts.get(row.state) ?? 0)+1)
   const selectedState = processing && counts.has(stateFilter) ? stateFilter : ''
   const rows = view?.rows.filter(row=>!selectedState || selectedState===row.state).reverse() ?? []
-  const historyEnabled = (library || jobs || page==='view') && !recordsUnavailable && !refreshing &&
-    company?.role==='admin' && company.subject===subject && queue?.subject===subject &&
-    queue.organizationId===company.organizationId && queue.issuer===company.issuer
+  const historyEnabled = !team && allowed && !refreshing && !!queue
   const documents = useMemo(()=>historyEnabled ? deliveryViews(data,subject,views) : views,
     [historyEnabled,data,subject,views])
   const roles = published?.definition.roles ?? []
@@ -1512,10 +1511,11 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     }) : [])
   }) : []
   const cited = new Set(citations.filter(c=>c.view===view).map(c=>c.id))
-  const outputs:OutputItem[] = (library || cited.size>0) && company?.role==='admin' && !recordsUnavailable && !refreshing ?
+  const showPrevious = home && historyEnabled && route && !route.some(step=>step.run)
+  const outputs:OutputItem[] = (library || cited.size>0 || showPrevious) && company?.role==='admin' && !recordsUnavailable && !refreshing ?
     choices.flatMap(run=>{
       const artifact = approvedWork(run)
-      if (!library && (!artifact || !cited.has(artifact.id))) return []
+      if (!library && !showPrevious && (!artifact || !cited.has(artifact.id))) return []
       const ticket = studioTicket(run,queue,company)
       if (!artifact || !ticket) return []
       const line = workPath(run,documents,subject)
@@ -1536,6 +1536,25 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       return [{id:artifact.id,run,view,input,excerpt,ticket,
         owner:actorName(run,'holder'),reviewer:actorName(run,'reviewer')}]
     }) : []
+  // A prior publication is never an active task. Require one continuous
+  // receipt-backed path, the original input and the same handoff at every step.
+  function previousRoute() {
+    if (!showPrevious || !route.length || route[0].spec.fromWorkflow) return
+    const available=new Map(outputs.map(o=>[o.run,o]))
+    const records=studioRecords(data,views).get(route[0].view)
+    for (const output of outputs) {
+      if (output.view.version>=route[0].view.version || output.run.version!==route.at(-1)?.workflow) continue
+      const line=workPath(output.run,documents,subject)
+      if (line.length!==route.length) continue
+      const items=line.flatMap(r=>available.get(r) ?? [])
+      if (items.length!==line.length || !items.every((item,i)=>
+        item.view.version===output.view.version && item.run.flow===route[i].spec.workflow &&
+        sameHandoff(route[i],item.run.version,item.input.view.actions))) continue
+      const source=records?.get(items[0].input.row.id)
+      if (source && unchangedRecord(data,source.instance,output.view.version)) return items
+    }
+  }
+  const prior=previousRoute()
   const types = new Map(outputs.map(o=>[o.view.object.key,o.view.object.label]))
   const citedBy = new Map<FlowRun,number>()
   for (const {input} of outputs) {
@@ -1721,7 +1740,7 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
     </section>}
     {route && <section className="desk-business" data-compact={team && !detailed || undefined}>
       <header>
-        <h2><Route size={18}/>{t.deskBusiness}</h2>
+        <h2><Route size={18}/>{t.deskBusiness} <small>v{route[0].view.version}</small></h2>
         {team && roster?.directory && <span className="desk-mission">{roster.directory.purpose}</span>}
         {routes.length>1 && <select aria-label={t.deskBusiness} value={routes.indexOf(route)} onChange={e=>chooseRoute(Number(e.target.value))}>
           {routes.map((p,i)=><option key={i} value={i}>{p.map(s=>s.spec.label).join(' → ')}</option>)}
@@ -1771,6 +1790,15 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         })}
       </div>
       {home && preview && <p className="desk-preview" dir="auto">{preview}</p>}
+      {prior && <nav className="desk-prior" aria-label={t.previousRoute}>
+        <strong><HistoryIcon size={15}/>{t.previousRoute} · v{prior[0].view.version}</strong>
+        {prior.map(item=><div key={item.id}>
+          <ArrowRight size={15}/>
+          {outputLink(item.id,item.view.object.label)}
+          <span>{t.deskOwner} · {item.owner}</span><span>{t.deskReview} · {item.reviewer}</span>
+          <button type="button" onClick={()=>locateJob(item.run)}>{t.deskOpen}<ChevronRight size={13}/></button>
+        </div>)}
+      </nav>}
       {route[0].run && (home || detailed) && <footer><Clock3 size={14}/>{t.deskRunNote}
         {route[0].run.trace[0] && <time>{new Date(route[0].run.trace[0].at*1000).toLocaleString()}</time>}
         {home && recordLink(route[0].view,route[0].run.work!.request.source,t.deskSource,true)}

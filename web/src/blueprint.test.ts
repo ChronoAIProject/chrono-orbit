@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { workInputs, workRequest, workFlows, softwareStep, supportAction, regulatedInput, salesAction, lifecycleInput, lifecycleMotion, incidentInput, qualityInput, privacyAction, integrityAction, marketAction, foundingTerms, blueprintClient, BlueprintError, changedPaths, portable, recordInput, sampleDefinition, workflowExample, workflowStart, sourceRevision, migrationPlan, planRequest, planScenario, assumptionSource } from './blueprint/client.ts'
 
 import type { Field, Pending, Version, Workspace } from './blueprint/client.ts'
+import { sameHandoff } from './blueprint/client.ts'
 import { resolveRoute } from './locale.ts'
 import { recordList, compareLists, linkedLists, studioViews, studioRecords, transitionBlockers, transitionTargets, deliveryViews, unchangedRecord, viewPresentation, timelinePoints, displayRate, comparedSource } from './blueprint/client.ts'
 
@@ -267,6 +268,21 @@ test('rechecking entry requires the last recorded transition and its still visib
   assert.deepEqual(run(),[gate])
   data.versions[0].definition.views[1].columns.pop()
   assert.equal(run(),null)
+})
+
+test('a past handoff must be the only exact match, including its role, workflow, columns and skill',()=>{
+  const step={label:'Decide',workflow:'decide',role:'group',view:'brief',output:'decision',
+    fields:['question','constraint'],skill:'review',skillVersion:'3'}
+  const current={spec:step,workflow:42}
+  const old=[{spec:structuredClone(step)}]
+  assert.equal(sameHandoff(current,42,old),true)
+  assert.equal(sameHandoff(current,43,old),false)
+  assert.equal(sameHandoff(current,42,[]),false)
+  assert.equal(sameHandoff(current,42,[...old,...old]),false)
+  for (const change of [{label:'Renamed'},{role:'other'},{skillVersion:'2'},{workflow:'other'},
+    {fromWorkflow:'another'},{fields:['constraint','question']},{view:'later'},{output:'other'}]) {
+    assert.equal(sameHandoff(current,42,[{spec:{...step,...change}}]),false)
+  }
 })
 
 test('a completed migration keeps the exact source from the original publication, without granting a new action', () => {

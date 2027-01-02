@@ -789,6 +789,11 @@ export function linkedLists(records: ReturnType<typeof studioRecords>, target: S
     })))
 }
 
+export function sameHandoff(current:{spec:Handoff;workflow?:number}, version:number, previous:{spec:Handoff}[]) {
+  const matches=previous.filter(p=>p.spec.workflow===current.spec.workflow)
+  return current.workflow===version && matches.length===1 && !changedPaths(current.spec,matches[0].spec).length
+}
+
 // A current link may accompany an older output only when every completed
 // migration preserved this verified record. Never substitute it for the original.
 export function unchangedRecord(data: Workspace, current: Instance | undefined, publication: number): boolean {
