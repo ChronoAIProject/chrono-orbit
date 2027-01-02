@@ -491,6 +491,35 @@ pub fn work_entry(
     manual && no_form && exits && !nested && available && role
 }
 
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (
+    !sends && !needs_facts && negative_exits && (!portable || !has_seats)
+)))]
+pub fn work_permission(
+    sends: bool,
+    needs_facts: bool,
+    negative_exits: bool,
+    portable: bool,
+    has_seats: bool,
+) -> bool {
+    !sends && !needs_facts && negative_exits && (!portable || !has_seats)
+}
+
+#[cfg_attr(verus_keep_ghost,verus_spec(ok=>ensures ok == (
+    if controls { guarded && covered } else { !previously_controlled }
+)))]
+pub fn work_authority(
+    controls: bool,
+    previously_controlled: bool,
+    guarded: bool,
+    covered: bool,
+) -> bool {
+    if controls {
+        guarded && covered
+    } else {
+        !previously_controlled
+    }
+}
+
 #[cfg_attr(verus_keep_ghost,verus_spec(ok => ensures ok == (
     bound && same_packet && same_result && approved && independent && fence > 0 && current
 )))]

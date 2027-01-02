@@ -483,6 +483,51 @@ pub(super) fn publication(versions: &[FlowVersion], version: i64) -> Outcome<&Fl
 }
 
 impl FlowBook {
+    // verus-boundary fd2a5c7d58c315f4a20bca69e87121f42eb53d06d8d4162e2bb958017463bc0a Project the pinned graph and prior attempts into accept_trigger. Bind any reviewed input before the interpreter records its first decision.
+    pub(super) fn start(
+        &self,
+        author: &str,
+        version: i64,
+        event: (Trigger, Option<u64>, String),
+        input: FlowInput,
+        work: Option<super::WorkBinding>,
+        now: u64,
+    ) -> Outcome<FlowRun> {
+        let (trigger, sequence, key) = event;
+        let graph = self.latest(version)?;
+        let prior = self
+            .runs
+            .iter()
+            .filter(|r| r.flow == graph.key && r.trigger == trigger);
+        let fresh = !prior.clone().any(|r| r.key == key);
+        let previous = prior.filter_map(|r| r.sequence).max().unwrap_or_default();
+        if !policy::accept_trigger(
+            trigger != Trigger::Daily && graph.triggers.contains(&trigger),
+            fresh,
+            trigger == Trigger::Manual,
+            sequence.is_some(),
+            sequence.unwrap_or_default(),
+            previous,
+        ) {
+            return Err(Failure::Conflict("trigger_conflict"));
+        }
+        if !label(&key) {
+            return Err(Failure::Invalid(vec![issue("/key", "invalid_key")]));
+        }
+        let mut run = FlowRun::begin(
+            graph,
+            version,
+            author,
+            key,
+            (trigger, sequence),
+            input,
+            instance_id(),
+        )?;
+        run.work = work;
+        run.advance(&self.versions, now)?;
+        Ok(run)
+    }
+
     // verus-boundary 6bb31dd06c83c18d5dc859bd7b2672fa1f06a260c38b1a878bcf1d4623a40994 Looks up the most recent published graph with the same key for policy::current_publication.
     pub(super) fn latest(&self, version: i64) -> Outcome<&FlowGraph> {
         let g = &publication(&self.versions, version)?.graph;
@@ -497,7 +542,7 @@ impl FlowBook {
         }
         Ok(g)
     }
-    // verus-boundary 666c21cce56f24027f08d0893cbfd9f2a7c0cb6cd7b0b0eddefcba1bc1d84001 Decodes the action and extracts revision, input and sequence facts for policy::can_publish, policy::daily_allowed, policy::accept_trigger and the pinned interpreter.
+    // verus-boundary 168f79c790f478ee7596c1a5de50f6a721305c6d8a6bcf9beb088a3f23e217b3 Decodes the action and extracts revision, input and sequence facts for policy::can_publish, policy::daily_allowed, policy::accept_trigger and the pinned interpreter.
     pub(super) fn change(
         &mut self,
         author: &str,
@@ -614,36 +659,8 @@ impl FlowBook {
                 sequence,
                 input,
             } => {
-                let graph = self.latest(version)?;
-                let prior = self
-                    .runs
-                    .iter()
-                    .filter(|r| r.flow == graph.key && r.trigger == trigger);
-                let fresh = !prior.clone().any(|r| r.key == key);
-                let previous = prior.filter_map(|r| r.sequence).max().unwrap_or_default();
-                if !policy::accept_trigger(
-                    trigger != Trigger::Daily && graph.triggers.contains(&trigger),
-                    fresh,
-                    trigger == Trigger::Manual,
-                    sequence.is_some(),
-                    sequence.unwrap_or_default(),
-                    previous,
-                ) {
-                    return Err(Failure::Conflict("trigger_conflict"));
-                }
-                if !label(&key) {
-                    return Err(Failure::Invalid(vec![issue("/key", "invalid_key")]));
-                }
-                let mut run = FlowRun::begin(
-                    graph,
-                    version,
-                    author,
-                    key,
-                    (trigger, sequence),
-                    input,
-                    instance_id(),
-                )?;
-                run.advance(&self.versions, now)?;
+                let run =
+                    self.start(author, version, (trigger, sequence, key), input, None, now)?;
                 receipt.instance = Some(run.id.clone());
                 receipt.version = version;
                 self.runs.push(run);

@@ -269,10 +269,14 @@ impl Seat {
     }
 }
 
-// verus-boundary b2028140fca1ef92d38f9c748a81ccbcb8dd912bd354449c8bd32a7473a1c564 Serializes ordered immutable input for the ring SHA256 digest.
-pub(super) fn content_digest(input: &FlowInput) -> String {
+// verus-boundary 2f491845739fd42b4c8e53030d768deb8e57d239ff76ae9669b3cca818d82530 Serializes ordered immutable input for the ring SHA256 digest.
+fn content_digest(input: &FlowInput, work: Option<&super::WorkBinding>) -> String {
     use ring::digest::{digest, SHA256};
-    let bytes = serde_json::to_vec(input).expect("bounded flow input serializes");
+    let bytes = match work {
+        Some(w) => serde_json::to_vec(&(input, &w.request, w.source_revision)),
+        None => serde_json::to_vec(input),
+    }
+    .expect("bounded flow input serializes");
     digest(&SHA256, &bytes)
         .as_ref()
         .iter()
@@ -347,7 +351,7 @@ impl DecisionRecord {
 }
 
 impl FlowRun {
-    // verus-boundary ebb5bfc2d2ac4c7304028f097c774c75e04e51866fcaf3d8226744d3cdb19fcb Projects the run and each recorded approval into policy::executable_decision.
+    // verus-boundary 4b8bde687f73f7f9e2c4976a6bcd340fc0cc87a6965e9decd9bec4d2248054a0 Projects the run and each recorded approval into policy::executable_decision.
     pub(super) fn permitted(&self, versions: &[FlowVersion], now: u64) -> bool {
         self.decisions.iter().all(|d| {
             let b = &d.binding;
@@ -356,7 +360,7 @@ impl FlowRun {
                 d.current_rights(versions, now),
                 b.subject == self.author && b.run == self.id,
                 b.object == self.key,
-                b.digest == content_digest(&self.input),
+                b.digest == content_digest(&self.input, self.work.as_ref()),
                 b.amount_minor == self.input.amount_minor,
             )
         })
@@ -399,7 +403,7 @@ impl FlowRun {
         Ok(())
     }
 
-    // verus-boundary 5cf4217fdf17f42345e6e2febada2bb6b5911812d15358b97a3a7b8308652d67 Encodes matched row, clock and seat count for policy::decision_path and records its outcome and binding.
+    // verus-boundary d970fc63c57f1e9da88baa90774453815df099b1f629f7c7bcb0c55738b3d8b7 Encodes matched row, clock and seat count for policy::decision_path and records its outcome and binding.
     pub(super) fn new_decision(
         &mut self,
         table: &DecisionTable,
@@ -413,7 +417,7 @@ impl FlowRun {
             subject: self.author.clone(),
             object: self.key.clone(),
             action: table.action.clone(),
-            digest: content_digest(&self.input),
+            digest: content_digest(&self.input, self.work.as_ref()),
             amount_minor: self.input.amount_minor,
             deadline,
             version: self.current().version,
@@ -471,7 +475,7 @@ impl FlowRun {
         status
     }
 
-    // verus-boundary a774c0de03ca25dc54ad44b2b5a19bf565083f13dbb91469d597ee91040d693d Maps identity and slot facts to policy::answer_once and records the outcome of policy::decision_tally.
+    // verus-boundary ac4a7cf7330acfb7dcdf370bbe3cb8852dcf61f8fb9653768665d0c30f5a65ab Maps identity and slot facts to policy::answer_once and records the outcome of policy::decision_tally.
     pub(super) fn answer(
         &mut self,
         versions: &[FlowVersion],
@@ -516,7 +520,7 @@ impl FlowRun {
             record.answers.len(),
             slot,
             permitted,
-            record.binding.digest == content_digest(&self.input),
+            record.binding.digest == content_digest(&self.input, self.work.as_ref()),
         ) {
             return Err(invalid());
         }

@@ -1526,3 +1526,151 @@ async fn unknown_documents_cannot_run_or_be_overwritten() {
     }
     db.db.drop().await.unwrap();
 }
+
+fn authorization_before_task(g: &mut Value, rule: Value) {
+    let mut start = decision_tests::table_graph(json!([rule]))["nodes"][0].clone();
+    start["action"]["allow"] = g["entry"].clone();
+    for edge in ["deny", "evidence", "escalate", "expired", "timeout"] {
+        start["action"][edge] = json!("failure");
+    }
+    g["entry"] = start["key"].clone();
+    g["nodes"].as_array_mut().unwrap().push(start);
+}
+
+#[test]
+fn controlled_work_refuses_a_direct_entry_instead_of_stranding_a_run() {
+    let (mut w, change, _) = work_case(false);
+    w.governance = governance_tests::founded(controls_tests::matrix()).governance;
+    let before = serde_json::to_value(&w).unwrap();
+    let result = work_change(&mut w, change);
+    if let Ok(receipt) = &result {
+        let run = &w.workflows.runs[0];
+        println!(
+            "request accepted r{} decisions={} dispatch={} send_allowed={}",
+            receipt.revision,
+            run.decisions.len(),
+            run.dispatch(&w.workflows.versions, crate::identity::now())
+                .unwrap()
+                .is_some(),
+            w.send_allowed(run, crate::identity::now())
+        );
+    }
+    assert!(
+        matches!(result,Err(Failure::Invalid(ref problems)) if problems[0].code=="work_authorization_required"),
+        "{result:?}"
+    );
+    assert_eq!(serde_json::to_value(&w).unwrap(), before);
+}
+
+#[test]
+fn controlled_work_pins_authority_before_the_only_reviewed_delivery() {
+    use controls_tests::OWNER;
+    let approver = "80000000-0000-4000-8000-000000000006";
+    for money in [true, false] {
+        let (mut w, mut change, answer) = work_case(money);
+        w.governance = governance_tests::founded(controls_tests::matrix()).governance;
+        let mut graph = serde_json::to_value(&w.workflows.versions.last().unwrap().graph).unwrap();
+        authorization_before_task(&mut graph, decision_tests::row("limit", "permit"));
+        let version = publish(&mut w, graph, Some(5));
+        change["request"]["key"] = json!("order-1");
+        change["request"]["workflow"] = json!(version);
+        let receipt = w
+            .apply(
+                OWNER,
+                serde_json::from_value(json!({"change":change,"expectedRevision":w.revision}))
+                    .unwrap(),
+            )
+            .unwrap();
+        let at = crate::identity::now();
+        let run = &w.workflows.runs[0];
+        assert_eq!(run.decisions.len(), 1);
+        let d = &run.decisions[0].binding;
+        assert_eq!(
+            (&d.object, d.amount_minor, d.version),
+            (&run.key, 100, version)
+        );
+        assert!(run.permitted(&w.workflows.versions, at));
+        assert!(!w.send_allowed(run, at));
+        let act = |w: &mut Workspace, actor: &str, grant: &str, amount: u64| {
+            let mut action = controls_tests::process(grant, 1);
+            action["entries"][0]["amountMinor"] = json!(amount);
+            action["entries"][0]["run"] = json!(receipt.instance);
+            w.control(
+                actor,
+                "member",
+                ControlCommand {
+                    expected_revision: w.revision,
+                    edition: 4,
+                    need: DutyNeed {
+                        scope: "orders".into(),
+                        ..Default::default()
+                    },
+                    action: serde_json::from_value(action).unwrap(),
+                },
+                DutyFacts {
+                    chart: None,
+                    staffing: None,
+                    present: true,
+                },
+                at,
+            )
+        };
+        assert!(act(&mut w, OWNER, "maker", 99).is_err());
+        assert!(w.controls.cases.is_empty());
+        act(&mut w, OWNER, "maker", 100).unwrap();
+        assert!(!w.send_allowed(&w.workflows.runs[0], at));
+        assert!(act(&mut w, OWNER, "self", 100).is_err());
+        act(&mut w, approver, "boss", 100).unwrap();
+        let doc = mongodb::bson::serialize_to_document(&w).unwrap();
+        let mut w: Workspace = mongodb::bson::deserialize_from_document(doc).unwrap();
+        let run = &w.workflows.runs[0];
+        assert!(w.send_allowed(run, at) && run.permitted(&w.workflows.versions, at));
+        let job = w.scoped_dispatch(OWNER, run, at).unwrap().unwrap();
+        assert!(w.scoped_dispatch(approver, run, at).unwrap().is_none());
+        assert_eq!((job.values.len(), job.attempt), (1, 2));
+        assert!(!job.values["_work"].contains("forbidden-sentinel"));
+        let packet: Value = serde_json::from_str(&job.values["_work"]).unwrap();
+        assert_eq!(packet["budgetMinor"], 100);
+        assert_eq!(packet["tools"], json!([]));
+        let mut bad = run.clone();
+        bad.work.as_mut().unwrap().request.skill_version = "other".into();
+        assert!(!bad.permitted(&w.workflows.versions, at));
+        assert!(!run.permitted(&w.workflows.versions, run.decisions[0].binding.deadline));
+        let mut dropped = w.clone();
+        dropped
+            .governance
+            .editions
+            .push(dropped.governance.editions[0].clone());
+        let next = dropped.governance.editions.last_mut().unwrap();
+        next.version += 1;
+        next.effective_at = at;
+        next.charter.controls = None;
+        assert!(!dropped.send_allowed(run, at));
+        let mut revoked = w.clone();
+        apply(
+            &mut revoked,
+            OWNER,
+            json!({"kind":"revoke","run":run.id,"activation":1}),
+        )
+        .unwrap();
+        assert!(revoked
+            .record_guild(OWNER, true, observed_work(job.clone(), answer.clone()), at)
+            .is_err());
+        assert!(revoked.outputs.is_empty());
+        let id = run.id.clone();
+        w.record_guild(OWNER, true, observed_work(job.clone(), answer.clone()), at)
+            .unwrap();
+        assert!(w
+            .record_guild(OWNER, true, observed_work(job, answer), at)
+            .is_err());
+        assert_eq!(w.outputs.len(), 1);
+        assert!(w.workflows.runs[0]
+            .work
+            .as_ref()
+            .unwrap()
+            .artifact
+            .is_some());
+        assert!(apply(&mut w,OWNER,json!({"kind":"effect","request":{"kind":"prepare","key":"extra","owner":"actor","run":id}})).is_err());
+        assert!(w.workflows.effects.is_empty());
+    }
+}

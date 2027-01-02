@@ -159,7 +159,7 @@ impl EffectIntent {
 }
 
 impl FlowBook {
-    // verus-boundary b409f5458eac72347d3420f30cb258aeb652e634e241f57f13dd9a8fae0f41ab Indexes the run and operation and encodes policy::effect_intent, effect_replay, effect_claim and effect_compensate outcomes as persisted attempts.
+    // verus-boundary 4dc64536396519213107703886bf51ee54b1a658f5caab3553f20c9a1499f431 Indexes the run and operation and encodes policy::effect_intent, effect_replay, effect_claim and effect_compensate outcomes as persisted attempts.
     pub(super) fn effect_request(
         &mut self,
         author: &str,
@@ -204,7 +204,7 @@ impl FlowBook {
                         .binding
                         .clone();
                     if !policy::effect_intent(
-                        r.result == Some(true),
+                        r.result == Some(true) && r.work.is_none(),
                         binding.subject == author,
                         r.permitted(&self.versions, at),
                         !self.effects.iter().any(|x| x.binding.run == run),
