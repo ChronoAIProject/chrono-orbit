@@ -417,7 +417,7 @@ async fn nyxid_discovery_describes_proxy_calls() {
             ("StaffingAction", "costMinor", 1),
             ("DutyOrder", "agentId", 3),
             ("DutyOrder", "guildRevision", 1),
-            ("StaffingAction", "answers", 1),
+            ("StaffingAction", "evidence", 1),
         ] {
             let variants = &schemas[action]["oneOf"];
             assert_eq!(
@@ -445,7 +445,43 @@ async fn nyxid_discovery_describes_proxy_calls() {
             schemas["StaffBook"]["properties"]["duty"]["$ref"],
             "#/components/schemas/DutyBook"
         );
-        assert!(schemas["StaffRoute"]["properties"]["handler"].is_object());
+        assert!(schemas["StaffingAction"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| v["properties"].get("answers").is_none()));
+        for (schema, field) in [
+            ("StaffRoute", "handler"),
+            ("JobDescription", "samples"),
+            ("JobDescription", "pass"),
+            ("Assessment", "score"),
+            ("OrgChart", "agreements"),
+            ("MemoryAccess", "customer"),
+            ("Launch", "firstTask"),
+        ] {
+            let properties = schemas[schema]["properties"].as_object().unwrap();
+            assert!(!properties.contains_key(field), "{schema}.{field}");
+        }
+        for (schema, field) in [
+            ("StaffRoute", "state"),
+            ("StaffRoute", "agents"),
+            ("JobDescription", "assessmentWorkflow"),
+            ("Assessment", "assessor"),
+            ("Assessment", "reviewer"),
+            ("Assessment", "authorized"),
+        ] {
+            assert!(
+                schemas[schema]["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(field)),
+                "{schema}.{field}"
+            );
+        }
+        assert!(schemas.get("ChartAgreement").is_none());
+        assert!(api["paths"]
+            .get("/api/v1/companies/{organization}/blueprint/lifecycle/relationship")
+            .is_none());
         let audit = &schemas["HandoverAudit"];
         assert_eq!(audit["properties"]["openAsks"]["items"]["type"], "string");
         assert_eq!(
