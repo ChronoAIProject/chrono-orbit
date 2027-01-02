@@ -69,7 +69,7 @@
   "recentLimit": "最多显示",
   "recentShown": "已列出",
   "recentMore": "较早记录",
-  "recentUnclear": "分类、时间或状态待核",
+  "recentUnclear": "待核对的对象与字段",
   "matrixUnmatched": "未能分组",
   "matrixConflict": "记录重复或时间无效",
   "totalUnclear": "编号或时间无法唯一确定",

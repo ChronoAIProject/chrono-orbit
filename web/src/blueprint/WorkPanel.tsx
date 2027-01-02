@@ -713,8 +713,14 @@ function LatestRates({view,t,locate}:RecordSummaryProps) {
       {!!report.extra && <span>{t.recentMore} {report.extra}</span>}
       {!!report.outside && <span>{t.totalOutside} {report.outside}</span>}
       {!!report.unidentified && <span>{t.matrixUnmatched} {report.unidentified}</span>}
-      {!!report.unresolved && <span>{t.recentUnclear} {report.unresolved}</span>}
     </div>
+    {!!report.unresolved && <details className="desk-recent-gaps">
+      <summary>{t.recentUnclear} · {report.unresolved}</summary>
+      {report.gaps.map(({key,id,fields})=><div className="desk-total-row" key={key}>
+        {id ? <button type="button" onClick={()=>locate(id)}>{key}<ArrowUpRight size={14}/></button> : <span>{key}</span>}
+        <span>{fields.length ? fields.map(k=>view.columns.find(c=>c.key===k)?.label).join(' · ') : t.recordState}</span>
+      </div>)}
+    </details>}
     {report.entries.map(row=><div className="desk-recent-row" key={row.id}>
       <div>
         <button type="button" onClick={()=>locate(row.id)}>{row.key}<ArrowUpRight size={14}/></button>

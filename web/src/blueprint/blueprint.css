@@ -510,6 +510,7 @@
 .desk-total-row button { text-align:start; white-space:normal; min-width:0; }
 .desk-recent .desk-coverage { margin:12px 0; }
 .desk-recent .desk-coverage span { padding:3px 8px; background:var(--wash); border-radius:6px; }
+.desk-recent-gaps { margin:10px 0; padding:10px 12px; background:#fff8eb; color:#754906; border-radius:8px; }
 .desk-recent-row { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr)); gap:12px; align-items:center; border-top:1px solid var(--line); padding-block:14px 4px; }
 .desk-recent-row + .desk-recent-row { margin-top:12px; }
 .desk-recent-row button { max-width:100%; margin:0 10px 6px 0; text-align:start; white-space:normal; }

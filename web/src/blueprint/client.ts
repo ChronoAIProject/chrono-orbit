@@ -608,7 +608,8 @@ export function recentRecords(spec:Latest,rows:Reading[]) {
   const index=latestIndex(spec,rows)
   if (!index) return null
   const groups=new Map<string,Reading[]>()
-  let unidentified=0,unresolved=0,outside=0
+  const gaps:{key:string; id?:string; fields:string[]}[]=[]
+  let unidentified=0,outside=0
   for (const {key,row,reason} of index.classified) {
     if (key===undefined) {
       if (reason==='ambiguous') unidentified++
@@ -622,17 +623,33 @@ export function recentRecords(spec:Latest,rows:Reading[]) {
   for (const [key,list] of groups) {
     const winner=index.winners.get(key)
     const row=list.find(r=>r.id===winner?.id)
-    if (!winner || !row || !spec.states.includes(row.state)) {unresolved++;continue}
+    if (!winner || !row) {
+      gaps.push({key,id:undefined,fields:[spec.at.key]})
+      continue
+    }
+    if (!spec.states.includes(row.state)) {
+      gaps.push({key,id:row.id,fields:[]})
+      continue
+    }
     const created=instant(row.values[history.created.key])
     const category=row.values[history.category.key]
     const body=row.values[history.body.key]
-    if (created===null || typeof category!=='string' || history.category.fieldType.kind!=='choice' ||
-        !history.category.fieldType.options.includes(category) || typeof body!=='string' || !body.trim() ||
-        created>winner.at || list.some(r=>{
-          const t=r.values[history.created.key],c=r.values[history.category.key]
-          const at=instant(r.values[spec.at.key])
-          return (t!=null && instant(t)!==created) || (c!=null && c!==category) || at===null || at<created
-        })) {unresolved++;continue}
+    const fields=new Set<string>()
+    if (created===null) fields.add(history.created.key)
+    if (typeof category!=='string' || history.category.fieldType.kind!=='choice' ||
+        !history.category.fieldType.options.includes(category)) fields.add(history.category.key)
+    if (typeof body!=='string' || !body.trim()) fields.add(history.body.key)
+    for (const sample of list) {
+      const t=sample.values[history.created.key],c=sample.values[history.category.key]
+      const at=instant(sample.values[spec.at.key])
+      if (t!=null && instant(t)!==created) fields.add(history.created.key)
+      if (c!=null && c!==category) fields.add(history.category.key)
+      if (at===null || (created!==null && at<created)) fields.add(spec.at.key)
+    }
+    if (fields.size || created===null || typeof category!=='string' || typeof body!=='string') {
+      gaps.push({key,id:row.id,fields:[...fields]})
+      continue
+    }
     if (!history.include.includes(category)) {outside++;continue}
     const counts=history.metrics.map(m=>{
       const n=row.values[m.key]
@@ -641,7 +658,8 @@ export function recentRecords(spec:Latest,rows:Reading[]) {
     entries.push({key,id:row.id,created,category,body,at:winner.at,counts,samples:list.length})
   }
   entries.sort((a,b)=>b.created-a.created || (a.key<b.key?-1:1))
-  return {entries:entries.slice(0,history.limit),extra:Math.max(0,entries.length-history.limit),unidentified,unresolved,outside}
+  gaps.sort((a,b)=>a.key<b.key?-1:1)
+  return {entries:entries.slice(0,history.limit),extra:Math.max(0,entries.length-history.limit),unidentified,unresolved:gaps.length,gaps,outside}
 }
 
 export function latestRates(spec:Latest,rates:DisplayRate[],rows:Reading[]) {

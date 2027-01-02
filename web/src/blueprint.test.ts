@@ -446,9 +446,15 @@ test('history orders by creation, reads the latest sample and keeps missing coun
   assert.deepEqual(report.entries.map(e=>[e.id,e.samples,e.counts]),[['c',1,[null,null]],['b',2,['0',null]]])
   assert.equal(report.extra,1)
   assert.equal(report.outside,1)
+  assert.deepEqual(report.gaps,[])
   assert.equal(JSON.stringify(report).includes('never show'),false)
   assert.deepEqual(recentRecords(spec,[...rows].reverse()),report)
   assert.equal(recentRecords(spec,[...rows,rows[0]]),null)
+  const incomplete=row('u','uncertain',3,8,'3','')
+  const missing=recentRecords(spec,[{...incomplete,values:{...incomplete.values,issued:''}}])!
+  assert.deepEqual(missing.gaps,[{key:'uncertain',id:'u',fields:['issued','class']}])
+  const tied=recentRecords(spec,[rows[0],row('tie','x',2,1,'5')])!
+  assert.deepEqual(tied.gaps,[{key:'x',id:undefined,fields:['read']}])
   for(const bad of [row('t','x',2,5,'4'),row('t','x',3,6,'5'),row('t','x',2,6,'3','beta'),
     row('t','x',2,6,'4','alpha','blocked'),row('t','x',2,6,'1',''),
     {...rows[1],id:'t',values:{...rows[1].values,read:'bad'}}]){

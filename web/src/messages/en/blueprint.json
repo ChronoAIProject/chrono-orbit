@@ -69,7 +69,7 @@
   "recentLimit": "Limit",
   "recentShown": "Shown",
   "recentMore": "Earlier entries",
-  "recentUnclear": "Check category, time or state",
+  "recentUnclear": "Entries and fields to check",
   "matrixUnmatched": "Unmatched",
   "matrixConflict": "Duplicate entry or invalid time",
   "totalUnclear": "Ambiguous key or time",

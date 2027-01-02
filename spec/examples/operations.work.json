@@ -354,7 +354,7 @@
           },
           {
             "key": "origin_at",
-            "label": "渠道回执的发生时间",
+            "label": "原文发表或渠道回执时间",
             "required": false,
             "fieldType": {
               "kind": "dateTime"
