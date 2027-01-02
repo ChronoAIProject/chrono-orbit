@@ -296,7 +296,7 @@ impl Workspace {
         .to_string())
     }
 
-    // verus-boundary 78c21aa6439eaaf4f3dce156b9ec6be974528b9f272d531976382384d54abb96 Read the entry and terminal edge facts from a graph for policy::work_entry at installation and at dispatch.
+    // verus-boundary 78c21aa6439eaaf4f3dce156b9ec6be974528b9f272d531976382384d54abb96 Project the decision, portable seats and path costs into policy::work_permission and work_entry for installation and dispatch.
     pub(super) fn reviewed_entry<'a>(
         graph: &'a FlowGraph,
         skill: &str,
@@ -380,7 +380,7 @@ impl Workspace {
         Ok(entry)
     }
 
-    // verus-boundary 186e38e61a7c396f18564fb25f9888a37a24fbafa5e76b7a8b4aff83f2bfafda mechanical: resolve the source and current graph, delegate to reviewed_entry and work_packet, then attach the binding to the new run.
+    // verus-boundary 186e38e61a7c396f18564fb25f9888a37a24fbafa5e76b7a8b4aff83f2bfafda Resolve the source, gate and published budget for work_authorized. Stage the bound run and validate its projected packet before appending.
     pub(super) fn request_work(
         &mut self,
         author: &str,

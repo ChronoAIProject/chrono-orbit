@@ -789,7 +789,7 @@ impl Workspace {
 }
 
 impl Workspace {
-    // verus-boundary ff42bd9993e8c4901e351327a8c17950b69200d7faa98feae140ad281d24469b Resolve the effective charter, personal grant lineage and object for work_authority, allowed_internal, duty_covers and stop_applies. A missing allowance never creates a case.
+    // verus-boundary 6cf1176ea3c4d008aa2fc41d67da3aa604c2addd40a87827cf752a87232d41ab Resolve the effective charter, personal grant lineage and object for work_authority, allowed_internal, duty_covers and stop_applies. A missing allowance never creates a case.
     pub(super) fn work_authorized(
         &self,
         author: &str,
@@ -799,7 +799,7 @@ impl Workspace {
         amount_minor: u64,
         at: u64,
     ) -> bool {
-        if self.controls.halted(&graph.key, Some(author)) {
+        if self.controls.halted(&graph.key, None) {
             return false;
         }
         let previously = self

@@ -4079,3 +4079,154 @@ async fn blueprint_projected_work_replays_only_after_live_authorization() {
     println!("rebuilt same receipt {saved}, pending 1 -> 0 after source changed, revision 7");
     app.store.db.drop().await.unwrap();
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_MONGODB_URI replica set"]
+async fn controlled_work_is_shared_only_after_same_run_authorization() {
+    use crate::blueprint::{
+        controls_tests::{matrix, process},
+        decision_tests::{row, table_graph},
+    };
+    let (app, _provider, role, _, _, _) = bound(funded_uri()).await;
+    let web = || browser(&app, ACCOUNT, Some("g".into()));
+    let review = || browser(&app, REVIEWER, Some("review".into()));
+    let root = discovered_path(&app, "post", "commitOrbitBlueprint")
+        .await
+        .replace("{organization}", ORG);
+    let gov = discovered_path(&app, "post", "commitOrbitGovernance")
+        .await
+        .replace("{organization}", ORG);
+    let path = discovered_path(&app, "post", "commitOrbitControls")
+        .await
+        .replace("{organization}", ORG);
+    let list = discovered_path(&app, "get", "getCompanyDispatches")
+        .await
+        .replace("{organization}", ORG);
+    app.store.durable_collection("companyOpenings").insert_one(doc!{"issuer":ISSUER,"subject":ACCOUNT,"organizationId":ORG,"state":"created","requestId":OTHER}).await.unwrap();
+    let mut doc = matrix();
+    doc["controls"]["officers"] = json!([REVIEWER]);
+    doc["controls"]["rules"][0]["grants"][2]["subject"] = json!(REVIEWER);
+    for (i,(h,action)) in [
+        (web(),json!({"kind":"convene","base":null,"opens":0,"closes":now()+600,"written":true,"proposal":{"kind":"charter","document":doc,"effectiveAt":0}})),
+        (proxy(),json!({"kind":"vote","motion":1,"principal":ACCOUNT,"choice":"yes"})),
+        (review(),json!({"kind":"review","motion":1,"evidence":"Independent"})),
+        (proxy(),json!({"kind":"conclude","motion":1})),
+    ].into_iter().enumerate(){
+        expect(&app,M::POST,&gov,&keyed(h,&format!("motion-{i}")),json!({"expectedRevision":i,"action":action}),200).await;
+    }
+    let mut schema = graph();
+    schema["objects"][0]["fields"][1] =
+        json!({"key":"private","label":"Other","required":false,"fieldType":{"kind":"text"}});
+    let mut flow =
+        serde_json::from_str::<Value>(include_str!("blueprint_flows.json")).unwrap()[9].clone();
+    flow["fields"] = json!([]);
+    flow["nodes"][0]["action"]["parent"] = Value::Null;
+    flow["nodes"][0]["action"]["blockers"] = json!([]);
+    let mut gate = table_graph(json!([row("check", "permit")]))["nodes"][0].clone();
+    gate["action"]["allow"] = flow["entry"].clone();
+    for edge in ["deny", "evidence", "escalate", "expired", "timeout"] {
+        gate["action"][edge] = json!("failure");
+    }
+    flow["entry"] = gate["key"].clone();
+    flow["nodes"].as_array_mut().unwrap().push(gate);
+    let mut source = Value::Null;
+    for (i,change) in [
+        json!({"kind":"draft","definition":schema}),
+        json!({"kind":"publish","draft":5}),
+        json!({"kind":"create","version":6,"record":{"object":"brief","values":{"title":"Inspect","private":"hidden"}}}),
+        json!({"kind":"flow","action":{"kind":"save","graph":flow}}),
+        json!({"kind":"flow","action":{"kind":"publish","draft":8}}),
+    ].into_iter().enumerate(){
+        let saved=expect(&app,M::POST,&root,&keyed(web(),&format!("seed-{i}")),json!({"expectedRevision":4+i,"change":change}),200).await;
+        if i==2 {source=saved["instance"].clone();}
+    }
+    let cmd = json!({"expectedRevision":9,"change":{"kind":"requestWork","request":{"workflow":9,"key":"order-1","version":6,"source":source,"view":"pipeline","fields":["title"],"output":"brief","skill":"read","skillVersion":"v2"}}});
+    for h in [web(), proxy()] {
+        let mut bad = cmd.clone();
+        bad["change"]["request"]["key"] = json!("out-of-scope");
+        expect(&app, M::POST, &root, &keyed(h, "invalid"), bad, 422).await;
+    }
+    let saved = expect(
+        &app,
+        M::POST,
+        &root,
+        &keyed(proxy(), "work"),
+        cmd.clone(),
+        200,
+    )
+    .await;
+    assert_eq!(
+        expect(&app, M::POST, &root, &keyed(web(), "work"), cmd, 200).await,
+        saved
+    );
+    let mut linked = process("maker", 1);
+    linked["entries"][0]["run"] = saved["instance"].clone();
+    let make = |rev: u32, action: &Value| json!({"expectedRevision":rev,"edition":4,"need":{"scope":"orders"},"action":action});
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(web(), "short"),
+        make(10, &linked),
+        409,
+    )
+    .await;
+    linked["entries"][0]["amountMinor"] = json!(100);
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(web(), "handle"),
+        make(10, &linked),
+        200,
+    )
+    .await;
+    for h in [web(), proxy()] {
+        assert_eq!(
+            expect(&app, M::GET, &list, &h, Value::Null, 200).await["pending"],
+            json!([])
+        );
+    }
+    linked["grant"] = json!("boss");
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(proxy_as(REVIEWER, now() + 60), "approve"),
+        make(11, &linked),
+        200,
+    )
+    .await;
+    for h in [web(), proxy()] {
+        let view = expect(&app, M::GET, &list, &h, Value::Null, 200).await;
+        assert_eq!(view["pending"].as_array().unwrap().len(), 1);
+        let job = &view["pending"][0];
+        assert_eq!(job["run"], saved["instance"]);
+        let packet: Value = serde_json::from_str(job["values"]["_work"].as_str().unwrap()).unwrap();
+        assert_eq!(packet["source"]["values"], json!({"title":"Inspect"}));
+        assert_eq!(packet["budgetMinor"], 100);
+    }
+    *role.lock().unwrap() = "editorial-team";
+    assert_eq!(
+        expect(&app, M::GET, &list, &review(), Value::Null, 200).await["pending"],
+        json!([])
+    );
+    let stop =
+        json!({"kind":"stop","target":{"kind":"flow","flow":"article"},"reason":"stop dispatch"});
+    expect(
+        &app,
+        M::POST,
+        &path,
+        &keyed(review(), "stop"),
+        make(12, &stop),
+        200,
+    )
+    .await;
+    for h in [web(), proxy()] {
+        assert_eq!(
+            expect(&app, M::GET, &list, &h, Value::Null, 200).await["pending"],
+            json!([])
+        );
+    }
+    app.store.db.drop().await.unwrap()
+}

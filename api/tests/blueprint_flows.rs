@@ -1674,3 +1674,82 @@ fn controlled_work_pins_authority_before_the_only_reviewed_delivery() {
         assert!(w.workflows.effects.is_empty());
     }
 }
+
+#[test]
+fn controlled_work_package_keeps_authority_local_and_charges_all_paths() {
+    let (_, _, mut pack) = portable_case(false);
+    let graph = &mut pack["workflows"][0];
+    authorization_before_task(graph, decision_tests::row("limit", "permit"));
+    graph["nodes"][6]["costMinor"] = json!(95);
+    let install = |value: &Value| {
+        work_change(
+            &mut Workspace::default(),
+            json!({"kind":"installWork","package":value}),
+        )
+    };
+    install(&pack).unwrap();
+    for (path, extra) in [
+        ("/6/action/deny", json!("begin")),
+        ("/6/action/evidence", json!("done")),
+        ("/6/action/table/simulation", json!("local")),
+        (
+            "/6/action/table/rows/0",
+            decision_tests::review(false, false, 1),
+        ),
+        (
+            "/6/action/table/rows/0/conditions",
+            json!([{"field":"private","test":{"kind":"missing"}}]),
+        ),
+        ("/1/costMinor", json!(1)),
+        ("/6/costMinor", json!(96)),
+    ] {
+        let mut bad = pack.clone();
+        let nodes = &mut bad["workflows"][0]["nodes"];
+        if path.ends_with("simulation") {
+            nodes[6]["action"]["table"]["simulation"] = extra;
+        } else {
+            *nodes.pointer_mut(path).unwrap() = extra;
+        }
+        assert!(install(&bad).is_err(), "{path}");
+    }
+}
+
+#[test]
+fn controlled_work_records_denial_and_waits_for_the_designated_reviewer() {
+    for allow in [false, true] {
+        let (mut w, mut change, _) = work_case(false);
+        let mut graph = serde_json::to_value(&w.workflows.versions.last().unwrap().graph).unwrap();
+        let rule = if allow {
+            decision_tests::review(false, false, 1)
+        } else {
+            decision_tests::row("blocked", "deny")
+        };
+        authorization_before_task(&mut graph, rule);
+        change["request"]["workflow"] = json!(publish(&mut w, graph, Some(5)));
+        let at = crate::identity::now();
+        work_change(&mut w, change).unwrap();
+        let run = &w.workflows.runs[0];
+        assert!(!run.permitted(&w.workflows.versions, at));
+        assert!(w.scoped_dispatch("owner", run, at).unwrap().is_none());
+        assert!(w.outputs.is_empty());
+        if !allow {
+            assert_eq!(run.result, Some(false));
+            continue;
+        }
+        assert_eq!(run.result, None);
+        let reply = json!({"kind":"signal","run":run.id,"activation":1,"key":"answer",
+            "signal":{"kind":"decide","reply":{"binding":run.decisions[0].binding,"seat":0,"approved":true}}});
+        assert!(apply(&mut w, "owner", reply.clone()).is_err());
+        apply(&mut w, "one", reply).unwrap();
+        let run = &w.workflows.runs[0];
+        assert!(run.permitted(&w.workflows.versions, at));
+        assert_eq!(
+            w.scoped_dispatch("owner", run, at)
+                .unwrap()
+                .unwrap()
+                .attempt,
+            2
+        );
+        assert!(w.outputs.is_empty());
+    }
+}
