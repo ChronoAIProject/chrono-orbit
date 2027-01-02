@@ -1489,7 +1489,14 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
       {o===item ? <strong>{o.view.object.label}</strong> : outputLink(o.id,o.view.object.label)}
       <small>{o.owner} · {o.id.slice(-6)}</small>
     </div>
-    return <nav className="desk-lineage" aria-label={t.outputPath}>
+    // These are live references on the source record, not model inputs or approvals.
+    const source = contexts?.get(first.view)?.get(first.row.id)
+    const related = source?.instance.history &&
+      (source.instance.history.at(-1)?.revision ?? 0)===path[0]?.run.work?.sourceRevision
+      ? source.outgoing : []
+    const references = related.map(({view,id,via},i)=>
+      <div key={i}><span>{via}</span>{recordLink(view,id,view.object.label+' · '+id.slice(-6),true)}</div>)
+    return <><nav className="desk-lineage" aria-label={t.outputPath}>
       <div className="desk-lineage-title"><Route size={15}/>{t.outputPath}</div>
       <div className="desk-lineage-flow">
         <div>
@@ -1511,6 +1518,15 @@ export function StudioPanel({data, company, queue, changeCompany, settings, refr
         </dl>
       </details>}
     </nav>
+      {references.length>0 && <aside className="desk-input-links" aria-label={t.outputInputLinks}>
+        <div className="desk-lineage-title"><Network size={15}/>{t.outputInputLinks}</div>
+        {references.slice(0,3)}
+        {references.length>3 && <details>
+          <summary>{t.outputInputLinks} +{references.length-3}</summary>
+          {references.slice(3)}
+        </details>}
+      </aside>}
+    </>
   }
   function fieldLink(v: StudioView, row: StudioView['rows'][number], field: Field) {
     const value = row.values?.[field.key]

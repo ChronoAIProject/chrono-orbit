@@ -155,6 +155,7 @@
   "deskMissingJob": "No unique task found. Check the company and your access.",
   "outputTitle": "Company output",
   "outputPath": "Delivery path",
+  "outputInputLinks": "Current references on the source record",
   "outputUnavailable": "The list of outputs is unavailable. Check your access and refresh later.",
   "outputSearch": "Search source or author",
   "outputAll": "All outputs",

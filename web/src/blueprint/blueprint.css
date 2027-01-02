@@ -193,6 +193,9 @@
 .desk-lineage-branches { display:grid; gap:9px; }
 .desk-lineage [aria-current=step] { padding:7px 10px; background:#eae6ff; color:#4934b4; border-radius:8px; }
 .desk-lineage [aria-current=step] small { color:inherit; }
+.desk-input-links { margin:-9px 0 21px; padding-inline:16px; color:var(--muted); font-size:13px; }
+.desk-input-links div { display:flex; align-items:center; flex-wrap:wrap; gap:5px 10px; margin-block:5px; }
+.desk-input-links summary { cursor:pointer; }
 .desk-source-history { margin-top:12px; border-top:1px solid var(--line); padding-top:9px; overflow-wrap:anywhere; }
 .desk-source-history summary { cursor:pointer; font-size:13px; font-weight:600; }
 @media (max-width:560px) {
