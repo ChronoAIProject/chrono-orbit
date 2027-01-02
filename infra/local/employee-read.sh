@@ -11,11 +11,19 @@ dir=${ORBIT_READ_DIR:?private employee folder required}
 case "$dir" in /*) ;; *) exit 2;; esac
 stage=$(mktemp -d "$dir/.read.XXXXXXXX")
 lock=
+total=0
 trap 'if [ -n "$lock" ]; then rmdir "$lock"; fi; rm -rf -- "$stage"' EXIT
-deny() { printf 'Read refused at %s\n' "$1" >&2; exit 2; }
+deny() {
+    printf 'Read refused at %s\n' "$1" >&2
+    if [ "$total" -gt 1 ]; then
+        printf 'Verified %s/%s rows. Check original receipts before continuing.\n' "$index" "$total" >&2
+    fi
+    exit 2
+}
 case "$#:${1:-}" in
     0:) mode='read';;
     1:--record) mode=record;;
+    1:--resume) mode=resume;;
     *) deny mode;;
 esac
 issuer=http://localhost:$NYX_PORT
@@ -34,15 +42,34 @@ for name in binding execution business operator browser; do
 done
 cat >"$stage/request"
 plan=$stage/binding
-if [ "$mode" = record ]; then
+if [ "$mode" != read ]; then
     jq -e '
         def path_parts: type=="array" and all(.[];
             (type=="string" and test("^[a-zA-Z0-9_.-]+\\z")) or
             (type=="number" and .>=0 and .<=9007199254740991 and floor==.));
         def scalar: (type=="string" and length>0) or
             (type=="number" and fabs<=9007199254740991 and floor==.);
+        def source: path_parts and length>0;
+        def matcher: keys==["equals","path"] and (.path|source) and (.equals|scalar);
+        def fields($paged): type=="object" and length>0 and all(.[];
+            type=="array" and length>0 and all(.[];
+                .=={observedAt:true} or (keys==["literal"] and (.literal|type=="string"))
+                or (keys==["path"] and (.path|source))
+                or ($paged and keys==["end","more"] and all(.[];type=="string" and length>0))));
+        def pagination:
+            . as $c | (.key|length<=97) and (.page |
+                (del(.variants)|keys)==["count","errors","identity","limit","next","stable"]
+                and (.limit|type=="number" and .==floor and .>=1 and .<=64)
+                and ([.count,.next,.errors]|all(source) and (unique|length)==3)
+                and (.identity|type=="string" and length>0 and . as $k |
+                    $c.fields[$k]|type=="array" and any(.[];has("path")))
+                and (.stable|type=="array" and (unique|length)==length and all(.[];type=="string" and length>0))
+                and ((has("variants")|not) or (.variants|type=="array" and length>0 and length<=64 and all(.[];
+                    keys==["fields","when"] and (.fields|fields(true))
+                    and (.when|matcher or (keys==["absent","path"] and .absent==true and (.path|source)))
+                    and (.fields|keys|all(.[];. as $k | $c.fields|has($k)|not))))));
         has("maxBytes") and (.capture |
-            (del(.links)|keys)==["fields","key","match","rows","version","view"]
+            (del(.links,.page)|keys)==["fields","key","match","rows","version","view"]
             and ((has("links")|not) or (.links|type=="array" and length>0 and length<=64
                 and (unique_by(.edge,.target)|length)==length
                 and all(.[]; keys==["edge","state","target","view"] and
@@ -52,13 +79,9 @@ if [ "$mode" = record ]; then
             and (.version|type=="number" and .>=1 and floor==. and .<=9007199254740991)
             and (.view|type=="string" and length>0)
             and (.rows|path_parts)
-            and (.match|type=="array" and length>0 and all(.[];
-                keys==["equals","path"] and (.path|path_parts and length>0) and (.equals|scalar)))
-            and (.fields|type=="object" and length>0 and all(.[];
-                type=="array" and length>0 and all(.[];
-                    .=={observedAt:true} or (keys==["literal"] and (.literal|type=="string"))
-                    or (keys==["path"] and (.path|path_parts and length>0))))
-                and any(.[][];has("path"))))
+            and (.match|type=="array" and length>0 and all(.[];matcher))
+            and (has("page") as $paged | (.fields|fields($paged) and any(.[][];has("path")))
+                and (if $paged then pagination else true end)))
     ' "$plan" >/dev/null 2>&1 || deny capture
 else
     jq -e 'has("capture")|not' "$plan" >/dev/null || deny mode
@@ -221,13 +244,30 @@ receipt=$blueprint/operations/$token
 saved=$dir/record-$token.json
 mkdir "$saved.lock" 2>/dev/null || deny busy
 lock=$saved.lock
+check_unused() {
+    code=$(curl -q --globoff --noproxy '*' --max-time 12 -sS -H "@$stage/browser.header" \
+        -H 'Accept: application/json' -o "$stage/response" -w '%{http_code}' "$1") || deny lookup
+    [ "$code" = 404 ] || deny "lookup/$code"
+}
+recheck() {
+    authorize
+    read_config binding >"$stage/current"
+    cmp -s "$plan" "$stage/current" || deny conflict
+    jq -e '.until>now' "$plan" >/dev/null || deny expired
+}
+fresh=false
+# A page generates multiple *distinct* requests, each with a complete set
+# of live permission checks. Pace those requests outside the check/send gap.
+spacing=${ORBIT_READ_SPACING_SECONDS:-20}
+case "$spacing" in *[!0-9]*|?????*) deny spacing;; esac
 if [ -f "$saved" ]; then
     jq -e --slurpfile plan "$plan" '.binding==$plan[0]' "$saved" >/dev/null || deny conflict
+    if [ "$mode" = resume ]; then
+        jq -e '.binding.capture.page!=null' "$saved" >/dev/null || deny mode
+    fi
 else
-    # Never adopt a pre-existing key, even for an apparently identical row.
-    code=$(curl -q --globoff --noproxy '*' --max-time 12 -sS -H "@$stage/browser.header" \
-        -H 'Accept: application/json' -o "$stage/response" -w '%{http_code}' "$receipt") || deny lookup
-    [ "$code" = 404 ] || deny "lookup/$code"
+    [ "$mode" = record ] || deny mode
+    check_unused "$receipt"
     get browser destination "$blueprint" 'type=="object"'
     jq -e --slurpfile plan "$plan" '
         def unique_row: if length==1 then .[0] else error("ambiguous") end;
@@ -236,7 +276,13 @@ else
         | . as $definition
         | ([.views[]|select(.key==$c.view)] | unique_row) as $v
         | [.objects[]|select(.key==$v.object)] | unique_row
-        | . as $o | select(all(.fields[]; .key as $k | .required==false or ($c.fields|has($k))))
+        | . as $o
+        | ([$c.page.variants[]?.fields] | if length==0 then [{}] else . end) as $variants
+        | [$variants[] | $c.fields + .] as $options
+        | select(all($options[]; . as $opt |
+            all($o.fields[]; .key as $k | .required==false or ($opt|has($k)))))
+        | ($options|add|keys) as $keys
+        | select(all($c.page.stable[]?; . as $k | $keys|index($k)!=null))
         | ($c.links // []) as $links
         | select(all($links[]; . as $link
             | ([$definition.edges[]|select(.key==$link.edge)] | unique_row) as $edge
@@ -252,64 +298,129 @@ else
               and ([$type.states[]|select(.key==$link.state)]|length)==1
               and all($view.columns[]; . as $k | ($target.record.values|has($k))==($row.values|has($k))
                   and $target.record.values[$k]==$row.values[$k])))
-        | {revision:$workspace.revision,object:$o.key,links:[$links[]|{edge,target}],fields:[$c.fields|keys[] as $k |
+        | {revision:$workspace.revision,object:$o.key,links:[$links[]|{edge,target}],fields:[$keys[] as $k |
             select([$v.columns[]|select(.==$k)]|length==1)
             | [$o.fields[]|select(.key==$k)] | unique_row
             | select(.fieldType.kind|IN("text","dateTime","choice"))]}
-        | select((.fields|length)==($c.fields|length))
+        | select((.fields|length)==($keys|length))
+        | if $c.page then
+            ($c.page.stable + [$c.page.identity]) as $keep
+            | .previous=([$workspace.views[]|select(.key==$c.view)]|unique_row|[.rows[].values |
+                with_entries(select(.key as $k | $keep|index($k)!=null))])
+          else . end
     ' "$stage/response" >"$stage/destination" 2>/dev/null || deny destination
     get business proxy "$proxy" 'type=="object"'
     jq -e --slurpfile plan "$plan" --slurpfile dest "$stage/destination" '
         def render: if type=="string" and test("\\S") then .
             elif type=="number" and fabs<=9007199254740991 and floor==. then tostring
             else error("missing value") end;
-        $plan[0].capture as $c | $dest[0] as $d | (now|todateiso8601) as $at
-        | getpath($c.rows) | select(type=="array")
-        | [.[]|select(type=="object")|. as $row |
-            select(all($c.match[]; . as $m | ($row|getpath($m.path))==$m.equals))]
-        | select(length==1) | .[0] as $row
-        | reduce $d.fields[] as $f ({}; .[$f.key]=(
-            [$c.fields[$f.key][] |
-                if .observedAt then $at elif has("literal") then .literal
-                else .path as $path | $row | getpath($path) | render end] | join("")
-            | . as $value | if $f.fieldType.kind=="choice" then select($f.fieldType.options|index($value)!=null)
-                elif $f.fieldType.kind=="dateTime" then select(utf8bytelength<=35)
-                else select(test("\\S") and utf8bytelength<=2000) end))
-        | select(keys==($c.fields|keys))
-        | {expectedRevision:$d.revision,change:{kind:"create",version:$c.version,
-            record:{object:$d.object,values:.,links:$d.links}}}
-    ' "$stage/response" >"$stage/command" 2>/dev/null || deny projection
-    authorize
-    read_config binding >"$stage/current"
-    cmp -s "$plan" "$stage/current" || deny conflict
-    jq -ne --slurpfile plan "$plan" --slurpfile command "$stage/command" '
-        select($plan[0].until>now) | {binding:$plan[0],command:$command[0]}
-    ' >"$stage/pending" || deny expired
-    # Reserve the key before sending. After any uncertain outcome callers
-    # can only recover this operation, never sample again or resubmit.
+        def missing($path): getpath($path[:-1]) | (type=="object" or type=="array") and (has($path[-1])|not);
+        def matches($m): if $m.absent then missing($m.path) else getpath($m.path)==$m.equals end;
+        def timestamp:
+            test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])\\z")
+            and (.[0:19]+"Z" | . == (fromdateiso8601|todateiso8601));
+        def extra($page):
+            . as $row | if $page.variants then
+                [$page.variants[]|select(.when as $m | $row | matches($m))|.fields]
+                | if length==1 then .[0] else error("unclassified row") end
+            else {} end;
+        def project($c;$d;$at;$more):
+            . as $row | ($c.fields + extra($c.page)) as $fields
+            | reduce ($d.fields[]|select(.key as $k|$fields|has($k))) as $f ({}; .[$f.key]=(
+                [$fields[$f.key][] |
+                    if .observedAt then $at elif has("literal") then .literal
+                    elif has("more") then (if $more then .more else .end end)
+                    else .path as $path | $row | getpath($path) | render end] | join("")
+                | . as $value | if $f.fieldType.kind=="choice" then select($f.fieldType.options|index($value)!=null)
+                    elif $f.fieldType.kind=="dateTime" then select(utf8bytelength<=35 and ($c.page==null or timestamp))
+                    else select(test("\\S") and utf8bytelength<=2000) end))
+            | if keys==($fields|keys) then . else error("incomplete row") end;
+        $plan[0].capture as $c | $c.page as $p | $dest[0] as $d | (now|todateiso8601) as $at
+        | . as $response | getpath($c.rows) | select(type=="array") | length as $size
+        | [.[]|select(type=="object" and (. as $row|all($c.match[]; . as $m | $row|matches($m))))]
+        | if $p then
+            select(length==$size and $size<=$p.limit and ($response|getpath($p.count))==$size)
+            | select($response|(missing($p.errors) or getpath($p.errors)==[]))
+            | {rows:.,more:($response|if missing($p.next) then false
+                elif (getpath($p.next)|type=="string" and test("\\S")) then true else error("bad cursor") end)}
+          else select(length==1) | {rows:.,more:false} end
+        | .more as $more | [.rows[]|project($c;$d;$at;$more)]
+        | if $p then
+            select(length==$size and (unique_by(.[$p.identity])|length)==$size)
+            | select(all(.[]; . as $new | all($d.previous[]|select(.[$p.identity]==$new[$p.identity]); . as $old |
+                all($p.stable[]; . as $k | ($old|has($k)|not) or $old[$k]==$new[$k]))))
+          else select(length==1) end
+        | to_entries | map({expectedRevision:($d.revision+.key),change:{kind:"create",version:$c.version,
+            record:{object:$d.object,values:.value,links:$d.links}}})
+        | if $p then {binding:$plan[0],commands:.,more:$more,attempted:0}
+          else {binding:$plan[0],command:.[0]} end
+    ' "$stage/response" >"$stage/pending" 2>/dev/null || deny projection
+    recheck
     mv "$stage/pending" "$saved"
-    code=$(curl -q --globoff --noproxy '*' --max-time 12 -sS --data-binary "@$stage/command" \
-        -H 'Content-Type: application/json' -H "Origin: $site" -H "Idempotency-Key: $token" \
-        -H "@$stage/browser.header" -H 'Accept: application/json' -o "$stage/posted" \
-        -w '%{http_code}' "$blueprint") || deny pending
-    [ "$code" = 200 ] || deny "commit/$code"
+    fresh=true
 fi
-get browser receipt "$receipt" 'type=="object"'
-if [ -f "$stage/posted" ]; then
-    jq -ne --stream --rawfile raw "$stage/posted" --slurpfile receipt "$stage/response" '
-        ($raw|fromjson) as $v | [inputs]==[$v|tostream] and $v==$receipt[0]
-    ' "$stage/posted" >/dev/null 2>&1 || deny receipt
-fi
-mv "$stage/response" "$stage/receipt"
-get browser readback "$blueprint" 'type=="object"'
-jq -e --slurpfile saved "$saved" --slurpfile receipt "$stage/receipt" '
-    $saved[0].binding.capture as $c | $saved[0].command as $op | $receipt[0] as $r
-    | select($r.version==$c.version and $r.revision==$op.expectedRevision+1
-        and ($r.instance|test("^[0-9a-f]{24}\\z")) and .revision>=$r.revision and .published==$c.version)
-    | [.instances[]|select(.id==$r.instance)] as $items
-    | select(($items|length)==1 and $items[0].version==$c.version and $items[0].record==$op.change.record)
-    | [.views[]|select(.key==$c.view)] | select(length==1)
-    | [.[0].rows[]|select(.id==$r.instance)] | select(length==1 and .[0].values==$op.change.record.values)
-    | $r | {revision,version,instance}
-' "$stage/response" >"$stage/verified" 2>/dev/null || deny readback
-cat "$stage/verified"
+
+# An ordinary replay only recovers known requests. Explicit continuation can
+# start a new row only after all earlier receipts and projections agree.
+base=$token
+total=$(jq -er 'if .binding.capture.page then .commands|length else 1 end' "$saved")
+attempted=$(jq -er '.attempted // 1' "$saved")
+index=0
+: >"$stage/verified"
+while [ "$index" -lt "$total" ]; do
+    if [ "$index" -gt 0 ]; then
+        token=$base"_"$((index+1))
+        if [ "$index" -ge "$attempted" ] && { [ "$fresh" = true ] || [ "$mode" = resume ]; }; then
+            sleep "$spacing"
+        fi
+    fi
+    receipt=$blueprint/operations/$token
+    jq -e --argjson i "$index" '.command // .commands[$i]' "$saved" >"$stage/command" || deny conflict
+    if [ "$index" -lt "$attempted" ] && [ "$fresh" = false ]; then
+        posting=false
+    else
+        if [ "$fresh" = false ] && [ "$mode" != resume ]; then
+            deny "incomplete ($index/$total)"
+        fi
+        if [ "$index" -gt 0 ] || [ "$fresh" = false ]; then
+            check_unused "$receipt"
+            recheck
+        fi
+        if [ "$attempted" -le "$index" ]; then
+            jq -e --argjson i "$index" 'select(.attempted==$i and .binding.until>now)|.attempted+=1' \
+                "$saved" >"$stage/pending" || deny expired
+            mv "$stage/pending" "$saved"
+        fi
+        posting=true
+        code=$(curl -q --globoff --noproxy '*' --max-time 12 -sS --data-binary "@$stage/command" \
+            -H 'Content-Type: application/json' -H "Origin: $site" -H "Idempotency-Key: $token" \
+            -H "@$stage/browser.header" -H 'Accept: application/json' -o "$stage/posted" \
+            -w '%{http_code}' "$blueprint") || deny pending
+        [ "$code" = 200 ] || deny "commit/$code"
+    fi
+    get browser receipt "$receipt" 'type=="object"'
+    if [ "$posting" = true ]; then
+        jq -ne --stream --rawfile raw "$stage/posted" --slurpfile receipt "$stage/response" '
+            ($raw|fromjson) as $v | [inputs]==[$v|tostream] and $v==$receipt[0]
+        ' "$stage/posted" >/dev/null 2>&1 || deny receipt
+    fi
+    mv "$stage/response" "$stage/receipt"
+    get browser readback "$blueprint" 'type=="object"'
+    jq -e --slurpfile plan "$plan" --slurpfile command "$stage/command" --slurpfile receipt "$stage/receipt" '
+        $plan[0].capture as $c | $command[0] as $op | $receipt[0] as $r
+        | select($r.version==$c.version and $r.revision==$op.expectedRevision+1
+            and ($r.instance|test("^[0-9a-f]{24}\\z")) and .revision>=$r.revision and .published==$c.version)
+        | [.instances[]|select(.id==$r.instance)] as $items
+        | select(($items|length)==1 and $items[0].version==$c.version and $items[0].record==$op.change.record)
+        | [.views[]|select(.key==$c.view)] | select(length==1)
+        | [.[0].rows[]|select(.id==$r.instance)] | select(length==1 and .[0].values==$op.change.record.values)
+        | $r | {revision,version,instance}
+    ' "$stage/response" >>"$stage/verified" 2>/dev/null || deny readback
+    index=$((index+1))
+done
+jq -es --slurpfile saved "$saved" '
+    if $saved[0].binding.capture.page then
+        select(length==($saved[0].commands|length) and (unique_by(.instance)|length)==length)
+        | {count:length,more:$saved[0].more,records:.}
+    else .[0] end
+' "$stage/verified" || deny readback

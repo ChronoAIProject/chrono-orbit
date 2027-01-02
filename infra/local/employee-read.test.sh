@@ -26,9 +26,19 @@ shift 7
 budget=
 if [ "$1" = --max-filesize ]; then budget=$2; shift 2; fi
 dir=$ORBIT_READ_DIR
+operation_key() {
+    base=$(jq -r .capture.key "$dir/binding.json")
+    if [ -f "$dir/batch" ]; then
+        case "$1" in "$base"|"${base}_2") ;; *) exit 1;; esac
+    else
+        test "$1" = "$base"
+    fi
+}
 if [ "$1" = --data-binary ]; then
     test "$3 $4 $5 $6 $7" = '-H Content-Type: application/json -H Origin: http://localhost:22404 -H'
-    test "$8" = "Idempotency-Key: $(jq -r .capture.key "$dir/binding.json")"
+    token=${8#Idempotency-Key: }
+    test "$8" = "Idempotency-Key: $token"
+    operation_key "$token"
     command_file=${2#@}
     shift 8
 fi
@@ -62,11 +72,34 @@ Cookie: chrono-session=SESSION";;
 esac
 case "$url" in
     */blueprint/operations/*)
-        test "${url##*/}" = "$(jq -r .capture.key "$dir/binding.json")"
+        operation_key "${url##*/}"
+        if [ -f "$dir/batch" ]; then
+            if [ ! -f "$dir/receipt-${url##*/}" ]; then printf 404;exit;fi
+            cp "$dir/receipt-${url##*/}" "$out";printf 200;exit
+        fi
         if [ ! -f "$dir/receipt" ]; then printf 404;exit;fi
         cp "$dir/receipt" "$out";printf 200;exit;;
     */blueprint)
         if [ -n "${command_file:-}" ]; then
+            if [ -f "$dir/batch" ]; then
+                test ! -f "$dir/receipt-$token"
+                echo "$token" >>"$dir/writes"
+                jq -e --slurpfile op "$command_file" --arg token "$token" '
+                    $op[0] as $c | select($c.expectedRevision==.revision and $c.change.version==8 and $c.change.kind=="create")
+                    | ($token|endswith("_2")) as $second
+                    | select($c.change.record=={object:"entry",links:[],values:{
+                        title:(if $second then "乙" else "甲" end),origin:(if $second then "18" else "17" end),
+                        kind:(if $second then "attachment" else "root" end),when:$c.change.record.values.when,
+                        status:$c.change.record.values.status}})
+                    | .revision+=1 | .instances+=[{id:((if $second then "c" else "b" end)*24),version:8,record:$c.change.record}]
+                    | .views[0].rows+=[{id:.instances[-1].id,values:$c.change.record.values}]
+                ' "$dir/workspace" >"$dir/saved"
+                mv "$dir/saved" "$dir/workspace"
+                jq '{instance:.instances[-1].id,version:8,revision}' "$dir/workspace" >"$dir/receipt-$token"
+                if [ "$FAULT" = cut ] && [ "$token" = "cut" ];then exit 52;fi
+                cp "$dir/receipt-$token" "$out"
+                printf 200;exit
+            fi
             echo write >>"$dir/writes"
             jq -e --arg fault "$FAULT" '.expectedRevision==12 and .change.kind=="create" and .change.version==8
                 and .change.record=={object:"entry",links:(if $fault=="linked" then [{edge:"basis",target:("a"*24)}] else [] end),
@@ -104,6 +137,7 @@ if [ "$step" = principal ] && [ "$FAULT" = duplicate ];then
 fi
 if [ "$step" = target ] && [ "$FAULT" = suspended ];then echo '{}' >"$out"; printf 409;exit;fi
 if [ "$step" = target ] && [ "$FAULT" = revoked ] && [ -s "$dir/sent" ];then printf 403;exit;fi
+if [ "$step" = target ] && [ "$FAULT" = revoke_second ] && [ -s "$dir/writes" ];then printf 403;exit;fi
 if [ "$step" = last ] && [ "$FAULT" = unavailable ]; then exit 28; fi
 jq -e --arg step "$step" --arg fault "$FAULT" '
   . as $p|.request as $r|
@@ -131,7 +165,12 @@ jq -e --arg step "$step" --arg fault "$FAULT" '
   else error("unhandled") end' "$dir/binding.json" >"$out"
 printf 200
 MOCK
-chmod +x "$d/bin/curl" "$d/bin/shasum"
+cat >"$d/bin/sleep" <<'MOCK'
+#!/bin/sh
+test "$#" = 1 && test "$1" = 20 || exit 1
+echo gap >>"$ORBIT_READ_DIR/spacing"
+MOCK
+chmod +x "$d/bin/curl" "$d/bin/shasum" "$d/bin/sleep"
 jq -n '
   def key($i): "00000000-0000-4000-8000-00000000000"+($i|tostring);
   def guild($s): $s+"_"+("0"*26);
@@ -332,3 +371,100 @@ refuse_record invalid readback
 test "$(wc -l <"$d/sent")" -eq 3
 test "$(wc -l <"$d/writes")" -eq 3
 echo 'Approved links passed: target, scope, projection, state, stale version, replay, missing link'
+
+# One owner has two different entries on the same page. Both must originate
+# from a single request. No raw page, cursor or unselected fields are saved.
+touch "$d/batch"
+jq '.versions[0].definition |= (
+    .views[0].columns+=["kind","status"] |
+    .objects[0].fields+=[{key:"kind",required:true,fieldType:{kind:"choice",options:["attachment","root"]}},
+                         {key:"status",required:true,fieldType:{kind:"choice",options:["partial","bounded"]}}])' "$d/before" >"$d/empty"
+jq '.capture={key:"two",version:8,view:"selected",rows:["items"],match:[{path:["owner"],equals:"mine"}],
+    fields:{title:[{path:["label"]}],origin:[{path:["id"]}],when:[{observedAt:true}],status:[{more:"partial",end:"bounded"}]},
+    page:{identity:"origin",stable:["title","kind"],count:["header","size"],next:["header","next"],errors:["warnings"],limit:2,
+      variants:[{when:{path:["parent"],absent:true},fields:{kind:[{literal:"root"}]}},
+                {when:{path:["parent","type"],equals:"related"},fields:{kind:[{literal:"attachment"}]}}]}}' "$d/approved" >"$d/mapping"
+echo '{"items":[{"owner":"mine","label":"甲","id":17,"extra":"never-export"},{"id":18,"owner":"mine","label":"乙","parent":{"type":"related"}}],"header":{"size":2,"next":"no-auto-fetch"}}' >"$d/two"
+page_fixture() {
+    jq --arg key "$1" '.capture.key=$key' "$d/mapping" >"$d/binding.json"
+    cp "$d/two" "$d/source"
+    cp "$d/empty" "$d/workspace"
+    : >"$d/sent"
+    : >"$d/writes"
+}
+page_fixture two
+test ! -e "$d/spacing"
+record normal || { cat "$d/err"; exit 1; }
+jq -e '.=={count:2,more:true,records:[{instance:("b"*24),version:8,revision:13},{instance:("c"*24),version:8,revision:14}]}' "$d/out" >/dev/null
+jq -e '[.views[0].rows[].values.when]|length==2 and (unique|length)==1' "$d/workspace" >/dev/null
+jq -e 'all(.views[0].rows[]; .values.status=="partial")' "$d/workspace" >/dev/null
+if grep -Eq 'never-export|no-auto-fetch' "$d/record-two.json";then exit 1;fi
+record recovered
+test "$(cat "$d/sent")" = sent && test "$(cat "$d/writes")" = "$(printf 'two\ntwo_2')" || exit 1
+test "$(cat "$d/spacing")" = gap
+echo 'Bound page passed: two projections, one time, one read, original receipts, no cursor follow-up'
+resume_page() {
+    FAULT=$1 sh infra/local/employee-read.sh --resume <"$d/page" >"$d/out" 2>"$d/err"
+}
+page_fixture invalid
+cp "$d/binding.json" "$d/invalid"
+if resume_page early; then exit 1; fi
+grep -q '^Read refused at mode' "$d/err"
+for bad in '.limit=65' '.limit=1.5' '.identity="absent"' '.stable+=.stable' '.next=[]' \
+           '.variants[0].fields.title=[{literal:"override"}]' '.variants[0].when.absent=false'; do
+    jq ".capture.page|=($bad)" "$d/invalid" >"$d/binding.json"
+    refuse_record bad capture
+done
+for bad in '.variants[1].fields.private=[{path:["extra"]}]' 'del(.variants[0].fields.kind)|.variants[0].fields.other=[{literal:"extra"}]' '.stable+=["private"]'; do
+    jq ".capture.page|=($bad)" "$d/invalid" >"$d/binding.json"
+    refuse_record bad destination
+done
+test ! -s "$d/sent"
+page_fixture malformed
+for bad in '.items[1].id=17' '.items[1].owner="another"' '.items[1].parent=null' \
+           '.items[1].parent.type="other"' 'del(.items[1].label)' '.header.size=1' '.header.next=false' \
+           '.items+=[.items[0]]|.header.size=3' '.warnings=[{}]' 'del(.header.size)' 'del(.items)'; do
+    jq "$bad" "$d/two" >"$d/source"
+    refuse_record bad projection
+done
+cp "$d/two" "$d/source"
+jq '.views[0].rows=[{id:("f"*24),values:{origin:"18",title:"different"}}]' "$d/empty" >"$d/workspace"
+refuse_record changed projection
+test ! -s "$d/writes"
+test ! -e "$d/record-malformed.json"
+echo 'Bad page stopped before writes: ownership, identity, count, missing values, variant, drift, scope'
+page_fixture zero
+echo '{"items":[],"header":{"size":0}}' >"$d/source"
+record normal
+jq -e '.=={count:0,more:false,records:[]}' "$d/out" >/dev/null
+record recovered
+test ! -s "$d/writes" && test "$(cat "$d/sent")" = sent || exit 1
+page_fixture cut
+jq 'del(.header.next)' "$d/two" >"$d/source"
+refuse_record cut pending
+grep -q '^Verified 0/2 rows' "$d/err"
+refuse_record replay incomplete
+grep -q '^Verified 1/2 rows' "$d/err"
+test "$(cat "$d/writes")" = cut
+mv "$d/receipt-cut" "$d/late"
+if resume_page premature; then exit 1;fi
+grep -q '^Read refused at receipt/404' "$d/err"
+mv "$d/late" "$d/receipt-cut"
+test "$(cat "$d/writes")" = cut
+echo '{}' >"$d/source"
+resume_page continued || { cat "$d/err";exit 1; }
+jq -e '.count==2 and .more==false' "$d/out" >/dev/null
+jq -e 'all(.views[0].rows[]; .values.status=="bounded")' "$d/workspace" >/dev/null
+record recovered
+test "$(cat "$d/sent")" = sent && test "$(cat "$d/writes")" = "$(printf 'cut\ncut_2')" || exit 1
+page_fixture scoped
+refuse_record revoke_second target
+grep -q '^Verified 1/2 rows' "$d/err"
+test "$(wc -l <"$d/spacing")" -eq 3
+test "$(cat "$d/writes")" = scoped
+jq '.capture.page.limit=3' "$d/binding.json" >"$d/edited"
+mv "$d/edited" "$d/binding.json"
+if resume_page changed;then exit 1;fi
+grep -q '^Read refused at conflict' "$d/err"
+test "$(cat "$d/sent")" = sent && test "$(cat "$d/writes")" = scoped || exit 1
+echo 'Empty page, interrupted first commit, read-only recovery, explicit continuation, revocation and drift passed'
